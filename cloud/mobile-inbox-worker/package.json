@@ -10,7 +10,7 @@
     "migrate": "wrangler d1 migrations apply ctxd-mobile-inbox --remote"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4",
+    "@cloudflare/workers-types": "^5",
     "typescript": "^5.9.0",
     "wrangler": "^4"
   }
