@@ -81,7 +81,7 @@ export function deletePeerOutgoingToken(stored: string | null, opts: KeychainOpt
 export interface PeerTokenMigration {
   migrated: number;
   /** Peers whose raw token could not be moved into the keychain and was cleared instead. */
-  failed: string[];
+  cleared: string[];
   /** A reader blocked the WAL checkpoint; SQLite's next automatic checkpoint overwrites the old pages. */
   checkpointBusy?: boolean;
 }
@@ -98,7 +98,7 @@ export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainO
     .prepare(`SELECT peer_id, name, outgoing_token FROM peers WHERE outgoing_token IS NOT NULL AND outgoing_token NOT LIKE '${REF_PREFIX}%'`)
     .all() as { peer_id: string; name: string; outgoing_token: string }[];
   const update = db.prepare("UPDATE peers SET outgoing_token = ? WHERE peer_id = ? AND outgoing_token = ?");
-  const result: PeerTokenMigration = { migrated: 0, failed: [] };
+  const result: PeerTokenMigration = { migrated: 0, cleared: [] };
   if (rows.length === 0) return result;
   let rewritten = 0;
   // secure_delete zeroes the replaced bytes, so the raw token does not linger in free page space.
@@ -114,7 +114,7 @@ export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainO
         // Conditional too: a row rotated to a reference meanwhile keeps it, and is not reported.
         if (update.run(null, row.peer_id, row.outgoing_token).changes === 1) {
           rewritten++;
-          result.failed.push(row.name);
+          result.cleared.push(row.name);
         }
       }
     }
@@ -144,17 +144,17 @@ export function redactRawPeerOutgoingTokens(db: Database.Database): number {
  */
 export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: string, dataDir?: string, opts: KeychainOptions = {}): void {
   try {
-    const { failed, checkpointBusy } = migratePeerOutgoingTokens(db, opts);
+    const { cleared, checkpointBusy } = migratePeerOutgoingTokens(db, opts);
     if (checkpointBusy) {
       console.error(`${prefix}: raw outgoing peer tokens removed from the database; the database file is cleaned at SQLite's next checkpoint (another process held it open).`);
     }
-    if (failed.length > 0) {
+    if (cleared.length > 0) {
       console.error(
-        `${prefix}: could not move the outgoing token for peer(s) ${failed.join(", ")} into the keychain, so it was removed from the database and ctxd will not pull from them. Once the keychain is available, run ctxd node add-peer <name> <url> --role <role> --token <token> for each.`,
+        `${prefix}: could not move the outgoing token for peer(s) ${cleared.join(", ")} into the keychain, so it was removed from the database and ctxd will not pull from them. Once the keychain is available, run ctxd node add-peer <name> <url> --role <role> --token <token> for each.`,
       );
     }
   } catch (err) {
-    console.error(`${prefix}: outgoing peer token migration skipped (${err instanceof Error ? err.message : String(err)}); a raw token left in the database is never used, and the next ctxd command retries.`);
+    console.error(`${prefix}: outgoing peer token migration skipped (${err instanceof Error ? err.message : String(err)}); a raw token left in the database is never used, and the next ctxd server, sync, node, pool enroll or backup run retries.`);
   }
   if (dataDir) {
     const { failed } = scrubPendingTransferTokens(dataDir);

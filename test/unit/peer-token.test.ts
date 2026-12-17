@@ -164,14 +164,14 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     insertLegacyPeer(f.db, "peer-2", "node-c", "second-token-value");
     insertLegacyPeer(f.db, "peer-3", "node-d", null);
 
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 2, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 2, cleared: [] });
     expect(storedToken(f.db, "node-b")).toMatch(/^keychain:peer-outgoing\/peer-1\//);
     expect(storedToken(f.db, "node-c")).toMatch(/^keychain:peer-outgoing\/peer-2\//);
     expect(storedToken(f.db, "node-d")).toBeNull();
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe(TOKEN);
     expect(readPeerOutgoingToken(storedToken(f.db, "node-c"), keychain.opts)).toBe("second-token-value");
 
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: [] });
     f.db.close();
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
@@ -188,7 +188,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
         return out;
       },
     };
-    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, cleared: [] });
     expect(storedToken(f.db, "node-b")).toBe("keychain:peer-outgoing/peer-1/rotated");
     expect(inner.store.size).toBe(0);
   });
@@ -199,12 +199,12 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
     insertLegacyPeer(f.db, "peer-2", "node-c", null);
 
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: ["node-b"] });
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: ["node-b"] });
     expect(storedToken(f.db, "node-b")).toBeNull();
     expect(storedToken(f.db, "node-c")).toBeNull();
     expect(keychain.store.size).toBe(0);
     // Nothing left to retry: the next run has no raw value to move.
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: [] });
 
     f.db.close();
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
@@ -223,7 +223,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
         return "";
       },
     };
-    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, cleared: [] });
     expect(storedToken(f.db, "node-b")).toBe("keychain:peer-outgoing/peer-1/rotated");
   });
 
@@ -252,11 +252,11 @@ describe("migration property: any mix of legacy rows and keychain failures conve
           tokens.forEach((token, i) => insert.run(`peer-${i}`, `node-${i}`, token));
           let attempt = 0;
           const keychain = fakeKeychain(() => failures[attempt++] ?? false);
-          const { migrated, failed } = migratePeerOutgoingTokens(f.db, keychain.opts);
-          expect(migrated + failed.length).toBe(tokens.filter((t) => t !== null).length);
+          const { migrated, cleared } = migratePeerOutgoingTokens(f.db, keychain.opts);
+          expect(migrated + cleared.length).toBe(tokens.filter((t) => t !== null).length);
           tokens.forEach((token, i) => {
             const stored = storedToken(f.db, `node-${i}`);
-            if (token === null || failed.includes(`node-${i}`)) {
+            if (token === null || cleared.includes(`node-${i}`)) {
               expect(stored).toBeNull();
             } else {
               expect(stored).toMatch(new RegExp(`^keychain:peer-outgoing/peer-${i}/`));
@@ -265,7 +265,7 @@ describe("migration property: any mix of legacy rows and keychain failures conve
           });
           // Failed attempts leave no orphan secret behind: exactly one per migrated peer.
           expect(keychain.store.size).toBe(migrated);
-          expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: [] });
+          expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: [] });
         },
       ),
       { numRuns: 100 },
