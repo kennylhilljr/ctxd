@@ -7,7 +7,7 @@
 | **Supersedes** | [v1](PRD-feature-flags-v1.md) |
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
 | **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v3.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Replication](PRD-replication-v6.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v2.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md) |
-| **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 3.1, 9.1 (R7) and 13 (`features`); detail in [LLD: Configuration](../../lld/LLD-configuration-v2.md) |
+| **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 3.1, 9.1 (R7) and 13 (`features`); detail in [LLD: Configuration](../../lld/LLD-configuration-v3.md) |
 | **Acceptance tests** | [Test plan v1](../../test/test-plan-v1.md), FF section |
 | **Parent requirements elaborated** | FR-57; NFR-11 |
 

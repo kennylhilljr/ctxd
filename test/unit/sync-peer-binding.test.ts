@@ -120,7 +120,7 @@ describe("peer-bound replication (LLD replication 7.7)", () => {
   it("refuses an unsigned content create a key-bound peer sends under its own origin", async () => {
     const target = node("target");
     const { peerId, hub } = bound(target);
-    const unsigned = wroteNote(hub, false);
+    const unsigned: WireEvent = { ...wroteNote(hub, false), payloadHash: null, prevHash: null, signature: null, publicKey: null }; // the hub has signed, so its writes stay signed (#130); strip them to model a peer sending unsigned anyway
     await expect(pull(target, peerId, [unsigned])).resolves.toMatchObject({ rejected: 1, pulled: 0 });
     expect(rejection(target, unsigned.eventId)).toMatch(/refused unsigned event/);
     expect(target.db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(unsigned.eventId)).toBeUndefined();

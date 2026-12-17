@@ -153,4 +153,27 @@ describe("signed events (Spec v9 section 7.7)", () => {
     expect(() => applyEvent(target.db, { ...wire, payload: { purged: true } })).toThrow(/Payload hash mismatch/);
     expect(() => applyEvent(target.db, { ...wire, payload: { purged: true }, payloadStripped: true })).toThrow(/Untrusted purge stripping/);
   });
+
+  // #130: `ctxd features set signed_events off` (or CTXD_FEATURE_SIGNED_EVENTS=0) can land after a running
+  // server signed and pinned this node's first event. Its later writes must stay signed, or rebuild and
+  // every peer that pinned the key refuse them ("Unsigned event after signature cutoff").
+  it("keeps signing this node's events once its key is pinned, even with the flag off (#130)", () => {
+    const f = fixture();
+    writeEntry(ctx(f, true), { scope: "sample-app", kind: "note", title: "First", body: "Signed by the server", request_id: newId() });
+    expect(f.db.prepare("SELECT first_signed_seq FROM node_keys WHERE node_id = ?").get(f.nodeId)).toBeDefined();
+
+    writeEntry(ctx(f, false), { scope: "sample-app", kind: "note", title: "After off", body: "Written after the flag flipped", request_id: newId() });
+    const rows = f.db.prepare("SELECT signature FROM events ORDER BY origin_seq").all() as { signature: string | null }[];
+    expect(rows.length).toBe(2);
+    expect(rows.every((r) => r.signature !== null)).toBe(true);
+    expect(() => rebuild(f.db)).not.toThrow();
+  });
+
+  it("still leaves events unsigned with the flag off while this node has never signed (#130)", () => {
+    const f = fixture();
+    writeEntry(ctx(f, false), { scope: "sample-app", kind: "note", title: "Unsigned", body: "Never signed", request_id: newId() });
+    writeEntry(ctx(f, false), { scope: "sample-app", kind: "note", title: "Still unsigned", body: "Never signed either", request_id: newId() });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE signature IS NOT NULL").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT 1 FROM node_keys").get()).toBeUndefined();
+  });
 });
