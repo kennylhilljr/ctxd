@@ -15,7 +15,10 @@ import { SYSTEM_SCOPE_ID } from "../../src/core/kinds.js";
 import type { KeychainOptions } from "../../src/access/keychain.js";
 import { openDatabase } from "../../src/store/db.js";
 import { ownIdentity, unboundPeers } from "../../src/sync/peer-binding.js";
-import type { WireEvent } from "../../src/sync/apply.js";
+import { applyEvent, toWireEvent, type EventRow, type WireEvent } from "../../src/sync/apply.js";
+import { HlcClock } from "../../src/core/hlc.js";
+import { writeEntry } from "../../src/store/write.js";
+import { rebuild } from "../../src/store/rebuild.js";
 import { pullFromPeer, type PullResponse } from "../../src/sync/pull.js";
 
 /**
@@ -93,6 +96,49 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(peerRow(a.db, "node-b")).toMatchObject({ remote_node_id: null, remote_public_key: null });
     expect(errors.join("\n")).toContain("not key-bound");
     expect(unboundPeers(a.db)).toEqual(["node-b"]);
+  });
+
+  it("refuses a --public-key that is not an Ed25519 key in the printed form", () => {
+    const a = initNode("node-a");
+    const b = initNode("node-b");
+    const errors = captureStderr();
+    for (const publicKey of ["not-a-key", Buffer.from("x".repeat(44)).toString("base64"), ` ${b.publicKey}`]) {
+      expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: b.nodeId, publicKey, keychain: fakeKeychain() }, a.configPath)).toBe(1);
+    }
+    expect(peerRow(a.db, "node-b")).toBeUndefined();
+    expect(errors.join("\n")).toContain("not an Ed25519 public key");
+  });
+
+  it("binding a peer whose unsigned events are already stored keeps them valid for rebuild, and refuses later unsigned ones", () => {
+    const a = initNode("node-a");
+    const b = initNode("node-b");
+    captureStderr();
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath)).toBe(0);
+    // B writes two unsigned notes; A received the first while B was unbound.
+    const human = b.db.prepare("SELECT client_id FROM clients WHERE name = 'human'").get() as { client_id: string };
+    const ctx = { db: b.db, clock: new HlcClock(b.nodeId), nodeId: b.nodeId, clientId: human.client_id, flags: new Map([["signed_events", false]]) };
+    const wire = () => toWireEvent(b.db.prepare("SELECT * FROM events ORDER BY origin_seq DESC LIMIT 1").get() as EventRow);
+    writeEntry(ctx, { scope: "_me", kind: "note", title: "Early", body: "Written before pairing", request_id: newId() });
+    const early = wire();
+    writeEntry(ctx, { scope: "_me", kind: "note", title: "Late", body: "Unsigned after pairing", request_id: newId() });
+    const late = wire();
+    applyEvent(a.db, early);
+
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: b.nodeId, publicKey: b.publicKey, keychain: fakeKeychain() }, a.configPath)).toBe(0);
+    expect(a.db.prepare("SELECT first_signed_seq FROM node_keys WHERE node_id = ?").get(b.nodeId)).toEqual({ first_signed_seq: early.originSeq + 1 });
+    expect(() => rebuild(a.db)).not.toThrow();
+    expect(() => applyEvent(a.db, late)).toThrow(/after signature cutoff/);
+  });
+
+  it("--insecure-unbound offers the unbound form back, quoted for the shell where needed", () => {
+    const a = initNode("node a's mac");
+    const out: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: string) => { out.push(msg); });
+    captureStderr();
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath)).toBe(0);
+    const command = out.find((l) => l.includes("ctxd node add-peer"))!;
+    expect(command).toContain("ctxd node add-peer 'node a'\\''s mac' <this node's url> --role home --insecure-unbound --token");
+    expect(command).not.toContain("--public-key");
   });
 
   it("refuses --insecure-unbound together with --node-id and --public-key", () => {

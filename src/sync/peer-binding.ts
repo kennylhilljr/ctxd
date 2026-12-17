@@ -1,3 +1,4 @@
+import { createPublicKey } from "node:crypto";
 import type Database from "better-sqlite3";
 import { databasePath, FileEventKeyProvider } from "../security/event-signatures.js";
 
@@ -22,6 +23,32 @@ export function unboundPeerWarning(names: readonly string[]): string {
     `peer(s) ${names.join(", ")} are not key-bound: their unsigned events are accepted whatever node they claim to come from. ` +
     `Bind each with ctxd node add-peer <name> <url> --role <role> --node-id <id> --public-key <key> (run ctxd node identity on that machine to get them).`
   );
+}
+
+/**
+ * The signature cutoff to pin a newly bound node's key with: the first origin seq after the last
+ * unsigned event already stored from it, or 0 when there is none. Stored history then still
+ * verifies (`ctxd rebuild`), while any unsigned event from that node above it is refused.
+ */
+export function bindingCutoff(db: Database.Database, nodeId: string): number {
+  const row = db.prepare("SELECT MAX(origin_seq) AS seq FROM events WHERE origin_node = ? AND signature IS NULL").get(nodeId) as { seq: number | null };
+  return row.seq === null ? 0 : row.seq + 1;
+}
+
+/** True when `key` is the base64 SPKI DER form of an Ed25519 public key, exactly as `ctxd node identity` prints it. */
+export function isEd25519PublicKey(key: string): boolean {
+  try {
+    const der = Buffer.from(key, "base64");
+    const parsed = createPublicKey({ key: der, format: "der", type: "spki" });
+    return parsed.asymmetricKeyType === "ed25519" && parsed.export({ type: "spki", format: "der" }).toString("base64") === key;
+  } catch {
+    return false;
+  }
+}
+
+/** Quotes a value for a printed shell command when it holds anything beyond a safe set of characters. */
+export function shellArg(value: string): string {
+  return /^[A-Za-z0-9._@%+=:,/-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** This node's id, name, role and Ed25519 public key (base64 SPKI DER, the form `--public-key` takes); creates the key file if missing. */

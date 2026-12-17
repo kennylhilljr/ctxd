@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,8 +104,9 @@ describe("outgoing peer tokens are kept out of the database", () => {
     expect([...keychain.store.values()]).toEqual(["rotated-token-value"]);
 
     // A pinned key that conflicts with --public-key makes the database transaction throw.
-    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES ('node-x', 'key-1', '2026-01-01T00:00:00Z', 0)").run();
-    expect(() => addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: "third-token-value", nodeId: "node-x", publicKey: "key-2", keychain: keychain.opts }, f.configPath)).toThrow();
+    const ed25519 = () => generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES ('node-x', ?, '2026-01-01T00:00:00Z', 0)").run(ed25519());
+    expect(() => addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: "third-token-value", nodeId: "node-x", publicKey: ed25519(), keychain: keychain.opts }, f.configPath)).toThrow();
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe("rotated-token-value");
     expect([...keychain.store.values()]).toEqual(["rotated-token-value"]);
   });

@@ -13,7 +13,7 @@ import { parse, stringify } from "smol-toml";
 import { probeServer } from "./mcp.js";
 import { pinPublicKey } from "../security/event-signatures.js";
 import { isFlagOn, resolveFlags } from "../config/flags.js";
-import { ownIdentity, unboundPeerWarning } from "../sync/peer-binding.js";
+import { bindingCutoff, isEd25519PublicKey, ownIdentity, shellArg, unboundPeerWarning } from "../sync/peer-binding.js";
 import type { KeychainOptions } from "../access/keychain.js";
 import { commitPeerOutgoingToken, deletePeerOutgoingToken, KeychainWriteError, migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
 
@@ -59,6 +59,10 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     return 1;
   }
   const binding = opts.nodeId !== undefined && opts.publicKey !== undefined;
+  if (binding && !isEd25519PublicKey(opts.publicKey!)) {
+    console.error("ctxd node: --public-key is not an Ed25519 public key in the form ctxd node identity prints (base64 SPKI DER).");
+    return 1;
+  }
   if (binding && opts.insecureUnbound) {
     console.error("ctxd node: --insecure-unbound cannot be combined with --node-id and --public-key.");
     return 1;
@@ -86,7 +90,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       db.transaction(() => {
         db.prepare("UPDATE peers SET outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
           .run(ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id);
-        if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, 0);
+        if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
       })();
       return true;
     };
@@ -118,7 +122,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       db.prepare(
         "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(peerId, name, url, opts.role, hash, ref, nowIso(), opts.nodeId ?? null, opts.publicKey ?? null);
-      if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, 0);
+      if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
     })();
     return true;
   };
@@ -136,7 +140,9 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
   console.log(`ctxd node: peer added: ${name} (${opts.role}) at ${url}${binding ? `, bound to node ${opts.nodeId}` : ""}`);
   console.log(`  token for ${name} to use when it pulls from us: ${tokenPath}`);
   console.log(`  copy that file's contents to the ${name} machine and run there:`);
-  console.log(`    ctxd node add-peer ${self.name} <this node's url> --role ${self.role} --node-id ${self.nodeId} --public-key ${self.publicKey} --token <copied token>`);
+  // An unbound peer is offered the unbound form back, so following it sets up the old flow on both sides.
+  const pairing = binding ? `--node-id ${shellArg(self.nodeId)} --public-key ${shellArg(self.publicKey)}` : "--insecure-unbound";
+  console.log(`    ctxd node add-peer ${shellArg(self.name)} <this node's url> --role ${self.role} ${pairing} --token <copied token>`);
   if (!opts.token) {
     console.log(`  no --token given: pulling from ${name} will fail until this node's own add-peer call for ${name} supplies one.`);
   }
@@ -161,7 +167,7 @@ export function printIdentity(db: Database.Database, signing: boolean | undefine
   console.log(`node id:    ${self.nodeId}`);
   console.log(`public key: ${self.publicKey}`);
   console.log("to pair, run on the other machine:");
-  console.log(`  ctxd node add-peer ${self.name} <this node's url> --role ${self.role} --node-id ${self.nodeId} --public-key ${self.publicKey}`);
+  console.log(`  ctxd node add-peer ${shellArg(self.name)} <this node's url> --role ${self.role} --node-id ${shellArg(self.nodeId)} --public-key ${shellArg(self.publicKey)}`);
   if (signing === false) console.error(signingOffWarning());
   return 0;
 }

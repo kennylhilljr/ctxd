@@ -91,8 +91,8 @@ Replication verifies the hash and signature before storing or materializing an e
 verifies every stored signature. Unsigned legacy events remain valid.
 
 **Peer binding.** A peer paired with `--node-id` and `--public-key` (`ctxd node add-peer`) is an
-authenticated identity: its key is pinned with a signature cutoff of 0, so every event it delivers
-on a pull must be signed. An unsigned event from a key-bound peer is refused whatever origin it
+authenticated identity: its key is pinned (with a signature cutoff of 0 for a node with no stored history here), so every
+event it delivers on a pull must be signed. An unsigned event from a key-bound peer is refused whatever origin it
 claims; it is recorded as a rejected event (7.1) and never applied, and the rest of the page still
 applies. This covers a forged `originNode` and unsigned acl or purge events. A signed event is verified against its
 origin's pinned key, so a key-bound peer may relay signed events from any other pinned origin. An
@@ -110,7 +110,11 @@ event; the flag's registry default stays off, so an existing node is not switche
 peers refuse signed events from an origin whose key they have not pinned). Existing peers keep
 working unchanged. An existing unbound peer is bound by running `ctxd node add-peer` again with
 `--node-id` and `--public-key` (a token is not needed); the node it names must then sign its
-events. An active unbound peer is reported by `ctxd node add-peer`, by `ctxd sync` and at
+events. A bound key is pinned with a signature cutoff just after the last unsigned event already
+stored from that node (0 when there is none), so stored history still verifies on `ctxd rebuild`
+while a later unsigned event from it is refused. `--public-key` must be the base64 SPKI DER form
+of an Ed25519 key, exactly as `ctxd node identity` prints it; anything else is refused before
+anything is stored. An active unbound peer is reported by `ctxd node add-peer`, by `ctxd sync` and at
 `ctxd server` startup (on stderr), and by the `ctxd doctor` check "peer binding"; tests:
 `test/unit/peer-binding-default.test.ts` and the two-node conformance test
 `test/conformance/sync.test.ts`, which pairs both nodes this way.
