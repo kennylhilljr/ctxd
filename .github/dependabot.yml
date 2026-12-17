@@ -9,6 +9,12 @@ updates:
       day: monday
       timezone: America/New_York
     open-pull-requests-limit: 5
+    ignore:
+      # @types/node tracks the Node line pinned in .nvmrc (Spec 2: Node.js 24 LTS). Bump its
+      # major together with .nvmrc, so typechecking never accepts APIs the runtime lacks.
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
     groups:
       minor-and-patch:
         patterns:
