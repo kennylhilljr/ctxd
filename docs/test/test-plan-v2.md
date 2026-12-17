@@ -82,7 +82,7 @@ Criteria: [PRD-feature-flags-v2](../prd/components/PRD-feature-flags-v2.md).
 |---|---|---|---|
 | FF-AC-1 | Partial | [`hooks.test.ts:102`](../../test/conformance/hooks.test.ts#L102) CTXD_FEATURE_HOOKS=0: SessionStart exits 0 with no output at all (the master switch) | Only SessionStart is replayed. |
 | FF-AC-2 | Gap | None | No off-then-on test for the `sync` flag. |
-| FF-AC-3 | Covered | [`features.test.ts:49`](../../test/unit/features.test.ts#L49) writes [features] into config.toml and the new value takes effect on the next read<br>[`write-moments.test.ts:158`](../../test/unit/write-moments.test.ts#L158) hooks.nudge off (PRD-feature-flags-v1): never blocks even past the turns threshold, but still checkpoints |  |
+| FF-AC-3 | Covered | [`features.test.ts:45`](../../test/unit/features.test.ts#L45) writes [features] into config.toml and the new value takes effect on the next read<br>[`write-moments.test.ts:158`](../../test/unit/write-moments.test.ts#L158) hooks.nudge off (PRD-feature-flags-v1): never blocks even past the turns threshold, but still checkpoints |  |
 | FF-AC-4 | Gap | None | `toolDefinitions()` takes no flag input by design, but no test compares the two payloads. |
 
 ## FS: Filesystem view
