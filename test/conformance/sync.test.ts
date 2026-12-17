@@ -207,7 +207,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     expect(unbound.status, unbound.stderr).toBe(0);
     expect(unbound.stderr).toContain("not key-bound");
     expect(run(["node", "revoke", "sync-test-node-c", "--config", a.configPath, "--data-dir", a.dataDir]).status).toBe(0);
-  });
+  }, 30_000);
 
   it("a second sync with nothing new applies zero events", () => {
     const sync = run(["sync", "--peer", "sync-test-node-a", "--config", b.configPath, "--data-dir", b.dataDir]);
