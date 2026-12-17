@@ -111,9 +111,11 @@ export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainO
         const moved = commitPeerOutgoingToken(row.peer_id, row.outgoing_token, null, (ref) => update.run(ref, row.peer_id, row.outgoing_token).changes === 1, opts);
         if (moved) { result.migrated++; rewritten++; }
       } catch {
-        // Conditional too: a row rotated to a reference meanwhile keeps it.
-        rewritten += update.run(null, row.peer_id, row.outgoing_token).changes;
-        result.failed.push(row.name);
+        // Conditional too: a row rotated to a reference meanwhile keeps it, and is not reported.
+        if (update.run(null, row.peer_id, row.outgoing_token).changes === 1) {
+          rewritten++;
+          result.failed.push(row.name);
+        }
       }
     }
   } finally {
@@ -152,7 +154,7 @@ export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: 
       );
     }
   } catch (err) {
-    console.error(`${prefix}: outgoing peer token migration skipped: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`${prefix}: outgoing peer token migration skipped (${err instanceof Error ? err.message : String(err)}); a raw token left in the database is never used, and the next ctxd command retries.`);
   }
   if (dataDir) {
     const { failed } = scrubPendingTransferTokens(dataDir);

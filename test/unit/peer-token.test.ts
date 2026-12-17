@@ -210,6 +210,23 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 
+  it("keeps and does not report a token rotated into the keychain while the failed move ran (#78)", () => {
+    const f = fixture();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    const opts: KeychainOptions = {
+      exec: (args) => {
+        // Another process stores a new token for the peer, then this run's own keychain write fails.
+        if (args[0] === "add-generic-password") {
+          f.db.prepare("UPDATE peers SET outgoing_token = 'keychain:peer-outgoing/peer-1/rotated' WHERE peer_id = 'peer-1'").run();
+          throw new Error("keychain locked");
+        }
+        return "";
+      },
+    };
+    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, failed: [] });
+    expect(storedToken(f.db, "node-b")).toBe("keychain:peer-outgoing/peer-1/rotated");
+  });
+
   it("the startup step reports a cleared peer on stderr without the token and tells how to restore it (#78)", () => {
     const f = fixture();
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
