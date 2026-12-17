@@ -24,7 +24,7 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd scope add <name> [--replication ...] [--vendor-policy ...]` | Manage scopes; `<name>` is 1 to 100 lowercase letters, digits, `_`, `.`, `@` and `-`, and must not start with `.` or `-` |
 | `ctxd client add <name> --vendor <v> [--scopes a,b] [--access read\|write]` / `revoke` | Manage client tokens |
 | `ctxd node add-peer <name> <url> --role <home\|roaming> (--node-id <id> --public-key <key> \| --insecure-unbound) [--token <token>]` / `revoke` | Manage peers; a new peer is key-bound unless `--insecure-unbound` is given (7.7). `--node-id` must be the peer's id, not this node's own |
-| `ctxd node add-peer <existing peer> <url> --role <its role> (--token <token> \| --node-id <id> --public-key <key>)` | Update an existing peer: set its outgoing token, or bind an unbound peer by key |
+| `ctxd node add-peer <existing peer> <url> --role <its role> [--token <token>] [--node-id <id> --public-key <key>]` | Update an existing peer: set its outgoing token, bind an unbound peer by key, or both in one call (at least one is required) |
 | `ctxd node identity` | Print this node's id and public key, and the `add-peer` command another node runs to bind it |
 | `ctxd sync [--peer <name>]` | Pull now |
 | `ctxd brief <scope> [--size ...]` | Print a brief |

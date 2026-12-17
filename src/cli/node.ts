@@ -308,7 +308,7 @@ export async function run(argv: string[]): Promise<number> {
       if (!name || !url) {
         console.error(
           "Usage: ctxd node add-peer <name> <url> --role <home|roaming> (--node-id <id> --public-key <key> | --insecure-unbound) [--token <token>]\n" +
-            "       ctxd node add-peer <existing peer> <url> --role <its role> (--token <token> | --node-id <id> --public-key <key>)",
+            "       ctxd node add-peer <existing peer> <url> --role <its role> [--token <token>] [--node-id <id> --public-key <key>]  (at least one)",
         );
         return 1;
       }
