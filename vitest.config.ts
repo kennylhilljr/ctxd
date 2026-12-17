@@ -3,5 +3,22 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    // `npm test` runs with --coverage, so CI fails when coverage drops below these floors.
+    // Each floor is the measured level rounded down to a whole percent. Raise a floor when
+    // coverage rises; never lower one to make a change pass, add tests instead.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      reporter: ["text-summary"],
+      thresholds: {
+        statements: 71,
+        branches: 66,
+        functions: 84,
+        lines: 73,
+        "src/access/**": { statements: 92, branches: 87, functions: 90, lines: 95 },
+        "src/server/**": { statements: 66, branches: 48, functions: 82, lines: 70 },
+        "src/sync/**": { statements: 92, branches: 88, functions: 98, lines: 94 },
+      },
+    },
   },
 });
