@@ -66,7 +66,7 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
 
     const stored = storedToken(f.db, "node-b");
     expect(stored).toMatch(/^keychain:peer-outgoing\//);
@@ -82,9 +82,9 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: keychain.opts }, f.configPath)).toBe(0);
     expect(storedToken(f.db, "node-b")).toBeNull();
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
 
     const stored = storedToken(f.db, "node-b");
     expect(stored).toMatch(/^keychain:/);
@@ -97,8 +97,8 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath);
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: "rotated-token-value", keychain: keychain.opts }, f.configPath)).toBe(0);
+    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: "rotated-token-value", keychain: keychain.opts }, f.configPath)).toBe(0);
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe("rotated-token-value");
     expect([...keychain.store.values()]).toEqual(["rotated-token-value"]);
 
@@ -113,7 +113,7 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath);
+    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath);
     expect(revokePeer(f.db, "node-b", keychain.opts)).toBe(0);
     expect(storedToken(f.db, "node-b")).toBeNull();
     expect(keychain.store.size).toBe(0);
@@ -136,12 +136,12 @@ describe("outgoing peer tokens are kept out of the database", () => {
     vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
 
     // New peer: no row, no token file for the other side.
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(1);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(1);
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM peers").get()).toEqual({ n: 0 });
 
     // Existing peer: its outgoing token stays as it was.
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", keychain: fakeKeychain().opts }, f.configPath)).toBe(0);
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(1);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain().opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(1);
     expect(storedToken(f.db, "node-b")).toBeNull();
 
     expect(errors.join("\n")).toContain("could not store the outgoing token");

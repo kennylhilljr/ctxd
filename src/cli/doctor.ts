@@ -27,6 +27,7 @@ import {
   isCodexHooksInstalled,
 } from "./install-hooks.js";
 import { backupsDir } from "./backup.js";
+import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 
 export interface DoctorCheck {
   name: string;
@@ -211,6 +212,13 @@ export function checkSyncRejections(db: Database.Database): DoctorCheck {
   };
 }
 
+/** Peers added without --node-id/--public-key (#69): nothing ties their unsigned events to them. */
+export function checkPeerBinding(db: Database.Database): DoctorCheck {
+  const unbound = unboundPeers(db);
+  if (unbound.length === 0) return { name: "peer binding", ok: true, detail: "every peer is key-bound" };
+  return { name: "peer binding", ok: false, detail: unboundPeerWarning(unbound) };
+}
+
 /** New Markdown mirror files the mirror refused to import and keeps retrying (#72): each is a note the user expects in ctxd that is not there. */
 export function checkMirrorSkips(db: Database.Database): DoctorCheck {
   const rows = db.prepare("SELECT path, code, reason, last_skipped_at FROM mirror_skips ORDER BY path").all() as { path: string; code: string; reason: string; last_skipped_at: string }[];
@@ -230,6 +238,7 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     checkReviewRuleNarrowness(db),
     await checkPeers(db, opts.fetchImpl, config.sync.stale_hours),
     checkSyncRejections(db),
+    checkPeerBinding(db),
     checkMirrorSkips(db),
     checkFileVault(opts.execFile),
     checkHookInstallation(opts.home),
