@@ -202,6 +202,8 @@ npm run typecheck
 npm test
 ```
 
+`npm test` also checks coverage against the floors in [vitest.config.ts](vitest.config.ts) (overall, plus `src/access`, `src/server` and `src/sync`) and fails if any metric drops below its floor. When coverage rises, raise the floor to the new level rounded down to a whole percent.
+
 Coding agents follow [AGENTS.md](AGENTS.md), including the Claude Code built-in skills every change goes through (`/run`, `/simplify`, `/verify`, `/code-review` and others) and the definition of done.
 
 Architecture diagrams are pre-rendered from `docs/assets/diagrams/*.mmd`; after editing one, run `docs/assets/diagrams/render.sh`.
