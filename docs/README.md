@@ -61,14 +61,14 @@ Beside the stack:
 | Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v1](lld/LLD-security-access-v1.md), [MCP server v2](lld/LLD-mcp-server-v2.md) |
 | Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v1](lld/LLD-hooks-v1.md) |
 | Claims and write intent | [v4](prd/components/PRD-claims-v4.md) | CL-1 to CL-14 | CL-AC-n | [Claims v1](lld/LLD-claims-v1.md) |
-| Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v1](lld/LLD-security-access-v1.md) |
+| Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v1](lld/LLD-security-access-v1.md), [Replication v5](lld/LLD-replication-v5.md) 7.7 |
 | Context hygiene | [v2](prd/components/PRD-context-hygiene-v2.md) | CH-1 to CH-12 | CH-AC-n | [Context hygiene v1](lld/LLD-context-hygiene-v1.md) |
 | Replication and offline work | [v7](prd/components/PRD-replication-v7.md) | RP-1 to RP-18 | RP-AC-n | [Replication v5](lld/LLD-replication-v5.md) |
 | Briefs and search | [v5](prd/components/PRD-briefs-search-v5.md) | BS-1 to BS-20 | BS-AC-n | [Briefs and search v1](lld/LLD-briefs-search-v1.md), [MCP tools v1](contracts/mcp-tools-v1.md) |
 | Filesystem view | [v3](prd/components/PRD-filesystem-view-v3.md) | FS-1 to FS-10 | FS-AC-n | [Data model v1](lld/LLD-data-model-v1.md) 4.2, [Operations v4](lld/LLD-operations-v4.md) 12.1 |
 | Skills | [v3](prd/components/PRD-skills-v3.md) | SK-1 to SK-8 | SK-AC-n | [Operations v4](lld/LLD-operations-v4.md) 12.2 |
 | Memory and journal | [v2](prd/components/PRD-memory-journal-v2.md) | MJ-1 to MJ-10 | MJ-AC-n | [Briefs and search v1](lld/LLD-briefs-search-v1.md) |
-| Feature flags | [v2](prd/components/PRD-feature-flags-v2.md) | FF-1 to FF-8 | FF-AC-n | [Configuration v3](lld/LLD-configuration-v3.md) |
+| Feature flags | [v3](prd/components/PRD-feature-flags-v3.md) | FF-1 to FF-8 | FF-AC-n | [Configuration v3](lld/LLD-configuration-v3.md) |
 | Mobile inbox (M7) | [v2](prd/components/PRD-mobile-inbox-v2.md) | MI-1 to MI-12 | MI-AC-n | [Mobile inbox v1](lld/LLD-mobile-inbox-v1.md) |
 | Operations (cross-cutting) | Parent PRD NFRs | NFR-n | | [Operations v4](lld/LLD-operations-v4.md) |
 
