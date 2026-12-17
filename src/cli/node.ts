@@ -140,24 +140,29 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
   if (!opts.token) {
     console.log(`  no --token given: pulling from ${name} will fail until this node's own add-peer call for ${name} supplies one.`);
   }
-  if (!binding) console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
-  else if (opts.signing === false) console.error(signingOffWarning());
+  if (!binding) {
+    console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
+    console.error(`ctxd node: note: events ${name} signs are refused while it is unbound (no key is pinned for it); for the old unpaired flow, turn signing off on both machines (ctxd features set signed_events off).`);
+  } else {
+    if (opts.signing === false) console.error(signingOffWarning());
+    console.error(`ctxd node: note: ${name}'s events from before it signed are refused from it (#113); to pair with a node that has unsigned history, use the old flow instead (--insecure-unbound on both sides, signing off).`);
+  }
   return 0;
 }
 
 function signingOffWarning(): string {
-  return "ctxd node: warning: signed_events is off on this node, so a peer that binds this node refuses its new events. Turn it on with ctxd features set signed_events on.";
+  return "ctxd node: warning: signed_events is off on this node, so a peer that binds this node refuses its new events. Turn it on with ctxd features set signed_events on (an unbound peer of this node then refuses its new events until it binds this node too).";
 }
 
 /** `ctxd node identity`: what another machine needs to bind this node as a peer (#69). */
-export function printIdentity(db: Database.Database, signing: boolean): number {
+export function printIdentity(db: Database.Database, signing: boolean | undefined): number {
   const self = ownIdentity(db);
   console.log(`node:       ${self.name} (${self.role})`);
   console.log(`node id:    ${self.nodeId}`);
   console.log(`public key: ${self.publicKey}`);
   console.log("to pair, run on the other machine:");
   console.log(`  ctxd node add-peer ${self.name} <this node's url> --role ${self.role} --node-id ${self.nodeId} --public-key ${self.publicKey}`);
-  if (!signing) console.error(signingOffWarning());
+  if (signing === false) console.error(signingOffWarning());
   return 0;
 }
 
@@ -261,7 +266,14 @@ export async function run(argv: string[]): Promise<number> {
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const configPath = resolveConfigPath({ configPath: values.config });
   const db = openDatabase(join(dataDir, "ctxd.db"));
-  const signing = (): boolean => isFlagOn(resolveFlags(loadConfig(configPath)), "signed_events");
+  // Only feeds a warning: an unreadable config must not stop peer management, so it skips the warning.
+  const signing = (): boolean | undefined => {
+    try {
+      return isFlagOn(resolveFlags(loadConfig(configPath)), "signed_events");
+    } catch {
+      return undefined;
+    }
+  };
   try {
     migratePeerOutgoingTokensQuietly(db, "ctxd node", dataDir);
     if (sub === "add-peer") {

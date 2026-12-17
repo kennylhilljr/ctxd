@@ -114,6 +114,13 @@ events. An active unbound peer is reported by `ctxd node add-peer`, by `ctxd syn
 `ctxd server` startup (on stderr), and by the `ctxd doctor` check "peer binding"; tests:
 `test/unit/peer-binding-default.test.ts` and the two-node conformance test
 `test/conformance/sync.test.ts`, which pairs both nodes this way.
+
+Two consequences follow from 7.7 as written and are reported by `ctxd node add-peer`. A bound
+peer's events from before it began signing are refused from it, so a new node that binds an
+existing node with unsigned history does not receive that history ([#113](https://github.com/kennylhilljr/ctxd/issues/113),
+open). And an unbound peer's signed events are refused, since no key is pinned for its origin, so
+`--insecure-unbound` works only between nodes that do not sign. The older unpaired flow is
+therefore `--insecure-unbound` on both machines with `signed_events` off on both.
 A peer row with only one of the two bound is treated as key-bound. This implements RP-18 (criteria RP-AC-7 to RP-AC-11: refusal whatever the origin, record and continue, already-stored events skipped, signed relays verified, legacy peers kept) and extends TS-12 (signed
 events with per-node keys); tests: `test/unit/sync-peer-binding.test.ts`, including a property test
 over delivery order and paging.
