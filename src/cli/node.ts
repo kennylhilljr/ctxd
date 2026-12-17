@@ -13,7 +13,7 @@ import { parse, stringify } from "smol-toml";
 import { probeServer } from "./mcp.js";
 import { pinPublicKey } from "../security/event-signatures.js";
 import type { KeychainOptions } from "../access/keychain.js";
-import { commitPeerOutgoingToken, deletePeerOutgoingToken, migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
+import { commitPeerOutgoingToken, deletePeerOutgoingToken, KeychainWriteError, migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
 
 export interface AddPeerOptions {
   role: "home" | "roaming";
@@ -63,14 +63,15 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       console.error(`ctxd node: peer "${name}" is already bound to a different public key.`);
       return 1;
     }
-    commitPeerOutgoingToken(existing.peer_id, opts.token, existing.outgoing_token, (ref) => {
+    const update = (ref: string): boolean => {
       db.transaction(() => {
         db.prepare("UPDATE peers SET outgoing_token = ?, remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
           .run(ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id);
         if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, 0);
       })();
       return true;
-    }, opts.keychain);
+    };
+    if (!storeInKeychain(name, () => commitPeerOutgoingToken(existing.peer_id, opts.token!, existing.outgoing_token, update, opts.keychain))) return 1;
     console.log(`ctxd node: peer ${name}: outgoing token updated.`);
     return 0;
   }
@@ -85,8 +86,9 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     })();
     return true;
   };
-  if (opts.token) commitPeerOutgoingToken(peerId, opts.token, null, insert, opts.keychain);
-  else insert(null);
+  if (opts.token) {
+    if (!storeInKeychain(name, () => commitPeerOutgoingToken(peerId, opts.token!, null, insert, opts.keychain))) return 1;
+  } else insert(null);
 
   const dir = tokensDir(configPath);
   mkdirSync(dir, { recursive: true });
@@ -102,6 +104,21 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     console.log(`  no --token given: pulling from ${name} will fail until this node's own add-peer call for ${name} supplies one.`);
   }
   return 0;
+}
+
+/**
+ * Runs a keychain-backed token write. Fails closed (#78): if the keychain refuses the token, nothing
+ * is written to the database (the raw token is never stored there instead) and the command fails.
+ */
+function storeInKeychain(name: string, write: () => void): boolean {
+  try {
+    write();
+    return true;
+  } catch (err) {
+    if (!(err instanceof KeychainWriteError)) throw err;
+    console.error(`ctxd node: could not store the outgoing token for peer "${name}" in the keychain (${err.message}); nothing was changed. ctxd never keeps it in the database, so run this again once the keychain is available.`);
+    return false;
+  }
 }
 
 export function revokePeer(db: Database.Database, name: string, keychain: KeychainOptions = {}): number {
