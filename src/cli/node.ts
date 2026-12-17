@@ -13,7 +13,7 @@ import { parse, stringify } from "smol-toml";
 import { probeServer } from "./mcp.js";
 import { pinPublicKey } from "../security/event-signatures.js";
 import { isFlagOn, resolveFlags } from "../config/flags.js";
-import { bindingCutoff, isEd25519PublicKey, ownIdentity, shellArg, unboundPeerWarning } from "../sync/peer-binding.js";
+import { bindingCutoff, hasSigned, isEd25519PublicKey, ownIdentity, shellArg, unboundPeerWarning } from "../sync/peer-binding.js";
 import type { KeychainOptions } from "../access/keychain.js";
 import { commitPeerOutgoingToken, deletePeerOutgoingToken, KeychainWriteError, migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
 
@@ -62,6 +62,14 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
   if (binding && !isEd25519PublicKey(opts.publicKey!)) {
     console.error("ctxd node: --public-key is not an Ed25519 public key in the form ctxd node identity prints (base64 SPKI DER).");
     return 1;
+  }
+  if (binding) {
+    const self = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
+    // Pinning another key to this node's own id would make every later signed local write fail.
+    if (self && self.node_id === opts.nodeId) {
+      console.error("ctxd node: --node-id is this node's own id; pass the id ctxd node identity prints on the peer machine.");
+      return 1;
+    }
   }
   if (binding && opts.insecureUnbound) {
     console.error("ctxd node: --insecure-unbound cannot be combined with --node-id and --public-key.");
@@ -148,12 +156,25 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
   }
   if (!binding) {
     console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
-    console.error(`ctxd node: note: events ${name} signs are refused while it is unbound (no key is pinned for it); for the old unpaired flow, turn signing off on both machines (ctxd features set signed_events off).`);
+    console.error(`ctxd node: note: events ${name} signs are refused while it is unbound (no key is pinned for it). ${oldFlowAdvice(db)}`);
   } else {
     if (opts.signing === false) console.error(signingOffWarning());
-    console.error(`ctxd node: note: ${name}'s events from before it signed are refused from it (#113); to pair with a node that has unsigned history, use the old flow instead (--insecure-unbound on both sides, signing off).`);
+    console.error(`ctxd node: note: ${name}'s events from before it signed are refused from it (#113). To pair with a node that has unsigned history, use the old flow instead. ${oldFlowAdvice(db)}`);
   }
   return 0;
+}
+
+/**
+ * How to set up the old unpaired flow (which needs signing off on both sides) from this node. A node
+ * that has already signed cannot go back: its later unsigned events would fail verification and
+ * `ctxd rebuild` would refuse them, so it is told to bind its peers instead.
+ */
+function oldFlowAdvice(db: Database.Database): string {
+  const self = ownIdentity(db);
+  if (hasSigned(db, self.nodeId)) {
+    return "This node has already signed events and must keep signing (unsigned events after its first signed one fail verification, and ctxd rebuild refuses them), so it cannot use the old unpaired flow: bind its peers by key instead.";
+  }
+  return "The old unpaired flow is --insecure-unbound on both sides with signing turned off on both machines (ctxd features set signed_events off), and works only between nodes that have never signed.";
 }
 
 function signingOffWarning(): string {
@@ -285,7 +306,10 @@ export async function run(argv: string[]): Promise<number> {
     if (sub === "add-peer") {
       const [name, url] = positionals;
       if (!name || !url) {
-        console.error("Usage: ctxd node add-peer <name> <url> --role <home|roaming> (--node-id <id> --public-key <key> | --insecure-unbound) [--token <token>]");
+        console.error(
+          "Usage: ctxd node add-peer <name> <url> --role <home|roaming> (--node-id <id> --public-key <key> | --insecure-unbound) [--token <token>]\n" +
+            "       ctxd node add-peer <existing peer> <url> --role <its role> (--token <token> | --node-id <id> --public-key <key>)",
+        );
         return 1;
       }
       if (values.role !== "home" && values.role !== "roaming") {

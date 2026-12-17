@@ -35,6 +35,15 @@ export function bindingCutoff(db: Database.Database, nodeId: string): number {
   return row.seq === null ? 0 : row.seq + 1;
 }
 
+/**
+ * True once `nodeId` has signed an event stored here (its key is pinned with a signature cutoff).
+ * Such a node cannot go back to unsigned events: an unsigned event above the cutoff fails
+ * verification, so `ctxd rebuild` would refuse it.
+ */
+export function hasSigned(db: Database.Database, nodeId: string): boolean {
+  return db.prepare("SELECT 1 FROM node_keys WHERE node_id = ?").get(nodeId) !== undefined;
+}
+
 /** True when `key` is the base64 SPKI DER form of an Ed25519 public key, exactly as `ctxd node identity` prints it. */
 export function isEd25519PublicKey(key: string): boolean {
   try {

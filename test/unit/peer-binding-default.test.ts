@@ -89,6 +89,35 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(unboundPeers(a.db)).toEqual([]);
   });
 
+  it("refuses this node's own id as --node-id, so no other key is pinned to it (regression)", () => {
+    const a = initNode("node-a");
+    const b = initNode("node-b");
+    const errors = captureStderr();
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: a.nodeId, publicKey: b.publicKey, keychain: fakeKeychain() }, a.configPath)).toBe(1);
+    expect(errors.join("\n")).toContain("this node's own id");
+    expect(peerRow(a.db, "node-b")).toBeUndefined();
+    expect(a.db.prepare("SELECT 1 FROM node_keys WHERE node_id = ?").get(a.nodeId)).toBeUndefined();
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath)).toBe(0);
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: a.nodeId, publicKey: b.publicKey, keychain: fakeKeychain() }, a.configPath)).toBe(1);
+    expect(peerRow(a.db, "node-b")).toMatchObject({ remote_node_id: null, remote_public_key: null });
+  });
+
+  it("offers the signing-off unpaired flow only to a node that has never signed (regression)", () => {
+    const fresh = initNode("node-a");
+    const freshErrors = captureStderr();
+    expect(addPeer(fresh.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, fresh.configPath)).toBe(0);
+    expect(freshErrors.join("\n")).toContain("signed_events off");
+    vi.restoreAllMocks();
+
+    const signer = initNode("node-c");
+    signer.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, ?)").run(signer.nodeId, signer.publicKey, new Date().toISOString(), 1);
+    const signerErrors = captureStderr();
+    expect(addPeer(signer.db, "node-d", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, signer.configPath)).toBe(0);
+    const text = signerErrors.join("\n");
+    expect(text).toContain("must keep signing");
+    expect(text).not.toContain("signed_events off");
+  });
+
   it("--insecure-unbound keeps the old unpaired flow and warns", () => {
     const a = initNode("node-a");
     const errors = captureStderr();
@@ -175,7 +204,8 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(errors.join("\n")).toContain("signed_events is off");
   });
 
-  it("a peer added the default way refuses a forged unsigned acl event it relays (the #69 attack)", async () => {
+  // RP-AC-7 (refusal whatever the origin) and RP-AC-8 (recorded, and the pull continues).
+  it("RP-AC-7/RP-AC-8: a peer added the default way refuses a forged unsigned acl event it relays (the #69 attack)", async () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     captureStderr();
