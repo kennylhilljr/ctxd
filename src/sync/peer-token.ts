@@ -116,8 +116,21 @@ export function redactRawPeerOutgoingTokens(db: Database.Database): number {
 }
 
 /**
+ * Names of peers whose `outgoing_token` is still a raw value rather than a keychain reference,
+ * revoked peers included (the bytes are at rest either way). Read-only, for `ctxd doctor` (#111).
+ */
+export function rawPeerOutgoingTokenPeers(db: Database.Database): string[] {
+  const rows = db
+    .prepare(`SELECT name FROM peers WHERE outgoing_token IS NOT NULL AND outgoing_token NOT LIKE '${REF_PREFIX}%' ORDER BY name`)
+    .all() as { name: string }[];
+  return rows.map((r) => r.name);
+}
+
+/**
  * Runs the migration (and, given the data directory, the pending-transfer scrub) and reports a
- * failure on stderr without ever throwing, for command and server startup.
+ * failure on stderr without ever throwing, for command and server startup. A SQLite failure (the
+ * connection's busy timeout already waited out a lock; a full disk, an I/O error) leaves a raw
+ * token in place; `ctxd doctor` keeps failing on it until a later run moves it (#111).
  */
 export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: string, dataDir?: string, opts: KeychainOptions = {}): void {
   try {
@@ -126,10 +139,10 @@ export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: 
       console.error(`${prefix}: outgoing peer tokens moved to the keychain; the database file is cleaned at SQLite's next checkpoint (another process held it open).`);
     }
     if (failed.length > 0) {
-      console.error(`${prefix}: could not move the outgoing token for peer(s) ${failed.join(", ")} into the keychain; it stays in the database until a later run succeeds.`);
+      console.error(`${prefix}: could not move the outgoing token for peer(s) ${failed.join(", ")} into the keychain; it stays in the database until a later run succeeds (ctxd doctor reports it meanwhile).`);
     }
   } catch (err) {
-    console.error(`${prefix}: outgoing peer token migration skipped: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`${prefix}: outgoing peer token migration skipped: ${err instanceof Error ? err.message : String(err)}. A raw outgoing token may stay in the database until a later ctxd server, sync, node, pool enroll or backup run succeeds; ctxd doctor reports it meanwhile.`);
   }
   if (dataDir) {
     const { failed } = scrubPendingTransferTokens(dataDir);

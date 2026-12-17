@@ -20,6 +20,7 @@ import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { sanitizeCapture } from "../security/redact.js";
 import { isModelCached, modelCacheDir } from "../embed/model.js";
 import { peerSyncAges } from "../sync/freshness.js";
+import { rawPeerOutgoingTokenPeers } from "../sync/peer-token.js";
 import {
   claudeCodeSettingsPath,
   codexConfigPath,
@@ -211,6 +212,24 @@ export function checkSyncRejections(db: Database.Database): DoctorCheck {
   };
 }
 
+/**
+ * Outgoing peer tokens still stored raw in the database (#111): an earlier version wrote them so,
+ * and the startup migration that moves them into the keychain can fail on a SQLite error and only
+ * logs it. That leaves a working credential at rest in the database file and every copy of it, so
+ * this fails until a later run moves it.
+ */
+export function checkPeerTokensAtRest(db: Database.Database): DoctorCheck {
+  const peers = rawPeerOutgoingTokenPeers(db);
+  return {
+    name: "peer tokens at rest",
+    ok: peers.length === 0,
+    detail:
+      peers.length === 0
+        ? "no raw outgoing peer token in the database"
+        : `raw outgoing token stored in the database for peer(s) ${peers.join(", ")}; run ctxd sync or restart ctxd server to move it out, and read its stderr if it stays`,
+  };
+}
+
 /** New Markdown mirror files the mirror refused to import and keeps retrying (#72): each is a note the user expects in ctxd that is not there. */
 export function checkMirrorSkips(db: Database.Database): DoctorCheck {
   const rows = db.prepare("SELECT path, code, reason, last_skipped_at FROM mirror_skips ORDER BY path").all() as { path: string; code: string; reason: string; last_skipped_at: string }[];
@@ -229,6 +248,7 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     checkDatabaseHealth(db),
     checkReviewRuleNarrowness(db),
     await checkPeers(db, opts.fetchImpl, config.sync.stale_hours),
+    checkPeerTokensAtRest(db),
     checkSyncRejections(db),
     checkMirrorSkips(db),
     checkFileVault(opts.execFile),

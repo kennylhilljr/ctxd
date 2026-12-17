@@ -7,7 +7,8 @@ import { addPeer, revokePeer } from "../../src/cli/node.js";
 import { runInit } from "../../src/cli/init.js";
 import { openDatabase } from "../../src/store/db.js";
 import type { KeychainOptions } from "../../src/access/keychain.js";
-import { migratePeerOutgoingTokens, readPeerOutgoingToken, redactRawPeerOutgoingTokens, scrubPendingTransferTokens } from "../../src/sync/peer-token.js";
+import { migratePeerOutgoingTokens, migratePeerOutgoingTokensQuietly, readPeerOutgoingToken, redactRawPeerOutgoingTokens, scrubPendingTransferTokens } from "../../src/sync/peer-token.js";
+import { checkPeerTokensAtRest } from "../../src/cli/doctor.js";
 
 /** Outgoing peer sync tokens live in the keychain; the database keeps only a reference. */
 
@@ -175,6 +176,55 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: ["node-b"] });
     expect(storedToken(f.db, "node-b")).toBe(TOKEN);
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe(TOKEN);
+  });
+});
+
+describe("a SQLite failure during the migration is surfaced, not only logged (#111)", () => {
+  it("keeps reporting the raw token in ctxd doctor until a later run moves it", () => {
+    const f = fixture();
+    const keychain = fakeKeychain();
+    f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES ('peer-1', 'node-b', 'http://127.0.0.1:9', 'home', 'h', ?, '2026-01-01T00:00:00Z')").run(TOKEN);
+    expect(checkPeerTokensAtRest(f.db)).toMatchObject({ ok: false, name: "peer tokens at rest" });
+
+    // A full disk while preparing the rewrite: the migration throws and startup only logs it.
+    const prepare = f.db.prepare.bind(f.db);
+    const stub = vi.spyOn(f.db, "prepare").mockImplementation(((sql: string) => {
+      if (sql.startsWith("UPDATE peers")) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      return prepare(sql);
+    }) as typeof f.db.prepare);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(() => migratePeerOutgoingTokensQuietly(f.db, "ctxd server", undefined, keychain.opts)).not.toThrow();
+    stub.mockRestore();
+    const logged = stderr.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(logged).toContain("database or disk is full");
+    expect(logged).toContain("ctxd doctor");
+    expect(logged).not.toContain(TOKEN);
+    expect(storedToken(f.db, "node-b")).toBe(TOKEN);
+
+    const check = checkPeerTokensAtRest(f.db);
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain("node-b");
+    expect(check.detail).not.toContain(TOKEN);
+
+    migratePeerOutgoingTokensQuietly(f.db, "ctxd server", undefined, keychain.opts);
+    expect(storedToken(f.db, "node-b")).toMatch(/^keychain:/);
+    expect(checkPeerTokensAtRest(f.db)).toMatchObject({ ok: true, detail: "no raw outgoing peer token in the database" });
+    f.db.close();
+  });
+
+  it("counts a revoked peer's raw token too, and ignores NULL and keychain references", () => {
+    const f = fixture();
+    const insert = f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, revoked_at) VALUES (?, ?, 'http://127.0.0.1:9', 'home', 'h', ?, '2026-01-01T00:00:00Z', ?)");
+    insert.run("peer-1", "node-b", null, null);
+    insert.run("peer-2", "node-c", "keychain:peer-outgoing/peer-2/x", null);
+    expect(checkPeerTokensAtRest(f.db).ok).toBe(true);
+    insert.run("peer-3", "node-d", "raw-token-value", "2026-02-01T00:00:00Z");
+    const check = checkPeerTokensAtRest(f.db);
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain("node-d");
+    expect(check.detail).not.toContain("node-b");
+    expect(check.detail).not.toContain("node-c");
+    f.db.close();
   });
 });
 
