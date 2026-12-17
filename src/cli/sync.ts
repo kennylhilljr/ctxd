@@ -40,7 +40,8 @@ export async function runSync(db: Database.Database, selfNodeId: string, only: s
   for (const peer of peers) {
     const outgoingToken = readPeerOutgoingToken(peer.outgoing_token);
     if (!outgoingToken) {
-      const why = peer.outgoing_token ? "outgoing token not found in the keychain" : "no outgoing token yet";
+      // Fails closed (#78): only a token held in the keychain is ever used.
+      const why = peer.outgoing_token ? "outgoing token not found in the keychain" : "no outgoing token in the keychain";
       console.error(`ctxd sync: ${peer.name}: ${why} (run ctxd node add-peer ${peer.name} ... --token <...>).`);
       failed++;
       continue;
