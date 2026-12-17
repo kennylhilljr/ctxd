@@ -6,6 +6,7 @@ import { resolveConfigPath, resolveDataDir } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { pullFromPeer } from "../sync/pull.js";
 import { migratePeerOutgoingTokensQuietly, readPeerOutgoingToken } from "../sync/peer-token.js";
+import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { KeyHelperProvider } from "../sealed/key-provider.js";
 import { loadConfig } from "../config/config.js";
@@ -35,6 +36,10 @@ export async function runSync(db: Database.Database, selfNodeId: string, only: s
     console.log("ctxd sync: no peers configured.");
     return 0;
   }
+
+  const unbound = new Set(unboundPeers(db));
+  const unboundHere = peers.filter((p) => unbound.has(p.name)).map((p) => p.name);
+  if (unboundHere.length > 0) console.error(`ctxd sync: warning: ${unboundPeerWarning(unboundHere)}`);
 
   let failed = 0;
   for (const peer of peers) {

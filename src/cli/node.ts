@@ -12,6 +12,8 @@ import { configSchema, loadConfig } from "../config/config.js";
 import { parse, stringify } from "smol-toml";
 import { probeServer } from "./mcp.js";
 import { pinPublicKey } from "../security/event-signatures.js";
+import { isFlagOn, resolveFlags } from "../config/flags.js";
+import { bindingCutoff, hasSigned, isEd25519PublicKey, ownIdentity, shellArg, unboundPeerWarning } from "../sync/peer-binding.js";
 import type { KeychainOptions } from "../access/keychain.js";
 import { commitPeerOutgoingToken, deletePeerOutgoingToken, KeychainWriteError, migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
 
@@ -20,6 +22,13 @@ export interface AddPeerOptions {
   token?: string;
   nodeId?: string;
   publicKey?: string;
+  /**
+   * Adds a new peer without `--node-id`/`--public-key` (#69): its unsigned events are then accepted
+   * whatever origin they claim. Without it, a new peer must be key-bound.
+   */
+  insecureUnbound?: boolean;
+  /** Whether this node signs its own events; a peer that binds this node refuses them otherwise. */
+  signing?: boolean;
   /** Injected in tests so they never touch the real keychain. */
   keychain?: KeychainOptions;
 }
@@ -32,23 +41,45 @@ export interface AddPeerOptions {
  * without `token` has `outgoing_token` NULL until a later call supplies it (SPEC v8 7.1):
  * pulling from it fails until then, but it can already pull from us.
  *
+ * A new peer is key-bound by default (#69, LLD replication 7.7): `--node-id` and `--public-key`
+ * (printed by `ctxd node identity` on the peer) are required, and every event the peer delivers
+ * must then be signed. `--insecure-unbound` is the explicit opt-in to the older unpaired mode.
+ *
  * Establishing a peer relationship is three calls, since each side's token can only exist once
  * the other side has generated it: A adds B (no token yet); B adds A, supplying the token A just
  * printed; A re-runs add-peer for B, supplying the token B just printed. That third call is this
- * function's one update path: an existing peer with `--token` given updates only its
- * `outgoing_token` (the already-issued `incoming_token_hash` is never regenerated, so it never
- * invalidates a token already handed to that peer); an existing peer with no `--token` is left
- * alone and refused, since there would be nothing to do.
+ * function's update path: an existing peer with `--token` given updates its `outgoing_token` (the
+ * already-issued `incoming_token_hash` is never regenerated, so it never invalidates a token
+ * already handed to that peer). An existing unbound peer given `--node-id` and `--public-key` is
+ * bound, with or without `--token`; an existing peer with nothing to change is refused.
  */
 export function addPeer(db: Database.Database, name: string, url: string, opts: AddPeerOptions, configPath: string): number {
   if ((opts.nodeId === undefined) !== (opts.publicKey === undefined)) {
     console.error("ctxd node: --node-id and --public-key must be supplied together.");
     return 1;
   }
+  const binding = opts.nodeId !== undefined && opts.publicKey !== undefined;
+  if (binding && !isEd25519PublicKey(opts.publicKey!)) {
+    console.error("ctxd node: --public-key is not an Ed25519 public key in the form ctxd node identity prints (base64 SPKI DER).");
+    return 1;
+  }
+  if (binding) {
+    const self = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
+    // Pinning another key to this node's own id would make every later signed local write fail.
+    if (self && self.node_id === opts.nodeId) {
+      console.error("ctxd node: --node-id is this node's own id; pass the id ctxd node identity prints on the peer machine.");
+      return 1;
+    }
+  }
+  if (binding && opts.insecureUnbound) {
+    console.error("ctxd node: --insecure-unbound cannot be combined with --node-id and --public-key.");
+    return 1;
+  }
   const existing = db.prepare("SELECT peer_id, role, remote_node_id, remote_public_key, outgoing_token FROM peers WHERE name = ?").get(name) as { peer_id: string; role: string; remote_node_id: string | null; remote_public_key: string | null; outgoing_token: string | null } | undefined;
   if (existing) {
-    if (!opts.token) {
-      console.error(`ctxd node: peer "${name}" already exists. Pass --token to update its outgoing token.`);
+    const wasUnbound = existing.remote_node_id === null && existing.remote_public_key === null;
+    if (!opts.token && !(binding && wasUnbound)) {
+      console.error(`ctxd node: peer "${name}" already exists. Pass --token to update its outgoing token${wasUnbound ? ", or --node-id and --public-key to bind it" : ""}.`);
       return 1;
     }
     if (existing.role !== opts.role) {
@@ -63,17 +94,34 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       console.error(`ctxd node: peer "${name}" is already bound to a different public key.`);
       return 1;
     }
-    const update = (ref: string): boolean => {
+    const update = (ref: string | null): boolean => {
       db.transaction(() => {
-        db.prepare("UPDATE peers SET outgoing_token = ?, remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
+        db.prepare("UPDATE peers SET outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
           .run(ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id);
-        if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, 0);
+        if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
       })();
       return true;
     };
-    if (!storeInKeychain(name, () => commitPeerOutgoingToken(existing.peer_id, opts.token!, existing.outgoing_token, update, opts.keychain))) return 1;
-    console.log(`ctxd node: peer ${name}: outgoing token updated.`);
+    if (opts.token) {
+      if (!storeInKeychain(name, () => commitPeerOutgoingToken(existing.peer_id, opts.token!, existing.outgoing_token, update, opts.keychain))) return 1;
+      console.log(`ctxd node: peer ${name}: outgoing token updated.`);
+    } else {
+      update(null);
+    }
+    if (binding && wasUnbound) {
+      console.log(`ctxd node: peer ${name}: bound to node ${opts.nodeId}; every event it delivers must now be signed.`);
+      if (opts.signing === false) console.error(signingOffWarning());
+    } else if (wasUnbound) {
+      console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
+    }
     return 0;
+  }
+  if (!binding && !opts.insecureUnbound) {
+    console.error(
+      `ctxd node: a new peer must be key-bound: pass --node-id and --public-key (run ctxd node identity on ${name} to get them). ` +
+        "To add it unpaired anyway, so that its unsigned events are accepted whatever node they claim to come from, pass --insecure-unbound.",
+    );
+    return 1;
   }
   const { raw, hash } = newToken();
   const peerId = newId();
@@ -82,7 +130,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       db.prepare(
         "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(peerId, name, url, opts.role, hash, ref, nowIso(), opts.nodeId ?? null, opts.publicKey ?? null);
-      if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, 0);
+      if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
     })();
     return true;
   };
@@ -96,13 +144,52 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
   writeFileSync(tokenPath, raw);
   chmodSync(tokenPath, 0o600);
 
-  console.log(`ctxd node: peer added: ${name} (${opts.role}) at ${url}`);
+  const self = ownIdentity(db);
+  console.log(`ctxd node: peer added: ${name} (${opts.role}) at ${url}${binding ? `, bound to node ${opts.nodeId}` : ""}`);
   console.log(`  token for ${name} to use when it pulls from us: ${tokenPath}`);
   console.log(`  copy that file's contents to the ${name} machine and run there:`);
-  console.log(`    ctxd node add-peer <this node's name> <this node's url> --role <this node's role> --token <copied token>`);
+  // An unbound peer is offered the unbound form back, so following it sets up the old flow on both sides.
+  const pairing = binding ? `--node-id ${shellArg(self.nodeId)} --public-key ${shellArg(self.publicKey)}` : "--insecure-unbound";
+  console.log(`    ctxd node add-peer ${shellArg(self.name)} <this node's url> --role ${self.role} ${pairing} --token <copied token>`);
   if (!opts.token) {
     console.log(`  no --token given: pulling from ${name} will fail until this node's own add-peer call for ${name} supplies one.`);
   }
+  if (!binding) {
+    console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
+    console.error(`ctxd node: note: events ${name} signs are refused while it is unbound (no key is pinned for it). ${oldFlowAdvice(db)}`);
+  } else {
+    if (opts.signing === false) console.error(signingOffWarning());
+    console.error(`ctxd node: note: ${name}'s events from before it signed are refused from it (#113). To pair with a node that has unsigned history, use the old flow instead. ${oldFlowAdvice(db)}`);
+  }
+  return 0;
+}
+
+/**
+ * How to set up the old unpaired flow (which needs signing off on both sides) from this node. A node
+ * that has already signed cannot go back: its later unsigned events would fail verification and
+ * `ctxd rebuild` would refuse them, so it is told to bind its peers instead.
+ */
+function oldFlowAdvice(db: Database.Database): string {
+  const self = ownIdentity(db);
+  if (hasSigned(db, self.nodeId)) {
+    return "This node has already signed events and must keep signing (unsigned events after its first signed one fail verification, and ctxd rebuild refuses them), so it cannot use the old unpaired flow: bind its peers by key instead.";
+  }
+  return "The old unpaired flow is --insecure-unbound on both sides with signing turned off on both machines (ctxd features set signed_events off), and works only between nodes that have never signed.";
+}
+
+function signingOffWarning(): string {
+  return "ctxd node: warning: signed_events is off on this node, so a peer that binds this node refuses its new events. Turn it on with ctxd features set signed_events on (an unbound peer of this node then refuses its new events until it binds this node too).";
+}
+
+/** `ctxd node identity`: what another machine needs to bind this node as a peer (#69). */
+export function printIdentity(db: Database.Database, signing: boolean | undefined): number {
+  const self = ownIdentity(db);
+  console.log(`node:       ${self.name} (${self.role})`);
+  console.log(`node id:    ${self.nodeId}`);
+  console.log(`public key: ${self.publicKey}`);
+  console.log("to pair, run on the other machine:");
+  console.log(`  ctxd node add-peer ${shellArg(self.name)} <this node's url> --role ${self.role} --node-id ${shellArg(self.nodeId)} --public-key ${shellArg(self.publicKey)}`);
+  if (signing === false) console.error(signingOffWarning());
   return 0;
 }
 
@@ -191,26 +278,54 @@ export async function run(argv: string[]): Promise<number> {
   const [sub, ...rest] = argv;
   const { values, positionals } = parseArgs({
     args: rest,
-    options: { role: { type: "string" }, token: { type: "string" }, "node-id": { type: "string" }, "public-key": { type: "string" }, "data-dir": { type: "string" }, config: { type: "string" } },
+    options: {
+      role: { type: "string" },
+      token: { type: "string" },
+      "node-id": { type: "string" },
+      "public-key": { type: "string" },
+      "insecure-unbound": { type: "boolean" },
+      "data-dir": { type: "string" },
+      config: { type: "string" },
+    },
     allowPositionals: true,
     strict: true,
   });
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const configPath = resolveConfigPath({ configPath: values.config });
   const db = openDatabase(join(dataDir, "ctxd.db"));
+  // Only feeds a warning: an unreadable config must not stop peer management, so it skips the warning.
+  const signing = (): boolean | undefined => {
+    try {
+      return isFlagOn(resolveFlags(loadConfig(configPath)), "signed_events");
+    } catch {
+      return undefined;
+    }
+  };
   try {
     migratePeerOutgoingTokensQuietly(db, "ctxd node", dataDir);
     if (sub === "add-peer") {
       const [name, url] = positionals;
       if (!name || !url) {
-        console.error("Usage: ctxd node add-peer <name> <url> --role <home|roaming> [--token <token>]");
+        console.error(
+          "Usage: ctxd node add-peer <name> <url> --role <home|roaming> (--node-id <id> --public-key <key> | --insecure-unbound) [--token <token>]\n" +
+            "       ctxd node add-peer <existing peer> <url> --role <its role> [--token <token>] [--node-id <id> --public-key <key>]  (at least one)",
+        );
         return 1;
       }
       if (values.role !== "home" && values.role !== "roaming") {
         console.error("ctxd node: --role must be \"home\" or \"roaming\".");
         return 1;
       }
-      return addPeer(db, name, url, { role: values.role, token: values.token, nodeId: values["node-id"], publicKey: values["public-key"] }, configPath);
+      return addPeer(
+        db,
+        name,
+        url,
+        { role: values.role, token: values.token, nodeId: values["node-id"], publicKey: values["public-key"], insecureUnbound: values["insecure-unbound"], signing: signing() },
+        configPath,
+      );
+    }
+    if (sub === "identity") {
+      return printIdentity(db, signing());
     }
     if (sub === "revoke") {
       const name = positionals[0];
@@ -225,7 +340,7 @@ export async function run(argv: string[]): Promise<number> {
       if (!name) { console.error("Usage: ctxd node adopt <new-name>"); return 1; }
       return await adoptNode(db, configPath, name);
     }
-    console.error(`ctxd node: unknown subcommand "${sub}". Use add-peer, revoke or adopt.`);
+    console.error(`ctxd node: unknown subcommand "${sub}". Use add-peer, identity, revoke or adopt.`);
     return 2;
   } finally {
     db.close();
