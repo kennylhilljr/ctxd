@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: flagging and replication ([#176](https://github.com/kennylhilljr/ctxd/issues/176))
+
+New tests assert that a decision an agent flags as `wrong` leaves the next brief (only its flag signal may name it), that approving an entry on one node while another node relates a new entry to it merges with no conflict in either delivery order, and that the real puller, cut off mid-transfer by a dropped connection or a truncated response, resumes from its last completed page with no event duplicated or dropped, including when a page is re-sent after a crash before its watermark was stored. [Test plan v11](docs/test/test-plan-v11.md) marks RP-AC-2 and RP-AC-4 Covered. CH-AC-1 stays Partial: `ctxd review` lists no flags ([#225](https://github.com/kennylhilljr/ctxd/issues/225)). RP-AC-6 is now Diverges: replicated embedding events never materialize on the receiving node, and hybrid search needs a local model for the query ([#227](https://github.com/kennylhilljr/ctxd/issues/227)). Found on the way: a flag opens its signal only at the next write in the scope ([#226](https://github.com/kennylhilljr/ctxd/issues/226)).
+
 ### SessionStart brief drops whole sections to fit its cap ([#166](https://github.com/kennylhilljr/ctxd/issues/166))
 
 A SessionStart brief over `session_start_max_chars` used to be cut at the limit with a marker appended, so it could run 2 characters over and cut open signals. It now drops whole sections from the lowest priority upward (Spec 11.1) and never exceeds the cap; notices and open signals are kept, and only if they alone exceed the cap is that text cut, marker included. Entries in dropped sections no longer count toward `read_stats.briefed`. `context_brief` and `ctxd brief` output is unchanged. [Test plan v10](docs/test/test-plan-v10.md) marks BS-AC-5 Covered.

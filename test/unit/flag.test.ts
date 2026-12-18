@@ -9,6 +9,8 @@ import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { flagEntry, unflagEntry } from "../../src/store/flag.js";
 import { CtxdError } from "../../src/core/errors.js";
+import { assembleBrief } from "../../src/brief/assemble.js";
+import type { RequestContext } from "../../src/server/context.js";
 
 function freshDb(): Database.Database {
   const path = join(mkdtempSync(join(tmpdir(), "ctxd-flag-")), "ctxd.db");
@@ -128,6 +130,46 @@ describe("flagEntry (SPEC v6 section 7.6.1)", () => {
     expect(first).toEqual(second);
     const count = (f.db.prepare("SELECT COUNT(*) AS n FROM flags WHERE entry_id = ?").get(created.id) as { n: number }).n;
     expect(count).toBe(1);
+  });
+
+  it("CH-AC-1: a decision an agent flags as wrong leaves the next session's brief, shown only as a FLAGGED signal", () => {
+    const f = setup();
+    const decision = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "decision",
+      title: "Cache layer",
+      summary: "Use the cache layer for reads",
+      body: "Reads go through the cache layer.",
+      request_id: newId(),
+    } as never);
+    if ("held" in decision) throw new Error("unexpected hold");
+    const brief = (size: "normal" | "full"): string => {
+      const ctx: RequestContext = { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId: f.humanId, clientName: "human", vendor: "human", assumedPools: [] };
+      return (assembleBrief(ctx, { scope: "notes", size }) as { brief: string }).brief;
+    };
+    const mentions = (text: string): string[] => text.split("\n").filter((line) => line.includes("Use the cache layer for reads"));
+
+    // Before the flag the decision is briefed under Recent decisions.
+    expect(brief("normal")).toContain("Recent decisions:\n- Cache layer: Use the cache layer for reads");
+
+    flagEntry({ ...writeCtx(f, f.agentId), assumedPools: ["pool-dev"] }, { ref: decision.ref, problem: "wrong", reason: "Reads bypass the cache now.", request_id: newId() });
+
+    // The next brief, at every size that lists decisions (full also lists proposed entries), no
+    // longer carries the decision. The only mention it may keep is its open flag signal (Spec 11.4),
+    // which names the flag rather than briefing the decision.
+    for (const size of ["normal", "full"] as const) {
+      const text = brief(size);
+      expect(text).not.toContain("Recent decisions:");
+      expect(text).not.toContain("Cache layer:");
+      for (const line of mentions(text)) expect(line).toMatch(/^FLAGGED \(/);
+    }
+
+    // Once the scope's signals are refreshed (today, by the next write: #226) the flag signal is
+    // shown, and it stays the only mention.
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "Other", body: "Unrelated.", request_id: newId() } as never);
+    const after = brief("normal");
+    expect(after).not.toContain("Recent decisions:");
+    expect(mentions(after)).toEqual([expect.stringMatching(/^FLAGGED \(/)]);
   });
 
   it("records an open unsafe flag (regression: search/fts.ts excludes these until resolved)", () => {
