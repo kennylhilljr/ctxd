@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
@@ -34,11 +34,12 @@ function fixture() {
 /** A fake keychain keyed by service and account, so tests never touch the real one. */
 function fakeKeychain(failWrites: boolean | (() => boolean) = false): { opts: KeychainOptions; store: Map<string, string> } {
   const store = new Map<string, string>();
-  const exec = (args: readonly string[]): string => {
+  const exec = (args: readonly string[], secret?: string): string => {
     const key = `${args[args.indexOf("-s") + 1]}/${args[args.indexOf("-a") + 1]}`;
     if (args[0] === "add-generic-password") {
       if (typeof failWrites === "function" ? failWrites() : failWrites) throw new Error("keychain locked");
-      store.set(key, args[args.indexOf("-w") + 1] as string);
+      if (args.includes("-w") || secret === undefined) throw new Error("secret must arrive outside args");
+      store.set(key, secret);
       return "";
     }
     if (args[0] === "find-generic-password") {
@@ -185,8 +186,8 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
     const inner = fakeKeychain();
     const opts: KeychainOptions = {
-      exec: (args) => {
-        const out = inner.opts.exec!(args);
+      exec: (args, secret) => {
+        const out = inner.opts.exec!(args, secret);
         // Simulates another process rotating the row between the keychain write and the update.
         if (args[0] === "add-generic-password") f.db.prepare("UPDATE peers SET outgoing_token = 'keychain:peer-outgoing/peer-1/rotated' WHERE peer_id = 'peer-1'").run();
         return out;
@@ -240,6 +241,87 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(storedToken(f.db, "node-b")).toBeNull();
     expect(errors.join("\n")).toMatch(/node-b.*removed from the database.*ctxd node add-peer/s);
     expect(errors.join("\n")).not.toContain(TOKEN);
+    // A stale merge once restored the pre-#78 wording, which claimed the token was kept (#139).
+    expect(errors.join("\n")).not.toMatch(/stays in the database/);
+  });
+  /** Makes every UPDATE of peer-1's row fail the way SQLITE_BUSY after the busy timeout does. */
+  function lockPeerRow(db: ReturnType<typeof openDatabase>, peerId: string): void {
+    db.exec(`CREATE TRIGGER busy_peer BEFORE UPDATE ON peers WHEN OLD.peer_id = '${peerId}' BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+  }
+
+  it("a database error clearing one raw token does not stop the others (#137, regression)", () => {
+    const f = fixture();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    insertLegacyPeer(f.db, "peer-2", "node-c", `${TOKEN}-2`);
+    lockPeerRow(f.db, "peer-1");
+
+    expect(migratePeerOutgoingTokens(f.db, fakeKeychain(true).opts)).toEqual({ migrated: 0, cleared: ["node-c"], failed: ["node-b"] });
+    expect(storedToken(f.db, "node-b")).toBe(TOKEN);
+    expect(storedToken(f.db, "node-c")).toBeNull();
+  });
+
+  it("a database error on one row still moves the others into the keychain and leaves no orphan secret (#137)", () => {
+    const f = fixture();
+    const keychain = fakeKeychain();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    insertLegacyPeer(f.db, "peer-2", "node-c", `${TOKEN}-2`);
+    lockPeerRow(f.db, "peer-1");
+
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 1, cleared: [], failed: ["node-b"] });
+    expect(readPeerOutgoingToken(storedToken(f.db, "node-c"), keychain.opts)).toBe(`${TOKEN}-2`);
+    expect([...keychain.store.values()]).toEqual([`${TOKEN}-2`]);
+
+    // The next startup retries the row that failed.
+    f.db.exec("DROP TRIGGER busy_peer");
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 1, cleared: [] });
+    expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe(TOKEN);
+  });
+
+  it("the startup step names a peer whose raw token could be neither moved nor cleared, without the token (#137)", () => {
+    const f = fixture();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    lockPeerRow(f.db, "peer-1");
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
+    migratePeerOutgoingTokensQuietly(f.db, "ctxd sync", undefined, fakeKeychain(true).opts);
+    expect(errors.join("\n")).toMatch(/node-b \(database error\).*ctxd doctor reports it/s);
+    expect(errors.join("\n")).not.toContain(TOKEN);
+  });
+});
+
+describe("the incoming token file add-peer writes (#137)", () => {
+  it("is created with mode 0600 whatever the umask", () => {
+    const f = fixture();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const umask = process.umask(0);
+    try {
+      expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain().opts }, f.configPath)).toBe(0);
+    } finally {
+      process.umask(umask);
+    }
+    const tokenPath = join(f.configPath, "..", "tokens", "peer-node-b.token");
+    expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
+    expect(readFileSync(tokenPath, "utf8")).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("replaces a leftover path instead of writing through it (regression)", () => {
+    const f = fixture();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = join(f.configPath, "..", "tokens");
+    mkdirSync(dir, { recursive: true });
+    const elsewhere = join(f.configPath, "..", "elsewhere.txt");
+    writeFileSync(elsewhere, "untouched");
+    chmodSync(elsewhere, 0o644);
+    const tokenPath = join(dir, "peer-node-b.token");
+    symlinkSync(elsewhere, tokenPath);
+
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain().opts }, f.configPath)).toBe(0);
+    expect(readFileSync(elsewhere, "utf8")).toBe("untouched");
+    expect(statSync(elsewhere).mode & 0o777).toBe(0o644);
+    expect(lstatSync(tokenPath).isFile()).toBe(true);
+    expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
   });
 });
 
@@ -262,6 +344,8 @@ describe("a SQLite failure during the migration is surfaced, not only logged (#1
     const logged = stderr.mock.calls.map((c) => String(c[0])).join("\n");
     expect(logged).toContain("database or disk is full");
     expect(logged).toContain("ctxd doctor");
+    // #78: a raw value is never used as a token, so the message says so alongside the #111 pointer.
+    expect(logged).toContain("a raw token left in the database is never used");
     expect(logged).not.toContain(TOKEN);
     expect(storedToken(f.db, "node-b")).toBe(TOKEN);
 

@@ -1,12 +1,18 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "../../src/core/hash.js";
+import { startSyncServer } from "../../src/server/sync.js";
 import type Database from "better-sqlite3";
 import { encodeHlc, HlcClock } from "../../src/core/hlc.js";
 import { deterministicId, makeRev, newId } from "../../src/core/ids.js";
 import { SYSTEM_SCOPE_ID } from "../../src/core/kinds.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
-import { pinPublicKey } from "../../src/security/event-signatures.js";
+import { FileEventKeyProvider, pinPublicKey, signingCutoffAttestation, type SigningCutoff } from "../../src/security/event-signatures.js";
+import { rebuild } from "../../src/store/rebuild.js";
 import { toWireEvent, type EventRow, type WireEvent } from "../../src/sync/apply.js";
 import { pullFromPeer, type PullResponse } from "../../src/sync/pull.js";
 
@@ -53,28 +59,28 @@ function addPeer(target: Database.Database, peerNodeId: string | null, publicKey
   return peerId;
 }
 
-/** A fake peer serving `events` in pages of `pageSize`, ignoring the request's vector. */
-function serving(events: WireEvent[], pageSize = Number.MAX_SAFE_INTEGER): typeof fetch {
+/** A fake peer serving `events` in pages of `pageSize`, ignoring the request's vector, with its signed signature cutoff when given (#113). */
+function serving(events: WireEvent[], pageSize = Number.MAX_SAFE_INTEGER, signing?: SigningCutoff): typeof fetch {
   let offset = 0;
   return (async () => {
     const page = events.slice(offset, offset + pageSize);
     offset += page.length;
     const through: Record<string, number> = {};
     for (const e of page) through[e.originNode] = Math.max(through[e.originNode] ?? 0, e.originSeq);
-    const body: PullResponse = { events: page, through, more: offset < events.length };
+    const body: PullResponse = { events: page, through, more: offset < events.length, ...(signing ? { signing } : {}) };
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
 }
 
-function pull(target: Node, peerId: string, events: WireEvent[], pageSize?: number) {
-  return pullFromPeer(target.db, target.nodeId, { peerId, name: "hub", url: "http://127.0.0.1:1", outgoingToken: "token" }, serving(events, pageSize));
+function pull(target: Node, peerId: string, events: WireEvent[], pageSize?: number, signing?: SigningCutoff) {
+  return pullFromPeer(target.db, target.nodeId, { peerId, name: "hub", url: "http://127.0.0.1:1", outgoingToken: "token" }, serving(events, pageSize, signing));
 }
 
 /** An unsigned acl event granting a client write access, claiming an arbitrary origin. */
-function forgedGrant(target: Node, originNode: string): WireEvent {
+function forgedGrant(target: Node, originNode: string, originSeq = 1): WireEvent {
   const eventId = newId();
   return {
-    eventId, originNode, originSeq: 1, hlc: encodeHlc({ physical: Date.now(), counter: 0, node: originNode }),
+    eventId, originNode, originSeq, hlc: encodeHlc({ physical: Date.now(), counter: 0, node: originNode }),
     scopeId: SYSTEM_SCOPE_ID, entryId: deterministicId("pool", "pool-dev"), op: "acl", part: "meta", parentRevs: [], rev: makeRev(1, eventId),
     clientId: target.humanId, sessionRef: null, requestId: null, requestHash: null,
     payload: { action: "pool_create", name: "pool-dev", description: "forged" }, prev: null,
@@ -105,8 +111,8 @@ describe("peer-bound replication (LLD replication 7.7)", () => {
     expect(target.db.prepare("SELECT 1 FROM pools WHERE name = 'pool-dev'").get()).toBeUndefined();
   });
 
-  // RP-AC-7, RP-AC-8
-  it("refuses an unsigned event a key-bound peer sends under its own origin", async () => {
+  // RP-AC-7, RP-AC-8: without the peer's signed signature cutoff, nothing shows the event is history from before it signed.
+  it("refuses an unsigned event a key-bound peer sends under its own origin without its signed cutoff", async () => {
     const target = node("target");
     const { peerId, hub } = bound(target);
     const forged = forgedGrant(target, hub.nodeId);
@@ -117,7 +123,7 @@ describe("peer-bound replication (LLD replication 7.7)", () => {
   });
 
   // RP-AC-7: the refusal does not depend on the operation; an ordinary content create is refused too.
-  it("refuses an unsigned content create a key-bound peer sends under its own origin", async () => {
+  it("refuses an unsigned content create a key-bound peer sends under its own origin without its signed cutoff", async () => {
     const target = node("target");
     const { peerId, hub } = bound(target);
     const unsigned: WireEvent = { ...wroteNote(hub, false), payloadHash: null, prevHash: null, signature: null, publicKey: null }; // the hub has signed, so its writes stay signed (#130); strip them to model a peer sending unsigned anyway
@@ -249,7 +255,9 @@ describe("peer-bound replication (LLD replication 7.7)", () => {
           const delivered: WireEvent[] = [...order];
           const forged: WireEvent[] = [];
           for (const [at, asHub] of forgeries) {
-            const event = forgedGrant(target, asHub ? hub.nodeId : newId());
+            // Under the hub's own origin a forgery sits above its signed events: below the first one
+            // it would be the hub's own pre-signing history, which a bound hub may deliver (#113).
+            const event = asHub ? forgedGrant(target, hub.nodeId, 100) : forgedGrant(target, newId());
             forged.push(event);
             delivered.splice(Math.min(at, delivered.length), 0, event);
           }
@@ -295,3 +303,226 @@ describe("peer-bound replication (LLD replication 7.7)", () => {
     expect((await pull(target, peerId, [unsigned])).pulled).toBe(1);
   });
 });
+
+/**
+ * Issue 113: a node created before signing existed keeps its older events unsigned after turning
+ * `signed_events` on. A peer bound to it accepts that history when the node delivers it directly,
+ * below the signature cutoff the node reports signed with its key, and nothing else unsigned.
+ */
+describe("a key-bound peer's own unsigned history from before it signed (#113)", () => {
+  /** A hub that wrote `unsigned` notes before turning signing on and `signed` after, with its signed cutoff as it serves it. */
+  function hubWithHistory(unsigned: number, signed: number) {
+    const hub = node("hub");
+    const history = Array.from({ length: unsigned }, () => wroteNote(hub, false));
+    const after = Array.from({ length: signed }, () => wroteNote(hub, true));
+    const signing = signingCutoffAttestation(hub.db, hub.nodeId)!;
+    return { hub, history, after, hubKey: after[0]!.publicKey!, signing };
+  }
+
+  const cutoff = (target: Node, nodeId: string) =>
+    (target.db.prepare("SELECT first_signed_seq FROM node_keys WHERE node_id = ?").get(nodeId) as { first_signed_seq: number }).first_signed_seq;
+  const storedEvent = (target: Node, eventId: string) => target.db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(eventId) !== undefined;
+
+  // RP-AC-12, RP-AC-8
+  it("accepts the bound peer's own unsigned history below its signed cutoff and pins that cutoff", async () => {
+    const target = node("target");
+    const { hub, history, after, hubKey, signing } = hubWithHistory(3, 2);
+    const peerId = addPeer(target.db, hub.nodeId, hubKey);
+    expect(signing.first_signed_seq).toBe(after[0]!.originSeq);
+
+    await expect(pull(target, peerId, [...history, ...after], 2, signing)).resolves.toMatchObject({ rejected: 0 });
+    for (const event of [...history, ...after]) {
+      expect(storedEvent(target, event.eventId)).toBe(true);
+      expect(target.db.prepare("SELECT 1 FROM entries WHERE entry_id = ?").get(event.entryId)).toBeDefined();
+    }
+    expect(target.db.prepare("SELECT COUNT(*) AS n FROM sync_rejections").get()).toEqual({ n: 0 });
+    expect(cutoff(target, hub.nodeId)).toBe(after[0]!.originSeq);
+    expect(() => rebuild(target.db)).not.toThrow();
+  });
+
+  // RP-AC-12: a node that upgraded with the history already refused (#74 rows) heals once the peer reports its cutoff.
+  it("heals history refused by an earlier pull once the peer serves its signed cutoff", async () => {
+    const target = node("target");
+    const { hub, history, after, hubKey, signing } = hubWithHistory(2, 1);
+    const peerId = addPeer(target.db, hub.nodeId, hubKey);
+    await expect(pull(target, peerId, [...history, ...after])).resolves.toMatchObject({ rejected: 2, pulled: 1 });
+
+    await expect(pull(target, peerId, [], undefined, signing)).resolves.toMatchObject({ rejected: 0, pulled: 2 });
+    expect(target.db.prepare("SELECT COUNT(*) AS n FROM sync_rejections").get()).toEqual({ n: 0 });
+    for (const event of history) expect(storedEvent(target, event.eventId)).toBe(true);
+  });
+
+  // RP-AC-7, RP-AC-12: at or above the signed cutoff, the peer's own unsigned events are still refused, in any order.
+  it("refuses an unsigned event under the peer's own origin at or above its signed cutoff, whenever it arrives", async () => {
+    const target = node("target");
+    const { hub, history, after, hubKey, signing } = hubWithHistory(1, 1);
+    const peerId = addPeer(target.db, hub.nodeId, hubKey);
+    // A node that has signed keeps signing (#130), so a later unsigned event can only be a signed one stripped.
+    const late: WireEvent = { ...wroteNote(hub, true), payloadHash: null, prevHash: null, signature: null, publicKey: null };
+    const atCutoff = forgedGrant(target, hub.nodeId, signing.first_signed_seq);
+
+    await expect(pull(target, peerId, [atCutoff, late, ...history, ...after], 1, signing)).resolves.toMatchObject({ rejected: 2 });
+    for (const event of [late, atCutoff]) {
+      expect(rejection(target, event.eventId)).toMatch(/refused unsigned event/);
+      expect(storedEvent(target, event.eventId)).toBe(false);
+    }
+    expect(target.db.prepare("SELECT 1 FROM pools WHERE name = 'pool-dev'").get()).toBeUndefined();
+    expect(cutoff(target, hub.nodeId)).toBe(signing.first_signed_seq);
+  });
+
+  // RP-AC-7, RP-AC-12: the bound peer's exception ends at its signed cutoff even when the pin was set higher at binding.
+  it("bounds the exception by the signed cutoff, not by a higher pin set from history stored before binding", async () => {
+    const target = node("target");
+    const { hub, history, after, hubKey, signing } = hubWithHistory(1, 1);
+    const peerRow = newId();
+    target.db.prepare(
+      "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, 'hub', 'http://127.0.0.1:1', 'home', ?, 'token', ?, ?, ?)",
+    ).run(peerRow, newId(), now(), hub.nodeId, hubKey);
+    // As if unsigned events up to seq 99 claiming the hub's origin had been stored from an unbound peer before binding.
+    pinPublicKey(target.db, hub.nodeId, hubKey, 100);
+    const between = forgedGrant(target, hub.nodeId, signing.first_signed_seq + 1);
+
+    await expect(pull(target, peerRow, [...history, ...after, between], undefined, signing)).resolves.toMatchObject({ rejected: 1, pulled: 2 });
+    expect(rejection(target, between.eventId)).toMatch(/refused unsigned event/);
+    expect(storedEvent(target, between.eventId)).toBe(false);
+    expect(cutoff(target, hub.nodeId)).toBe(100);
+  });
+
+  // RP-AC-7: the exception covers only events delivered directly by their origin, never relays.
+  it("refuses another origin's unsigned history the bound peer relays, even with that origin's signed cutoff", async () => {
+    const target = node("target");
+    const { hub, hubKey } = hubWithHistory(0, 1);
+    const peerId = addPeer(target.db, hub.nodeId, hubKey);
+    const third = hubWithHistory(2, 1);
+    pinPublicKey(target.db, third.hub.nodeId, third.hubKey, 0);
+
+    await expect(pull(target, peerId, [...third.history, ...third.after], undefined, third.signing)).resolves.toMatchObject({ rejected: 2, pulled: 1 });
+    for (const event of third.history) expect(rejection(target, event.eventId)).toMatch(/refused unsigned event/);
+    expect(cutoff(target, third.hub.nodeId)).toBe(0);
+  });
+
+  // RP-AC-7, RP-AC-12: a cutoff that does not verify against the bound key is ignored.
+  it("ignores a signed cutoff that is forged, altered or for another node", async () => {
+    const other = hubWithHistory(0, 1);
+    for (const tamper of ["other key", "raised", "other node"] as const) {
+      const target = node("target");
+      const { hub, history, after, hubKey, signing } = hubWithHistory(2, 1);
+      const peerId = addPeer(target.db, hub.nodeId, hubKey);
+      const forged: SigningCutoff =
+        tamper === "other key" ? { ...signing, signature: signingCutoffAttestationFor(other.hub, hub.nodeId, signing.first_signed_seq) }
+        : tamper === "raised" ? { ...signing, first_signed_seq: signing.first_signed_seq + 100 }
+        : other.signing;
+
+      await expect(pull(target, peerId, [...history, ...after], undefined, forged)).resolves.toMatchObject({ rejected: 2, pulled: 1 });
+      expect(cutoff(target, hub.nodeId)).toBe(0);
+    }
+  });
+
+  // RP-AC-7, RP-AC-12: a binding with only one identity column, or a key other than the pinned one, gets no exception.
+  it("gives no exception to a peer bound by node id alone or whose bound key is not the pinned one", async () => {
+    for (const setup of ["node id only", "other key"] as const) {
+      const target = node("target");
+      const { hub, history, after, hubKey, signing } = hubWithHistory(1, 1);
+      const other = wroteNote(node("other"), true).publicKey!;
+      pinPublicKey(target.db, hub.nodeId, hubKey, 0);
+      const peerId = addPeer(target.db, hub.nodeId, null);
+      if (setup === "other key") target.db.prepare("UPDATE peers SET remote_public_key = ? WHERE peer_id = ?").run(other, peerId);
+
+      await expect(pull(target, peerId, [...history, ...after], undefined, signing)).resolves.toMatchObject({ rejected: 1, pulled: 1 });
+      expect(rejection(target, history[0]!.eventId)).toMatch(/refused unsigned event/);
+      expect(cutoff(target, hub.nodeId)).toBe(0);
+    }
+  });
+
+  // RP-AC-12, RP-AC-5: whatever the order, paging and forgeries, every receiver converges on the same state.
+  it("property (RP-AC-5): receivers of the bound peer's history converge whatever the order, paging and forgeries", async () => {
+    const { hub, history, after, hubKey, signing } = hubWithHistory(3, 2);
+    const third = hubWithHistory(0, 2);
+    const valid = [...history, ...after, ...third.after];
+    const snapshot = (n: Node) => ({
+      events: n.db.prepare("SELECT event_id FROM events ORDER BY event_id").all(),
+      entries: n.db.prepare("SELECT entry_id, title, body, content_rev, status FROM entries ORDER BY entry_id").all(),
+      pools: n.db.prepare("SELECT name FROM pools").all(),
+      cutoff: cutoff(n, hub.nodeId),
+    });
+    const receiver = () => {
+      const target = node("target");
+      const peerId = addPeer(target.db, hub.nodeId, hubKey);
+      pinPublicKey(target.db, third.hub.nodeId, third.hubKey, 0);
+      return { target, peerId };
+    };
+    const reference = receiver();
+    await pull(reference.target, reference.peerId, valid, undefined, signing);
+    const expected = snapshot(reference.target);
+    expect(expected.events).toHaveLength(valid.length);
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.shuffledSubarray(valid, { minLength: valid.length, maxLength: valid.length }),
+        fc.array(fc.tuple(fc.nat({ max: valid.length }), fc.constantFrom("relay", "own-late")), { maxLength: 3 }),
+        fc.integer({ min: 1, max: valid.length + 2 }),
+        async (order, forgeries, pageSize) => {
+          const { target, peerId } = receiver();
+          const delivered: WireEvent[] = [...order];
+          const forged = forgeries.map(([at, kind]) => {
+            const event = kind === "relay" ? forgedGrant(target, newId()) : forgedGrant(target, hub.nodeId, signing.first_signed_seq + at);
+            delivered.splice(Math.min(at, delivered.length), 0, event);
+            return event;
+          });
+
+          await expect(pull(target, peerId, delivered, pageSize, signing)).resolves.toMatchObject({ rejected: forged.length });
+          expect(snapshot(target)).toEqual(expected);
+          for (const event of forged) expect(storedEvent(target, event.eventId)).toBe(false);
+          expect(() => rebuild(target.db)).not.toThrow();
+          await expect(pull(target, peerId, delivered, pageSize, signing)).resolves.toMatchObject({ pulled: 0 });
+          expect(snapshot(target)).toEqual(expected);
+        },
+      ),
+      { numRuns: 40 },
+    );
+  });
+});
+
+// RP-AC-12, end to end: the real sync listener serves its signed cutoff and the real puller adopts it.
+describe("the sync listener serves this node's signed signature cutoff (#113)", () => {
+  const SYNC_PORT = 18436;
+  const cleanup: (() => Promise<void> | void)[] = [];
+  afterEach(async () => {
+    for (const step of cleanup.splice(0).reverse()) await step();
+  });
+
+  it("lets a bound puller receive a real node's history from before it signed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ctxd-113-"));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    // The hub needs a database file, so its key lives in a key file beside it as on a real node.
+    const hubDb = openDatabase(join(dir, "ctxd.db"), { create: true });
+    cleanup.push(() => hubDb.close());
+    const hub = { ...node("hub"), db: hubDb };
+    hubDb.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'hub', 'home', ?)").run(hub.nodeId, now());
+    hubDb.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'human', 'human', ?, ?, ?)").run(hub.humanId, hub.nodeId, newId(), now());
+    hubDb.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(hub.scopeId, now());
+    const history = [wroteNote(hub, false), wroteNote(hub, false)];
+    const signed = wroteNote(hub, true);
+    const target = node("target");
+    const token = newId();
+    hubDb.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id, remote_public_key) VALUES (?, 'target', 'http://127.0.0.1:1', 'home', ?, ?, ?, ?)")
+      .run(newId(), sha256Hex(token), now(), target.nodeId, wroteNote(target, true).publicKey);
+    const server = await startSyncServer({ db: hubDb, nodeId: hub.nodeId, listen: `127.0.0.1:${SYNC_PORT}` });
+    cleanup.push(() => server.close());
+    const peerId = addPeer(target.db, hub.nodeId, signed.publicKey!);
+
+    await expect(pullFromPeer(target.db, target.nodeId, { peerId, name: "hub", url: `http://127.0.0.1:${SYNC_PORT}`, outgoingToken: token }))
+      .resolves.toMatchObject({ rejected: 0 });
+    for (const event of [...history, signed]) expect(target.db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)).toBeDefined();
+    expect(target.db.prepare("SELECT first_signed_seq FROM node_keys WHERE node_id = ?").get(hub.nodeId)).toEqual({ first_signed_seq: signed.originSeq });
+  });
+});
+
+/** A signature by `signer`'s key over a cutoff claimed for `nodeId`: well formed, but not by that node's key. */
+function signingCutoffAttestationFor(signer: Node, nodeId: string, firstSignedSeq: number): string {
+  const pair = new FileEventKeyProvider(":memory:").keyPair(signer.nodeId);
+  const fake = openDatabase(":memory:", { create: true });
+  fake.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, ?)")
+    .run(nodeId, pair.publicKey.export({ type: "spki", format: "der" }).toString("base64"), now(), firstSignedSeq);
+  return signingCutoffAttestation(fake, nodeId, { keyPair: () => pair })!.signature;
+}

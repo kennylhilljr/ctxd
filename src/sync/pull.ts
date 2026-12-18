@@ -5,6 +5,7 @@ import { nowIso } from "../core/time.js";
 import { mayReplicate } from "../security/policy.js";
 import { redactSecrets, sanitize } from "../security/redact.js";
 import { applyEvent, toWireEvent, type ApplyResult, type EventRow, type WireEvent } from "./apply.js";
+import { verifySigningCutoff, type SigningCutoff } from "../security/event-signatures.js";
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { decryptSealed, encryptSealed, type CiphertextEnvelope } from "../sealed/crypto.js";
 import type { SealedPoolStore } from "../sealed/store.js";
@@ -20,6 +21,12 @@ export interface PullResponse {
   events: (WireEvent | EncryptedWireEvent)[];
   through: Record<string, number>;
   more: boolean;
+  /**
+   * The serving node's own signature cutoff, signed with its key (#113, LLD replication 7.7): a
+   * puller that binds this node accepts its unsigned events below it. Absent when the node has
+   * never signed, and from a version before #113.
+   */
+  signing?: SigningCutoff;
 }
 
 export interface EncryptedWireEvent { sealed: true; pool_id: string; event_id: string; envelope: CiphertextEnvelope }
@@ -144,7 +151,7 @@ export async function pullFromPeer(
   const peerIdentity = db.prepare("SELECT remote_node_id, remote_public_key FROM peers WHERE peer_id = ?").get(peer.peerId) as
     | { remote_node_id: string | null; remote_public_key: string | null }
     | undefined;
-  const keyBound = peerIdentity?.remote_node_id != null || peerIdentity?.remote_public_key != null;
+  const binding: PeerBinding = { nodeId: peerIdentity?.remote_node_id ?? null, publicKey: peerIdentity?.remote_public_key ?? null, signedCutoff: null };
   const tally: Tally = { pulled: 0, conflicts: 0, purged: 0, deferred: 0, rejected: 0 };
   const count = (result: ApplyResult) => {
     if (result.outcome === "fast-forward") tally.pulled++;
@@ -157,7 +164,7 @@ export async function pullFromPeer(
     let event: WireEvent | undefined;
     try {
       event = decodeIncoming(incoming, sealedKeys);
-      count(applyDecoded(db, peer.name, keyBound, incoming, event, sealedStore));
+      count(applyDecoded(db, peer.name, binding, incoming, event, sealedStore));
       // A purge applied inside a sealed pool can't reach this table in the main database itself.
       if (event.op === "purge") db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(event.entryId);
       return true;
@@ -169,14 +176,39 @@ export async function pullFromPeer(
     }
   };
 
-  const retries = db.prepare(
-    "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL ORDER BY origin_node, origin_seq, event_id",
-  ).all(peer.name) as { event_id: string; raw: string }[];
-  for (const row of retries) {
-    if (attempt(JSON.parse(row.raw) as IncomingItem)) {
-      db.prepare("DELETE FROM sync_rejections WHERE peer_node = ? AND event_id = ?").run(peer.name, row.event_id);
+  /** Retry these recorded rejections of this peer, deleting each row whose item now applies; returns how many applied. */
+  const retry = (rows: { event_id: string; raw: string }[]): number => {
+    let healed = 0;
+    for (const row of rows) {
+      if (attempt(JSON.parse(row.raw) as IncomingItem)) {
+        db.prepare("DELETE FROM sync_rejections WHERE peer_node = ? AND event_id = ?").run(peer.name, row.event_id);
+        healed++;
+      }
     }
-  }
+    return healed;
+  };
+  retry(db.prepare(
+    "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL ORDER BY origin_node, origin_seq, event_id",
+  ).all(peer.name) as { event_id: string; raw: string }[]);
+
+  /**
+   * Adopt the bound peer's signed signature cutoff (#113) for this pull: its own unsigned events
+   * below it are its history from before it signed, which it may deliver. The first time it
+   * verifies, the peer's refused events from that origin below it are retried at once, so history
+   * refused by an earlier pull, or by an earlier version, heals now. Each was already counted as
+   * rejected this pull by the retry above, so the ones that apply come back out of the tally.
+   */
+  const adoptSigningCutoff = (signing: unknown): void => {
+    if (binding.signedCutoff !== null) return;
+    const cutoff = adoptedCutoff(db, binding, signing);
+    if (cutoff === null) return;
+    binding.signedCutoff = cutoff;
+    const rows = db.prepare(
+      "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL AND origin_node = ? AND origin_seq < ? ORDER BY origin_seq, event_id",
+    ).all(peer.name, binding.nodeId, cutoff) as { event_id: string; raw: string }[];
+    const rejected = tally.rejected;
+    tally.rejected = rejected - retry(rows);
+  };
 
   let more = true;
   let lastThrough: Record<string, number> = {};
@@ -189,6 +221,7 @@ export async function pullFromPeer(
     if (!res.ok) throw new Error(`pull from ${peer.name} failed: HTTP ${res.status}`);
     const body = (await res.json()) as PullResponse;
 
+    adoptSigningCutoff(body.signing);
     for (const incoming of body.events) attempt(incoming);
     storeThrough(db, peer.name, body.through);
     Object.assign(vector, body.through);
@@ -216,13 +249,15 @@ function decodeIncoming(incoming: IncomingItem, sealedKeys?: SealedKeyProvider):
 function applyDecoded(
   db: Database.Database,
   peerName: string,
-  keyBound: boolean,
+  binding: PeerBinding,
   incoming: IncomingItem,
   event: WireEvent,
   sealedStore?: SealedPoolStore,
 ): ApplyResult {
+  // The binding is checked against the main database's pinned keys; a sealed pool's database gets a
+  // fresh copy of node_keys each time it is opened (SealedPoolStore.withPool), so it verifies alike.
   const apply = (target: Database.Database) => {
-    assertPeerMayDeliver(target, peerName, keyBound, event);
+    assertPeerMayDeliver(db, peerName, binding, event, target);
     return applyEvent(target, event);
   };
   if (!isSealedItem(incoming)) return apply(db);
@@ -279,20 +314,67 @@ function recordRejection(
   ).run(peerName, eventId, text(field(event, "originNode")), Number.isInteger(seq) ? seq : null, entryId, purged ? null : raw, reason, now, now);
 }
 
+/** A peer row's identity columns (a row with either one set is key-bound, fail closed), and the signature cutoff it reported, verified, this pull (#113). */
+export interface PeerBinding {
+  nodeId: string | null;
+  publicKey: string | null;
+  signedCutoff: number | null;
+}
+
 /**
  * Peer binding (LLD replication 7.7): a peer paired with `--node-id` and `--public-key` is an
- * authenticated identity, so everything it delivers must be signed; `applyEvent` then verifies the
+ * authenticated identity, so what it delivers must be signed; `applyEvent` then verifies the
  * signature against the origin's pinned key, which also authorizes relaying signed events from
- * other pinned origins. An unsigned event from such a peer is refused whatever origin it claims,
- * since nothing ties it to that origin (a forged `originNode`, an unsigned acl or purge event). An
- * event already stored here is let through to `applyEvent`'s dedup, so this node's own older
- * unsigned events echoed back by the peer never stall the pull. A peer with neither a bound node
- * id nor a bound key is the legacy unauthenticated mode and is not checked here.
+ * other pinned origins. An unsigned event from such a peer is refused, since nothing ties it to the
+ * origin it claims (a forged `originNode`, an unsigned acl or purge event), with two exceptions:
+ *
+ * - An event already stored here is let through to `applyEvent`'s dedup, so this node's own older
+ *   unsigned events echoed back by the peer never stall the pull.
+ * - The peer's own history from before it signed (#113, `isOwnHistory`).
+ *
+ * A peer with neither a bound node id nor a bound key is the legacy unauthenticated mode and is
+ * not checked here. `db` is the main database, which holds the peer's pinned key; `target` is the
+ * database the event is stored in (a sealed pool's own, or the main one).
  */
-export function assertPeerMayDeliver(db: Database.Database, peerName: string, keyBound: boolean, event: WireEvent): void {
-  if (!keyBound || event.signature != null) return;
-  if (db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) return;
-  throw new Error(`pull from ${peerName}: refused unsigned event ${event.eventId} claiming origin ${event.originNode}; a key-bound peer may only deliver signed events`);
+export function assertPeerMayDeliver(db: Database.Database, peerName: string, binding: PeerBinding, event: WireEvent, target: Database.Database = db): void {
+  if ((binding.nodeId == null && binding.publicKey == null) || event.signature != null) return;
+  if (target.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) return;
+  if (isOwnHistory(db, binding, event)) return;
+  throw new Error(`pull from ${peerName}: refused unsigned event ${event.eventId} claiming origin ${event.originNode}; a key-bound peer may only deliver signed events, apart from its own events from before it signed`);
+}
+
+/**
+ * True when an unsigned event is the bound peer's own history from before it signed (#113): the
+ * peer is bound by both node id and key, the key is the one pinned for that node, the event's
+ * origin is that node, and its origin seq is below the signature cutoff the node reported this
+ * pull, signed with that key (`adoptedCutoff`). A node created before signing existed keeps its
+ * older events unsigned after turning `signed_events` on; this grants the peer nothing new, since
+ * it can sign any event under its own key. The pinned cutoff alone is not enough: it may have been
+ * set past unsigned events stored from other peers before binding (`bindingCutoff`). Unsigned
+ * events the peer relays for any other origin get no exception.
+ */
+function isOwnHistory(db: Database.Database, binding: PeerBinding, event: WireEvent): boolean {
+  if (binding.signedCutoff === null || event.originNode !== binding.nodeId || !Number.isSafeInteger(event.originSeq)) return false;
+  return pinnedKeyMatches(db, binding) && event.originSeq < binding.signedCutoff;
+}
+
+/** True when the peer is bound by both node id and key and that key is the one pinned for the node. */
+function pinnedKeyMatches(db: Database.Database, binding: PeerBinding): boolean {
+  if (binding.nodeId == null || binding.publicKey == null) return false;
+  const pinned = db.prepare("SELECT public_key FROM node_keys WHERE node_id = ?").get(binding.nodeId) as { public_key: string } | undefined;
+  return pinned?.public_key === binding.publicKey;
+}
+
+/**
+ * The signature cutoff the bound peer reports (`PullResponse.signing`), once its signature verifies
+ * against the bound and pinned key, or null. The pin's own cutoff is raised to it when lower, so
+ * the history it covers verifies on apply and on `ctxd rebuild`; it is never lowered, since that
+ * could invalidate events already stored.
+ */
+function adoptedCutoff(db: Database.Database, binding: PeerBinding, signing: unknown): number | null {
+  if (!pinnedKeyMatches(db, binding) || !verifySigningCutoff(binding.publicKey!, binding.nodeId!, signing)) return null;
+  db.prepare("UPDATE node_keys SET first_signed_seq = MAX(first_signed_seq, ?) WHERE node_id = ? AND public_key = ?").run(signing.first_signed_seq, binding.nodeId, binding.publicKey);
+  return signing.first_signed_seq;
 }
 
 function currentVector(db: Database.Database, peerName: string): Record<string, number> {

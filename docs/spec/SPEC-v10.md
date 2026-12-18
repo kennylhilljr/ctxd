@@ -66,8 +66,8 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v1.md), [LLD: Operations](../lld/LLD-operations-v4.md), [LLD: Replication](../lld/LLD-replication-v6.md) |
 | [Replication and offline work](../prd/components/PRD-replication-v8.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v6.md), [LLD: Data model](../lld/LLD-data-model-v1.md) |
 | [Briefs and search](../prd/components/PRD-briefs-search-v5.md) | 8.2 (`context_brief`, `context_search`, `context_get`), 8.5, 11 | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
-| [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v4.md) |
-| [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v4.md) |
+| [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v5.md) |
+| [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v5.md) |
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md), [LLD: Data model](../lld/LLD-data-model-v1.md) |
 | [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md), [Contract: CLI reference](../contracts/cli-reference-v2.md) |
 
@@ -189,7 +189,7 @@ Briefs are deterministic, budgeted assemblies of the session's working set; sear
 
 ## 12. Operations
 
-One launchd service per node, startup integrity checks, nightly encrypted backups, `ctxd doctor`, hub migration, the optional Markdown mirror and native skill sync. Detail: [LLD: Operations](../lld/LLD-operations-v4.md); step-by-step procedures in [runbooks](../runbooks/).
+One launchd service per node, startup integrity checks, nightly encrypted backups, `ctxd doctor`, hub migration, the optional Markdown mirror and native skill sync. Detail: [LLD: Operations](../lld/LLD-operations-v5.md); step-by-step procedures in [runbooks](../runbooks/).
 
 ## 13. CLI reference
 

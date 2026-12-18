@@ -47,9 +47,9 @@ function initNode(name: string) {
 function fakeKeychain(): KeychainOptions {
   const store = new Map<string, string>();
   return {
-    exec: (args) => {
+    exec: (args, secret) => {
       const key = args[args.indexOf("-a") + 1]!;
-      if (args[0] === "add-generic-password") { store.set(key, args[args.indexOf("-w") + 1]!); return ""; }
+      if (args[0] === "add-generic-password") { store.set(key, secret!); return ""; }
       if (args[0] === "find-generic-password") { const v = store.get(key); if (v === undefined) throw new Error("not found"); return `${v}\n`; }
       store.delete(key);
       return "";
@@ -271,7 +271,7 @@ describe("unbound peers are reported (#69)", () => {
     addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: b.nodeId, publicKey: b.publicKey, keychain: fakeKeychain() }, a.configPath);
     expect(checkPeerBinding(a.db)).toMatchObject({ ok: true });
     addPeer(a.db, "node-c", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath);
-    expect(checkPeerBinding(a.db)).toMatchObject({ ok: false, detail: expect.stringContaining("node-c") });
+    expect(checkPeerBinding(a.db)).toMatchObject({ ok: false, warning: true, detail: expect.stringContaining("node-c") });
     a.db.prepare("UPDATE peers SET revoked_at = '2026-01-01T00:00:00Z' WHERE name = 'node-c'").run();
     expect(checkPeerBinding(a.db)).toMatchObject({ ok: true });
   });

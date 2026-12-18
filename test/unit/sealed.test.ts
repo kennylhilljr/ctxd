@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { HlcClock } from "../../src/core/hlc.js";
-import { newId } from "../../src/core/ids.js";
+import { makeRev, newId } from "../../src/core/ids.js";
+import { FileEventKeyProvider, pinPublicKey, signingCutoffAttestation } from "../../src/security/event-signatures.js";
 import { decryptSealed, encryptSealed } from "../../src/sealed/crypto.js";
 import { TestKeyProvider } from "../../src/sealed/key-provider.js";
 import { createSealedPurgeReplay, SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
@@ -184,6 +185,45 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
     await expect(pullFromPeer(f.db, f.nodeId, { peerId, name: "node-b", url: "http://127.0.0.1:1", outgoingToken: "token" }, peerFetch, f.keys, f.store))
       .resolves.toMatchObject({ rejected: 1 });
     expect(f.db.prepare("SELECT entry_id, raw FROM sync_rejections").all()).toEqual([{ entry_id: create.entryId, raw: JSON.stringify(item) }]);
+  });
+
+  // RP-AC-12 (#113): a sealed pool keeps its own copy of node_keys, so the bound peer's adopted cutoff is carried into it.
+  it("accepts a key-bound peer's own unsigned sealed history below its signed cutoff", async () => {
+    const f = fixture();
+    // The hub's key is pinned (as add-peer does) before the pool is sealed, so the pool's copy holds cutoff 0.
+    const hubId = newId();
+    const hubKeys = new FileEventKeyProvider(":memory:").keyPair(hubId);
+    const hubKey = hubKeys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    pinPublicKey(f.db, hubId, hubKey, 0);
+    const relative = f.store.seal(f.poolId, f.nodeId);
+    f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
+    const own = f.store.withPool(f.poolId, (db) => toWireEvent(db.prepare("SELECT * FROM events ORDER BY origin_seq LIMIT 1").get() as EventRow));
+    const eventId = newId();
+    const history = {
+      ...own, eventId, originNode: hubId, originSeq: 3, entryId: newId(), rev: makeRev(1, eventId), requestId: null, requestHash: null,
+      payload: { ...own.payload, slug: "note-hub", title: "Hub history" }, payloadHash: null, prevHash: null, signature: null, publicKey: null,
+    };
+    const item = { sealed: true, pool_id: f.poolId, event_id: eventId, envelope: encryptSealed(Buffer.from(JSON.stringify(history)), f.keys.get(f.poolId), eventId) };
+    const hubDb = openDatabase(":memory:", { create: true });
+    hubDb.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 5)").run(hubId, hubKey, new Date().toISOString());
+    const signing = signingCutoffAttestation(hubDb, hubId, { keyPair: () => hubKeys })!;
+    const peerId = newId();
+    f.db.prepare(
+      "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, 'hub', 'http://127.0.0.1:1', 'home', ?, 'token', ?, ?, ?)",
+    ).run(peerId, newId(), new Date().toISOString(), hubId, hubKey);
+    const peerFetch = (body: object) => (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
+    const peer = { peerId, name: "hub", url: "http://127.0.0.1:1", outgoingToken: "token" };
+
+    // Without the hub's signed cutoff the unsigned event is refused, as before #113.
+    await expect(pullFromPeer(f.db, f.nodeId, peer, peerFetch({ events: [item], through: { [hubId]: 3 }, more: false }), f.keys, f.store))
+      .resolves.toMatchObject({ rejected: 1 });
+    // With it, the refused item is retried and applies in the pool, and the pool's pin follows the main one.
+    await expect(pullFromPeer(f.db, f.nodeId, peer, peerFetch({ events: [], through: {}, more: false, signing }), f.keys, f.store))
+      .resolves.toMatchObject({ rejected: 0, pulled: 1 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM sync_rejections").get()).toEqual({ n: 0 });
+    expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT title FROM entries WHERE entry_id = ?").get(history.entryId))).toEqual({ title: "Hub history" });
+    expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT first_signed_seq FROM node_keys WHERE node_id = ?").get(hubId))).toEqual({ first_signed_seq: 5 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
   });
 
   it("rejects unlock when the key provider is locked", () => {
