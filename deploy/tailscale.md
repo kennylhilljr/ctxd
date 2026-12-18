@@ -31,17 +31,33 @@ source of truth for them.
 
 ## Migrating to a new hub
 
-1. Stop the old server (`ctxd service uninstall`, or `launchctl unload` the plist by hand).
-2. Copy the data directory and config to the new machine (`ctxd backup` / `ctxd restore <file>`
-   covers the database; the config file and the `tokens/` directory next to it still need a plain
-   file copy, since they are never part of a backup archive).
-3. Set the new machine's `node.name` in `config.toml`, keeping the same `node_id` the copied
-   database already has, so peers keep recognizing this node under its existing identity.
-   `ctxd node adopt` (named in SPEC section 12 as the alternative to this manual step) is not
-   built yet; the manual edit above is the only supported path today. Flagged here rather than
-   left implicit, per this repository's own rule to raise a spec/implementation gap instead of
-   silently diverging from it.
-4. Move the `tailscale serve` configuration (the command above) to the new machine.
-5. Update each peer's recorded URL for this node (`ctxd node add-peer <name> <url>` again with the
-   new address), or give the new machine a stable MagicDNS name on a dedicated tailnet machine name
-   so peers never need updating at all.
+Follow the [hub migration runbook](../docs/runbooks/hub-migration-v1.md). It covers stopping the old
+hub, copying the data directory and the config directory (which holds `tokens/`), `ctxd node adopt`
+(which renames the copied node and keeps its node ID, so peers still recognize it), moving the
+`tailscale serve` configuration above, and rollback. Run the hub checklist above on the new machine
+before you accept the move.
+
+The tokens the hub presents when it pulls from peers live only in the old Mac's Keychain, so the
+copy does not carry them. Until they are supplied again, the new hub cannot pull from its peers
+(peers can still pull from it). Supply them before the runbook's verification step. If the sync
+URL changes, the re-pairing below does it; otherwise, for each peer, copy
+`tokens/peer-<old-hub-name>.token` from the peer and run
+`ctxd node add-peer <peer-name> <peer-url> --role <peer-role> --token <copied token>` on the new hub.
+
+Peers need no change if the new hub takes over the old sync URL (the same MagicDNS name). A peer's
+recorded URL is set only when it is added, and rerunning `ctxd node add-peer` for an existing peer
+does not change it. If the URL does change, re-pair each peer with the key-bound form. This needs
+the name passed to `ctxd node adopt` to differ from the old hub's name, since a revoked name cannot
+be added again. On the new hub, `ctxd node identity` prints its node ID, public key and the
+`add-peer` line; on each peer run:
+
+```bash
+ctxd node revoke <old-hub-name>
+ctxd node add-peer <new-hub-name> <new-hub-url> --role <hub-role> --node-id <hub-node-id> --public-key <hub-public-key> --token <hub-token-for-this-peer>
+```
+
+The node ID and public key are the same as before, since adoption keeps the identity. The token is
+the contents of `tokens/peer-<peer-name>.token` copied to the new hub with its config. `add-peer`
+then writes a new token file on the peer; copy its contents to the hub and run
+`ctxd node add-peer <peer-name> <peer-url> --role <peer-role> --token <copied token>` there, which
+updates the hub's existing entry for that peer. Then run `ctxd sync` from each peer.
