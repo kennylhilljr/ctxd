@@ -51,7 +51,6 @@ ctxd runs inside my daily work: hooks fire in every Claude Code and Codex sessio
 | `hooks.crash_sweep` | on | M2 | Orphaned sessions are left as they are |
 | `hooks.path_guard` | on | M2 | File tools may touch ctxd's data folder |
 | `hooks.prompt_search` | off | M2 | No search on each prompt (read moment R7) |
-| `hooks.sources_card` | off | M4 | No references are recorded and `ctxd sources-card` prints nothing, so no sources-used card shows ([LLD: Hooks](../../lld/LLD-hooks-v2.md) 9.11) |
 | `claims.mechanical_release` | on | M2 | Claims are released only explicitly |
 | `review.remembered_rules` | on | M2 | Remembered approval rules are ignored; everything proposed waits for review |
 | `metering` | on | M1 | Response sizes are not recorded |

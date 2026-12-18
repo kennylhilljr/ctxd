@@ -118,6 +118,11 @@ describe("formatSourcesCard", () => {
     expect(formatSourcesCard([])).toBe("");
   });
 
+  it("pluralizes every kind, including status", () => {
+    const refs = [rec(1, "ctxd:notes/S1", "status"), rec(1, "ctxd:notes/S2", "status"), rec(1, "ctxd:notes/Y1", "journal"), rec(1, "ctxd:notes/Y2", "journal")];
+    expect(formatSourcesCard(refs)).toBe("ctxd · 4 entries · 2 journals · 2 statuses");
+  });
+
   it("singular entry", () => {
     expect(formatSourcesCard([rec(1, "ctxd:notes/A1", "lesson")])).toBe("ctxd · 1 entry · 1 lesson");
   });
@@ -155,6 +160,13 @@ describe("recordSources", () => {
     expect(state.refs).toHaveLength(MAX_RECORDED_REFS);
     expect(state.refs.at(-1)).toEqual({ at: 2, ref: `ctxd:notes/R${MAX_RECORDED_REFS + 4}`, kind: "fact" });
     expect(state.refs[0]!.ref).toBe("ctxd:notes/R5");
+  });
+
+  it("keeps every reference when several hooks record at once", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-sources-race-"));
+    await Promise.all(Array.from({ length: 8 }, (_, i) => recordSources(dataDir, "claude-code:s7", [{ ref: `ctxd:notes/P${i}`, kind: "fact" }], i)));
+    const state = readStateFile<SourcesState>(sourcesFilePath(dataDir, "claude-code:s7"))!;
+    expect(state.refs.map((r) => r.ref).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `ctxd:notes/P${i}`).sort());
   });
 
   it("never throws, even when the data folder can't be written", async () => {

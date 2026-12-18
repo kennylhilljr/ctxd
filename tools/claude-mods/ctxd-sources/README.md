@@ -10,8 +10,8 @@ ctxd's own hooks record the references; this mod only asks `ctxd sources-card` f
 
 ## What counts
 
-- **Injected:** the entries in the SessionStart brief (counted on the first answer, and again after a resume, compaction or `/clear`), and the R7 prompt hints when `hooks.prompt_search` is on.
-- **Read:** entry references in the result of a ctxd MCP tool (`mcp__ctxd__*`) that reaches ctxd's PostToolUse hook. `ctxd install-hooks` routes only `Bash` to PostToolUse, so to count reads, add a second PostToolUse group to `.claude/settings.json`:
+- **Injected:** the entries in the SessionStart brief (counted on the first answer; a brief re-injected after a compaction or `/clear` counts on the next answer), and the R7 prompt hints when `hooks.prompt_search` is on. Each answer's card covers what was recorded since the previous answer.
+- **Read:** every entry reference in the result of a ctxd MCP tool (`mcp__ctxd__*`) that reaches ctxd's PostToolUse hook. `ctxd install-hooks` routes only `Bash` to PostToolUse, so to count reads, add a second PostToolUse group to `.claude/settings.json`:
 
   ```json
   { "matcher": "mcp__ctxd__.*", "hooks": [{ "type": "command", "command": "ctxd", "args": ["hook", "post-tool-use", "--client", "claude-code"], "timeout": 5, "async": true }] }

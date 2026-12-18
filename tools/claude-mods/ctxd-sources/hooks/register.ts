@@ -7,39 +7,33 @@ import type { Register } from 'claude-code'
  * record the references (behind the `hooks.sources_card` flag, off by default); this mod only asks
  * `ctxd sources-card` for the turn's line and prints it. With the flag off, or nothing recorded,
  * the command prints nothing and the mod adds nothing. It never blocks or changes anything.
+ *
+ * A turn's window opens when the previous main-conversation turn completed, so references the
+ * hooks record between answers (prompt hints, a brief re-injected after compaction) count toward
+ * the next answer, whatever order Claude Code runs its settings hooks and this mod's events in.
  */
 
 /** SessionStart's brief is recorded around the time the session starts, a little before this mod hears of it. */
 const SESSION_START_SLACK_MS = 30_000
 
-let sessionStartedAt = 0
-let turnStartedAt: number | null = null
-let isFirstTurn = true
+let windowStart: number | null = null
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    sessionStartedAt = await $.clock.now()
-    isFirstTurn = true
-    turnStartedAt = null
-    return next(e)
-  })
-
-  on('turn.start', async ($, e, next) => {
-    if (!e.agentId) {
-      // The first answer's card also counts the brief injected at session start.
-      turnStartedAt = isFirstTurn ? Math.max(0, sessionStartedAt - SESSION_START_SLACK_MS) : await $.clock.now()
-      isFirstTurn = false
-    }
+    windowStart = Math.max(0, (await $.clock.now()) - SESSION_START_SLACK_MS)
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
-    if (e.agentId || e.isAborted || e.reason !== 'answer' || turnStartedAt === null) return ran
+    if (e.agentId || windowStart === null) return ran
+    const since = windowStart
+    windowStart = await $.clock.now()
+    if (e.isAborted || e.reason !== 'answer') return ran
     let line = ''
     try {
       const sessionId = await $.session.id()
-      const out = await $.process.run(['ctxd', 'sources-card', '--client', 'claude-code', '--session', sessionId, '--since', String(turnStartedAt)], {
+      const out = await $.process.run(['ctxd', 'sources-card', '--client', 'claude-code', '--session', sessionId, '--since', String(since)], {
         timeoutMs: 3000,
       })
       if (out.exitCode === 0) line = out.stdout.trim().split('\n')[0] ?? ''

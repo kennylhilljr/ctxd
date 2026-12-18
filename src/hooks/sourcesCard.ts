@@ -12,7 +12,8 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { findRefs, formatRef } from "../model/refs.js";
 import type { HookContext } from "../cli/hook.js";
-import { readStateFile, writeStateFileLocked } from "./stateFile.js";
+import { closeSync, fsyncSync, openSync, renameSync, writeSync } from "node:fs";
+import { readStateFile, withLock } from "./stateFile.js";
 
 /** Oldest references are dropped past this many, so the file stays small however long the session runs. */
 export const MAX_RECORDED_REFS = 200;
@@ -71,10 +72,21 @@ export async function recordSources(dataDir: string, sessionRef: string, refs: r
   if (refs.length === 0) return;
   try {
     const path = sourcesFilePath(dataDir, sessionRef);
-    const prev = readStateFile<SourcesState>(path);
-    const kept = prev?.version === 1 && Array.isArray(prev.refs) ? prev.refs : [];
-    const next: SourcesState = { version: 1, refs: [...kept, ...refs.map((r) => ({ at: now, ref: r.ref, kind: r.kind }))].slice(-MAX_RECORDED_REFS) };
-    await writeStateFileLocked(path, next);
+    // Read and write under one lock (9.8): parallel async PostToolUse hooks must not drop each other's references.
+    await withLock(path, () => {
+      const prev = readStateFile<SourcesState>(path);
+      const kept = prev?.version === 1 && Array.isArray(prev.refs) ? prev.refs : [];
+      const next: SourcesState = { version: 1, refs: [...kept, ...refs.map((r) => ({ at: now, ref: r.ref, kind: r.kind }))].slice(-MAX_RECORDED_REFS) };
+      const tmp = `${path}.${process.pid}.tmp`;
+      const fd = openSync(tmp, "w");
+      try {
+        writeSync(fd, JSON.stringify(next));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(tmp, path);
+    });
   } catch {
     // never break a hook over the card
   }
@@ -95,7 +107,8 @@ export function refsSince(state: SourcesState | undefined, sinceMs: number): Rec
 
 function plural(n: number, kind: string): string {
   if (n === 1) return `1 ${kind}`;
-  return kind.endsWith("y") ? `${n} ${kind.slice(0, -1)}ies` : `${n} ${kind}s`;
+  if (kind.endsWith("y")) return `${n} ${kind.slice(0, -1)}ies`;
+  return kind.endsWith("s") ? `${n} ${kind}es` : `${n} ${kind}s`;
 }
 
 /**
