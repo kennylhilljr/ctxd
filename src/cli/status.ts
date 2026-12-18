@@ -26,6 +26,7 @@ import { resolveScope } from "../hooks/scope.js";
 import { expandHome } from "../config/config.js";
 import { LocalDirInboxTransport } from "../inbox/localDirTransport.js";
 import { countUnsynced } from "../sync/freshness.js";
+import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 
 export interface StatusInfo {
   healthOk: boolean;
@@ -37,6 +38,8 @@ export interface StatusInfo {
   peerCount: number;
   /** Replicated events refused by pulls and kept in sync_rejections for retry (#74). Omitted counts as 0. */
   syncRejected?: number;
+  /** Active peers that are not key-bound (LLD replication 7.7, #136). Omitted counts as none. */
+  unboundPeers?: string[];
   /** New Markdown mirror files the mirror could not import, kept in mirror_skips (#72). Omitted counts as 0. */
   mirrorSkipped?: number;
   /** null: mobile_inbox is on but the configured transport (cloudflare) needs a network call to answer, which statusline's budget forbids (MI-11). 0 when the flag is off. */
@@ -106,7 +109,7 @@ export async function gatherStatus(db: Database.Database, config: CtxdConfig, op
     }
   }
 
-  return { healthOk, scope, scopeNotice, briefAvailable, openClaims, unsynced, peerCount, syncRejected, mirrorSkipped, inboxPending };
+  return { healthOk, scope, scopeNotice, briefAvailable, openClaims, unsynced, peerCount, syncRejected, unboundPeers: unboundPeers(db), mirrorSkipped, inboxPending };
 }
 
 export function formatStatusLine(info: StatusInfo): string {
@@ -126,6 +129,7 @@ export function formatStatusDetail(info: StatusInfo): string {
     `brief: ${info.briefAvailable ? "available" : "not available (no scope, or hooks/hooks.session_start is off)"}`,
     `claims: ${info.openClaims} open`,
     `sync: ${info.peerCount} peer(s); ${info.unsynced} unsynced${(info.syncRejected ?? 0) > 0 ? `; ${info.syncRejected} rejected (see ctxd doctor)` : ""}`,
+    ...((info.unboundPeers?.length ?? 0) > 0 ? [`warning: ${unboundPeerWarning(info.unboundPeers!)} (see ctxd doctor)`] : []),
     ...((info.mirrorSkipped ?? 0) > 0 ? [`mirror: ${info.mirrorSkipped} file(s) not imported (see ctxd doctor)`] : []),
     info.inboxPending === null ? "mobile inbox: pending count not tracked locally (cloudflare transport; run ctxd inbox status)" : `mobile inbox: ${info.inboxPending} pending`,
   ];

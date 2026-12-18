@@ -103,6 +103,28 @@ describe("gatherStatus", () => {
     db.close();
   });
 
+  it("warns about an active unbound peer, not a bound or revoked one (#136, LLD replication 7.7)", async () => {
+    const db = freshDb();
+    const addPeer = (name: string, bound: boolean, revoked = false) =>
+      db.prepare(
+        "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, remote_node_id, remote_public_key, revoked_at, created_at) VALUES (?, ?, 'https://peer.example/sync', 'home', 'h', ?, ?, ?, datetime('now'))",
+      ).run(randomUUID(), name, bound ? randomUUID() : null, bound ? "pk" : null, revoked ? "2026-01-01T00:00:00Z" : null);
+    const status = () => gatherStatus(db, baseConfig({ features: { sync: true } }), { cwd: "/tmp/x", fetchImpl: okFetch() });
+
+    addPeer("node-b", true);
+    addPeer("node-old", false, true);
+    const clean = await status();
+    expect(clean.unboundPeers).toEqual([]);
+    expect(formatStatusDetail(clean)).not.toContain("not key-bound");
+
+    addPeer("node-c", false);
+    const flagged = await status();
+    expect(flagged.unboundPeers).toEqual(["node-c"]);
+    expect(formatStatusDetail(flagged)).toMatch(/^warning: peer\(s\) node-c are not key-bound.*\(see ctxd doctor\)$/m);
+    expect(formatStatusLine(flagged)).not.toContain("node-c"); // the one-line statusline stays unchanged
+    db.close();
+  });
+
   it("reports inboxPending as 0 when mobile_inbox is off", async () => {
     const db = freshDb();
     const info = await gatherStatus(db, baseConfig(), { cwd: "/tmp/x", fetchImpl: okFetch() });

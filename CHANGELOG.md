@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd status` warns about an unbound peer ([#136](https://github.com/kennylhilljr/ctxd/issues/136))
+
+`ctxd status` now prints a `warning:` line naming every active peer that is not key-bound, with the same text as `ctxd sync` and a pointer to `ctxd doctor`. Before, `ctxd node add-peer`, `ctxd sync`, `ctxd server` startup and `ctxd doctor` reported an unbound peer but `ctxd status` did not. Bound and revoked peers are not listed, and the one-line `ctxd statusline` is unchanged. Design: [LLD: Replication v7](docs/lld/LLD-replication-v7.md) 7.7.
+
 ### A paired peer delivers its own older unsigned history ([#113](https://github.com/kennylhilljr/ctxd/issues/113))
 
 A node created before signing existed keeps its older events unsigned after it turns `signed_events` on. A peer that binds it by key now receives that history. Each pull response from a node that has signed carries its real first signed seq, signed with its key; the puller checks it against the pinned key and then accepts an unsigned event from that peer when its origin is the peer's own bound node id and its origin seq is below that cutoff. Nothing else unsigned is accepted from a key-bound peer, including unsigned history it relays for another node; bind that node directly to receive its history. Both nodes need this version. Events refused under the earlier rule are retried and applied on the next pull. Requirement RP-18 is narrowed and criterion RP-AC-7 reworded, with the new criterion RP-AC-12 ([Replication PRD v8](docs/prd/components/PRD-replication-v8.md)); design: [LLD: Replication v6](docs/lld/LLD-replication-v6.md) 7.1 and 7.7.
