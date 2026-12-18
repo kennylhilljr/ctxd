@@ -6,7 +6,7 @@
 | **Owner** | Kenny Hill |
 | **Date** | 2026-10-20 |
 | **Supersedes** | [PRD v7](PRD-v7.md) |
-| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v2.md), [Replication](components/PRD-replication-v7.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v2.md) |
+| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v2.md), [Replication](components/PRD-replication-v7.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v3.md) |
 | **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v10](../spec/SPEC-v10.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v1](../test/test-plan-v1.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
 ## Changes in v8
@@ -134,7 +134,7 @@ This parent PRD sets the product's goals, scope and cross-cutting requirements. 
 | [Filesystem view](components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing for agents and me, the editable Markdown mirror, import | FR-19, FR-43 to FR-45 | FS- | 4.2, 8.2, 12.1, 13 | [Data model](../lld/LLD-data-model-v1.md) 4.2, [Operations](../lld/LLD-operations-v2.md) 12.1 |
 | [Skills](components/PRD-skills-v3.md) | Shared, versioned, approved procedures; the skill catalog; native sync into Claude Code and Codex | FR-46 to FR-49 | SK- | 4.3, 6, 10.4, 11.1, 12.2, 13 | [Operations](../lld/LLD-operations-v2.md) 12.2, [Data model](../lld/LLD-data-model-v1.md) 4.3 |
 | [Memory and journal](components/PRD-memory-journal-v2.md) | Preferences and the `_me` layout; the journal, digests and time queries; open signals; importance; causal links | FR-50 to FR-55 | MJ- | 4.1, 4.3, 9.2, 11.1 to 11.5, 13 | [Briefs and search](../lld/LLD-briefs-search-v1.md), [Data model](../lld/LLD-data-model-v1.md) 4.3 |
-| [Feature flags](components/PRD-feature-flags-v2.md) | Switching optional behavior off per machine: the registry, layers (default, config, environment), live reload, safety rules, the flag list | FR-57; NFR-11 | FF- | 3.1, 13 | [Configuration](../lld/LLD-configuration-v2.md) 3.1 |
+| [Feature flags](components/PRD-feature-flags-v3.md) | Switching optional behavior off per machine: the registry, layers (default, config, environment), live reload, safety rules, the flag list | FR-57; NFR-11 | FF- | 3.1, 7.7, 13 | [Configuration](../lld/LLD-configuration-v3.md) 3.1, [Replication](../lld/LLD-replication-v5.md) 7.7 |
 | [Mobile inbox](components/PRD-mobile-inbox-v2.md) | Optional M7: capture from phone assistants through an outbound-only cloud inbox (section 12) | FR-22 | MI- | 17 | [Mobile inbox](../lld/LLD-mobile-inbox-v1.md) |
 
 Each component PRD lists its parent, its siblings and the spec sections that implement it. When a component changes, it gets a new numbered version, and this table is updated in the next parent version.
@@ -231,7 +231,7 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | FR-54 | Transparent importance score for ranking and tidy; never deletes | P1 | [Memory and journal](components/PRD-memory-journal-v2.md) |
 | FR-55 | `caused` and `resolved` relations | P1 | [Memory and journal](components/PRD-memory-journal-v2.md) |
 | FR-56 | Input aliases, error hints and local response metering, with no added tool tokens | P1 | [Briefs](components/PRD-briefs-search-v5.md) |
-| FR-57 | Feature flags: every optional behavior can be switched off per machine, live, through config or environment, with `ctxd features` to see and change them | P0 | [Feature flags](components/PRD-feature-flags-v2.md) |
+| FR-57 | Feature flags: every optional behavior can be switched off per machine, live, through config or environment, with `ctxd features` to see and change them | P0 | [Feature flags](components/PRD-feature-flags-v3.md) |
 
 ## 8. Non-functional requirements
 

@@ -110,7 +110,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     }
     if (binding && wasUnbound) {
       console.log(`ctxd node: peer ${name}: bound to node ${opts.nodeId}; every event it delivers must now be signed.`);
-      if (opts.signing === false) console.error(signingOffWarning());
+      if (opts.signing === false && !localNodeHasSigned(db)) console.error(signingOffWarning());
     } else if (wasUnbound) {
       console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
     }
@@ -158,7 +158,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     console.error(`ctxd node: warning: ${unboundPeerWarning([name])}`);
     console.error(`ctxd node: note: events ${name} signs are refused while it is unbound (no key is pinned for it). ${oldFlowAdvice(db)}`);
   } else {
-    if (opts.signing === false) console.error(signingOffWarning());
+    if (opts.signing === false && !localNodeHasSigned(db)) console.error(signingOffWarning());
     console.error(`ctxd node: note: ${name}'s events from before it signed are refused from it (#113). To pair with a node that has unsigned history, use the old flow instead. ${oldFlowAdvice(db)}`);
   }
   return 0;
@@ -177,6 +177,13 @@ function oldFlowAdvice(db: Database.Database): string {
   return "The old unpaired flow is --insecure-unbound on both sides with signing turned off on both machines (ctxd features set signed_events off), and works only between nodes that have never signed.";
 }
 
+/** True when this node's own key is pinned, so it keeps signing whatever signed_events says (#130). */
+function localNodeHasSigned(db: Database.Database): boolean {
+  const node = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
+  return node !== undefined && hasSigned(db, node.node_id);
+}
+
+/** Only for a node that has never signed: once its key is pinned it keeps signing whatever the flag says (#130). */
 function signingOffWarning(): string {
   return "ctxd node: warning: signed_events is off on this node, so a peer that binds this node refuses its new events. Turn it on with ctxd features set signed_events on (an unbound peer of this node then refuses its new events until it binds this node too).";
 }
@@ -189,7 +196,7 @@ export function printIdentity(db: Database.Database, signing: boolean | undefine
   console.log(`public key: ${self.publicKey}`);
   console.log("to pair, run on the other machine:");
   console.log(`  ctxd node add-peer ${shellArg(self.name)} <this node's url> --role ${self.role} --node-id ${shellArg(self.nodeId)} --public-key ${shellArg(self.publicKey)}`);
-  if (signing === false) console.error(signingOffWarning());
+  if (signing === false && !localNodeHasSigned(db)) console.error(signingOffWarning());
   return 0;
 }
 

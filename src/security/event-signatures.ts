@@ -82,9 +82,17 @@ export function signStoredEvent(
   flags?: Map<string, boolean>,
   provider: EventKeyProvider = new FileEventKeyProvider(databasePath(db)),
 ): void {
-  if (flags?.get("signed_events") !== true) return;
+  const flagOn = flags?.get("signed_events") === true;
   const row = db.prepare("SELECT * FROM events WHERE event_id = ?").get(eventId) as Record<string, unknown> | undefined;
-  if (!row) throw new Error(`Cannot sign missing event ${eventId}`);
+  if (!row) {
+    if (!flagOn) return;
+    throw new Error(`Cannot sign missing event ${eventId}`);
+  }
+  // Once this node's key is pinned (its first signed event set first_signed_seq), an unsigned event
+  // from it fails verification everywhere, so it keeps signing whatever the flag says. This closes
+  // the race between `ctxd features set signed_events off` and a server's first signed write, and
+  // the CTXD_FEATURE_SIGNED_EVENTS=0 override (#130, LLD Replication v5 7.7).
+  if (!flagOn && !isPinned(db, String(row.origin_node))) return;
   const fields = fieldsFromRow(row);
   const hash = eventPayloadHash(fields);
   const prevHash = eventPrevHash(fields);
@@ -118,6 +126,10 @@ export function verifyEventSignature(
   if (!verify(null, signatureBytes(event, event.payloadHash, event.prevHash), key, Buffer.from(event.signature, "base64"))) {
     throw new Error(`Invalid signature on event ${event.eventId}`);
   }
+}
+
+function isPinned(db: Database.Database, nodeId: string): boolean {
+  return db.prepare("SELECT 1 FROM node_keys WHERE node_id = ?").get(nodeId) !== undefined;
 }
 
 export function pinPublicKey(db: Database.Database, nodeId: string, publicKey: string, firstSignedSeq: number): void {

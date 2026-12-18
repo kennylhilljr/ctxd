@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a node that has signed keeps signing ([#130](https://github.com/kennylhilljr/ctxd/issues/130))
+
+Once this node has signed an event and pinned its own key, every new local event is signed, even if `signed_events` is switched off in the config or with `CTXD_FEATURE_SIGNED_EVENTS=0`. Before, a flag switched off while a running server signed its first event, or the environment override, left later events unsigned, and `ctxd rebuild` and every peer that pinned the key refused them ("Unsigned event after signature cutoff"). A node that has never signed is unchanged: with the flag off its events stay unsigned. `ctxd features set signed_events off` still refuses a node that has signed.
+
+Requirement: [Feature flags PRD v3](docs/prd/components/PRD-feature-flags-v3.md) FF-AC-5; design: [LLD: Replication v5](docs/lld/LLD-replication-v5.md) 7.7, [LLD: Configuration v3](docs/lld/LLD-configuration-v3.md) 3.1.
+
 ### Breaking: a new peer must be paired by key ([#69](https://github.com/kennylhilljr/ctxd/issues/69))
 
 `ctxd node add-peer` now refuses a new peer unless it is given the peer's `--node-id` and `--public-key`. A paired (key-bound) peer may deliver only signed events, each verified against its origin's pinned key, so a peer can no longer replicate unsigned events, including access-control events, under another node's identity.

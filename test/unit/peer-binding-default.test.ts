@@ -248,6 +248,17 @@ describe("a new node signs its events (#69)", () => {
     expect(printIdentity(a.db, false)).toBe(0);
     expect(errors.join("\n")).toContain("signed_events is off");
   });
+
+  it("does not warn about signing off once this node's key is pinned, since it keeps signing (#130)", () => {
+    const a = initNode("node-a");
+    const human = a.db.prepare("SELECT client_id FROM clients WHERE name = 'human'").get() as { client_id: string };
+    a.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(newId(), new Date().toISOString());
+    writeEntry({ db: a.db, clock: new HlcClock(a.nodeId), nodeId: a.nodeId, clientId: human.client_id, flags: new Map([["signed_events", true]]) },
+      { scope: "sample-app", kind: "note", title: "First", body: "Signed", request_id: newId() });
+    const errors = captureStderr();
+    expect(printIdentity(a.db, false)).toBe(0);
+    expect(errors.join("\n")).not.toContain("signed_events is off");
+  });
 });
 
 describe("unbound peers are reported (#69)", () => {

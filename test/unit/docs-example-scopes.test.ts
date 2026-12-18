@@ -26,6 +26,7 @@ const filesWithExamples = [
   "docs/lld/LLD-hooks-v1.md",
   "docs/lld/LLD-configuration-v1.md",
   "docs/lld/LLD-configuration-v2.md",
+  "docs/lld/LLD-configuration-v3.md",
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `docs/spec/SPEC-v${n}.md`),
   ...[1, 2, 3, 4].map((n) => `docs/prd/components/PRD-knowledge-model-v${n}.md`),
   ...[6, 7, 8].map((n) => `docs/prd/PRD-v${n}.md`),

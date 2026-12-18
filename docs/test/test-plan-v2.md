@@ -10,7 +10,7 @@
 | **Supersedes** | [v1](test-plan-v1.md). Later changes amended v1 in place as criteria and tests were added (for example #77, #83, #88, #91, #95), against the versioning rule. v2 carries v1 as it stands, with the same rows, statuses and counts; v1 keeps the amended text for history and is not reconstructed (#102) |
 | **Strategy** | [Spec v10](../spec/SPEC-v10.md) section 14 (test layers and tooling) |
 
-Every acceptance criterion in the component PRDs has an ID (`<prefix>-AC-n`). This plan maps each ID to the tests that verify it. It was first mapped at commit `9ffeea9` and updated as the W1 to W6 workstreams merged; each link is re-resolved by test title, so line numbers stay current. Counts: **106 criteria**; Covered: 53, Diverges: 1, Gap: 8, Partial: 44.
+Every acceptance criterion in the component PRDs has an ID (`<prefix>-AC-n`). This plan maps each ID to the tests that verify it. It was first mapped at commit `9ffeea9` and updated as the W1 to W6 workstreams merged; each link is re-resolved by test title, so line numbers stay current. Counts: **107 criteria**; Covered: 54, Diverges: 1, Gap: 8, Partial: 44.
 
 | Status | Meaning |
 |---|---|
@@ -76,7 +76,7 @@ Criteria: [PRD-context-hygiene-v2](../prd/components/PRD-context-hygiene-v2.md).
 
 ## FF: Feature flags
 
-Criteria: [PRD-feature-flags-v2](../prd/components/PRD-feature-flags-v2.md).
+Criteria: [PRD-feature-flags-v3](../prd/components/PRD-feature-flags-v3.md).
 
 | ID | Status | Verified by | Note |
 |---|---|---|---|
@@ -84,6 +84,7 @@ Criteria: [PRD-feature-flags-v2](../prd/components/PRD-feature-flags-v2.md).
 | FF-AC-2 | Gap | None | No off-then-on test for the `sync` flag. |
 | FF-AC-3 | Covered | [`features.test.ts:45`](../../test/unit/features.test.ts#L45) writes [features] into config.toml and the new value takes effect on the next read<br>[`write-moments.test.ts:158`](../../test/unit/write-moments.test.ts#L158) hooks.nudge off (PRD-feature-flags-v1): never blocks even past the turns threshold, but still checkpoints |  |
 | FF-AC-4 | Gap | None | `toolDefinitions()` takes no flag input by design, but no test compares the two payloads. |
+| FF-AC-5 | Covered | [`signed-events.test.ts:163`](../../test/unit/signed-events.test.ts#L163) FF-AC-5: keeps signing this node's events once its key is pinned, even with the flag off (#130)<br>[`signed-events.test.ts:175`](../../test/unit/signed-events.test.ts#L175) FF-AC-5: still leaves events unsigned with the flag off while this node has never signed (#130)<br>[`signed-events.test.ts:183`](../../test/unit/signed-events.test.ts#L183) FF-AC-5: a stale connection with the flag off signs once another connection pinned the key (#130 race) | The environment override reaches the write path as the same resolved flag map, so one flag-off case covers both layers. |
 
 ## FS: Filesystem view
 
