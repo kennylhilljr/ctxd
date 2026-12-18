@@ -6,7 +6,7 @@
 | **Date** | 2026-10-20 |
 | **Layer** | L3 high-level design (the whole system). Component detail is in the L4 [LLDs](../lld/) and [contracts](../contracts/) |
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
-| **Implements** | [PRD v8](../prd/PRD-v8.md) and its component PRDs (traceability below) |
+| **Implements** | [PRD v9](../prd/PRD-v9.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v9](SPEC-v9.md) and the working notes formerly in `SPEC-v10-draft.md` |
 | **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v3](../test/test-plan-v3.md) |
 

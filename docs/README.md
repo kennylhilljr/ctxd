@@ -32,7 +32,7 @@ flowchart TB
 |---|---|---|---|---|
 | Constitution | [AGENTS.md](../AGENTS.md) (unversioned; changed by the owner) | current | H | the owner |
 | L0 Vision | `vision/vision-vN.md` | [Vision v1](vision/vision-v1.md) (draft for the owner's review) | H | the owner (`analyst` may interview) |
-| L1 Parent PRD | `prd/PRD-vN.md` | [PRD v8](prd/PRD-v8.md) | H, with C sections | the owner; `product-writer` |
+| L1 Parent PRD | `prd/PRD-vN.md` | [PRD v9](prd/PRD-v9.md) | H, with C sections | the owner; `product-writer` |
 | L2 Component PRDs | `prd/components/PRD-<component>-vN.md` | Table below | H and C, acceptance criteria A | the owner; `product-writer` |
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v10](spec/SPEC-v10.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
