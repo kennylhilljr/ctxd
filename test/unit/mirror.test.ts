@@ -88,6 +88,21 @@ describe("Markdown export and mirror (Spec v9 section 12.1)", () => {
     expect(f.db.prepare("SELECT op FROM events ORDER BY origin_seq").all()).toEqual([{ op: "create" }, { op: "status" }, { op: "status" }]);
   });
 
+  // FS-AC-3
+  it("records a status edit in the mirror as an event authored by the human client (FS-AC-3)", () => {
+    const f = fixture(); createNote(f); syncMirror(f.ctx, f.mirror);
+    const state = f.db.prepare("SELECT path FROM mirror_files").get() as { path: string };
+    const file = join(f.mirror, state.path);
+    writeFileSync(file, readFileSync(file, "utf8").replace('status: "active"', 'status: "archived"'));
+    expect(syncMirror(f.ctx, f.mirror)).toMatchObject({ applied: 1, conflicts: 0 });
+    const events = f.db.prepare(
+      "SELECT e.op, e.part, e.payload, c.name, c.vendor FROM events e JOIN clients c ON c.client_id = e.client_id WHERE e.op = 'status'",
+    ).all() as { op: string; part: string; payload: string; name: string; vendor: string }[];
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ part: "status", name: "human", vendor: "human" });
+    expect(JSON.parse(events[0]!.payload)).toMatchObject({ status: "archived" });
+  });
+
   it("allows a status-only edit to an immutable entry using status_rev", () => {
     const f = fixture(); createNote(f, "decision"); syncMirror(f.ctx, f.mirror);
     const state = f.db.prepare("SELECT path FROM mirror_files").get() as { path: string };
@@ -989,6 +1004,36 @@ describe("mirror paths stay inside the mirror directory (issue 68)", () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
+  // FS-AC-9: the import's move of a new file to its canonical path goes through the same check.
+  it("refuses to move an imported file to a canonical path outside the mirror directory (FS-AC-9)", () => {
+    const f = fixture(); syncMirror(f.ctx, f.mirror);
+    // A stored slug that escapes, as a corrupted row would carry; the local write path cannot make one (FS-AC-7).
+    f.db.exec("CREATE TEMP TRIGGER escape_slug AFTER INSERT ON entries BEGIN UPDATE entries SET slug = '../../../escaped' WHERE entry_id = NEW.entry_id; END");
+    const source = join(f.mirror, "sample-app", "new-note.md");
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(source, "# New note\n\nImported body\n");
+    expect(() => syncMirror(f.ctx, f.mirror)).toThrow(/escapes the mirror directory/);
+    expect(existsSync(join(f.root, "escaped.md"))).toBe(false);
+    expect(readFileSync(source, "utf8")).toBe("# New note\n\nImported body\n");
+    const skip = f.db.prepare("SELECT code, reason FROM mirror_skips").get() as { code: string; reason: string };
+    expect(skip).toMatchObject({ code: "NOT_ALLOWED" });
+    expect(skip.reason).toMatch(/escapes the mirror directory/);
+  });
+
+  // FS-AC-10
+  it("refuses to write a tracked file that has been replaced by a symlink to a file outside the mirror (FS-AC-10)", () => {
+    const f = fixture(); const { id, rev } = createNote(f) as { id: string; rev: string }; syncMirror(f.ctx, f.mirror);
+    const state = f.db.prepare("SELECT path FROM mirror_files").get() as { path: string };
+    const victim = join(f.root, "victim.md"); writeFileSync(victim, "keep me\n");
+    rmSync(join(f.mirror, state.path));
+    symlinkSync(victim, join(f.mirror, state.path));
+    // A change in ctxd, so the next cycle rewrites the entry's file.
+    writeEntry(f.ctx, { scope: "sample-app", kind: "note", title: "Mirror entry", body: "Changed in ctxd", id, expected_rev: rev, request_id: newId() } as never);
+    expect(() => syncMirror(f.ctx, f.mirror)).toThrow(/Symbolic links are not allowed in the mirror/);
+    expect(readFileSync(victim, "utf8")).toBe("keep me\n");
+    expect(lstatSync(join(f.mirror, state.path)).isSymbolicLink()).toBe(true);
+  });
+
   // FS-AC-10
   it("refuses to unlink a tracked file through a symlinked folder inside the mirror", () => {
     const f = fixture(); const { id } = createNote(f) as { id: string }; syncMirror(f.ctx, f.mirror);
@@ -1057,6 +1102,21 @@ describe("journal mirror files (#99)", () => {
     expect(existsSync(f.file)).toBe(true);
     expect(f.db.prepare("SELECT path FROM mirror_files").all()).toEqual([{ path: f.path }]);
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM archive_requests").get()).toEqual({ n: 0 });
+  });
+
+  // FS-AC-10: the rename to the new name refuses a target that is a symbolic link, even a dangling one.
+  it("refuses to rename a journal file under its old name onto a symlink pointing outside the mirror (FS-AC-10)", () => {
+    const f = journalFixture();
+    const legacy = toLegacy(f);
+    const outside = join(f.root, "outside"); mkdirSync(outside);
+    const victim = join(outside, "victim.md");
+    symlinkSync(victim, f.file); // dangling: existsSync is false, so only the link check stops the rename
+    expect(() => syncMirror(f.ctx, f.mirror)).toThrow(/Symbolic links are not allowed in the mirror/);
+    // An unguarded rename would replace the link with the file; the link and the legacy file both stay.
+    expect(lstatSync(f.file).isSymbolicLink()).toBe(true);
+    expect(existsSync(victim)).toBe(false);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(readFileSync(join(f.mirror, legacy), "utf8")).toContain("Original body");
   });
 
   it("moves a journal file under its old name and keeps its edit as a conflict copy (#99)", () => {

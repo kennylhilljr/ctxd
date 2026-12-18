@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { encodeHlc, HlcClock } from "../../src/core/hlc.js";
 import { deterministicId, makeRev, newId } from "../../src/core/ids.js";
 import { SYSTEM_SCOPE_ID } from "../../src/core/kinds.js";
@@ -12,6 +12,15 @@ import { rebuild } from "../../src/store/rebuild.js";
 import { applyEvent, type WireEvent } from "../../src/sync/apply.js";
 import { appendAclEvent } from "../../src/store/acl.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
+import { isValidSlug } from "../../src/fsview/paths.js";
+
+// FS-AC-7: lets one test make the local write path's slugify return a slug outside the grammar;
+// every other call passes through to the real function.
+const slugOverride = vi.hoisted(() => ({ value: undefined as string | undefined }));
+vi.mock("../../src/fsview/paths.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/fsview/paths.js")>();
+  return { ...actual, slugify: (...args: Parameters<typeof actual.slugify>) => slugOverride.value ?? actual.slugify(...args) };
+});
 
 /** Tests for Spec v8 4's acl events (M3 slice 6): scope/pool creation, grants and membership travel as events in the reserved _system scope, materialized via src/store/materialize.ts's applyAclEvent. */
 
@@ -478,6 +487,54 @@ describe("locally written names that would escape the Markdown mirror are reject
     }
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM scopes WHERE kind = 'project'").get()).toEqual({ n: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE op = 'acl'").get()).toEqual({ n: 0 });
+  });
+
+  // FS-AC-7: a local write cannot supply a slug; it is derived from the title, always inside the grammar.
+  it("derives every locally written slug from the title inside the slug grammar, whatever the title or a supplied slug (FS-AC-7)", () => {
+    const f = setup();
+    appendAclEvent(local(f), deterministicId("scope", "sample-app"), { action: "scope_create", name: "sample-app", kind: "project", replication: "all", vendor_policy: "any" });
+    const slugOf = (id: string) => (f.db.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(id) as { slug: string }).slug;
+    for (const title of ["../../escape", "a/b\\c", "Ünïcödé Títle", "...", "x".repeat(300), "a-".repeat(80)]) {
+      const written = writeEntry(local(f), { scope: "sample-app", kind: "note", title, body: "Body", slug: "../../escaped", request_id: newId() } as never);
+      if ("held" in written) throw new Error("unexpected hold");
+      expect(isValidSlug(slugOf(written.id))).toBe(true);
+      expect(slugOf(written.id)).not.toContain("escaped");
+    }
+    fc.assert(
+      fc.property(fc.string({ minLength: 1, maxLength: 200 }).filter((t) => t.trim().length > 0), (title) => {
+        let written: ReturnType<typeof writeEntry>;
+        try {
+          written = writeEntry(local(f), { scope: "sample-app", kind: "note", title, body: "Body", request_id: newId() } as never);
+        } catch (err) {
+          // A title the write path refuses for another reason (secret, control characters) stores nothing;
+          // a refused slug is the regression this property guards against.
+          if (/invalid slug/.test(String(err))) throw err;
+          return;
+        }
+        if ("held" in written) return;
+        expect(isValidSlug(slugOf(written.id))).toBe(true);
+      }),
+      { numRuns: 100 },
+    );
+  });
+
+  // FS-AC-7: should the derivation ever produce a bad slug, the local materialize refuses it.
+  it("rejects a local entry create whose derived slug is outside the grammar or over 64 characters, storing neither the entry nor the event (FS-AC-7)", () => {
+    const f = setup();
+    appendAclEvent(local(f), deterministicId("scope", "sample-app"), { action: "scope_create", name: "sample-app", kind: "project", replication: "all", vendor_policy: "any" });
+    const count = (table: "entries" | "events") => (f.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const before = { entries: count("entries"), events: count("events") };
+    try {
+      for (const slug of ["../../escaped", "a/b-abc123", "Upper-abc123", `${"a".repeat(70)}-abc123`]) {
+        slugOverride.value = slug;
+        expect(() => writeEntry(local(f), { scope: "sample-app", kind: "note", title: "Local note", body: "Body", request_id: newId() } as never)).toThrow(/invalid slug/);
+      }
+    } finally {
+      slugOverride.value = undefined;
+    }
+    expect({ entries: count("entries"), events: count("events") }).toEqual(before);
+    writeEntry(local(f), { scope: "sample-app", kind: "note", title: "Local note", body: "Body", request_id: newId() } as never);
+    expect(count("entries")).toBe(before.entries + 1);
   });
 
   // FS-AC-8

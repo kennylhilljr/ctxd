@@ -229,6 +229,23 @@ describe("ctxd ls/tree/read (CLI, reusing context_get)", () => {
     expect(lines.join("\n")).toContain("notes");
   });
 
+  // FS-AC-1: the folder list. The one-line summaries and the `-L` spelling are not built (`ctxd tree`
+  // prints paths only and takes --depth); filed separately, see the test plan's FS-AC-1 row.
+  it("tree of ctxd://_me at depth 2 lists the preference, convention, lesson, skill and journal folders (FS-AC-1)", () => {
+    const f = setup();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, created_at) VALUES ('_me', '_me', 'me', 'all', 'any', ?)").run(now());
+    const ctx = writeCtx(f, f.humanId);
+    writeEntry(ctx, { scope: "_me", kind: "preference", title: "Prefer short answers", body: "x", request_id: newId() } as never);
+    writeEntry(ctx, { scope: "_me", kind: "convention", title: "Dates are ISO 8601", body: "x", request_id: newId() } as never);
+    writeEntry(ctx, { scope: "_me", kind: "lesson", title: "Run the tests first", body: "x", request_id: newId() } as never);
+    writeEntry(ctx, { scope: "_me", kind: "skill", title: "sample-skill", body: "---\nname: sample-skill\ndescription: A sample skill\n---\nSteps", request_id: newId() } as never);
+    writeEntry(ctx, { scope: "_me", kind: "journal", significance: "routine", title: "Shipped", body: "x", request_id: newId() } as never);
+    printTree(f.db, "ctxd://_me", 2);
+    expect(lines[0]).toBe("ctxd://_me/");
+    const folders = lines.filter((l) => /^ {2}ctxd:\/\//.test(l)).map((l) => l.trim()).sort();
+    expect(folders).toEqual(["ctxd://_me/conventions/", "ctxd://_me/journal/", "ctxd://_me/lessons/", "ctxd://_me/preferences/", "ctxd://_me/skills/"]);
+  });
+
   it("still prints a child folder's line even when contextGet can't resolve it yet (regression: journal/ silently vanishing)", () => {
     const f = setup();
     writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "journal", significance: "routine", title: "J", body: "x", request_id: newId() } as never);

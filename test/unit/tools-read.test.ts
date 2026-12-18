@@ -233,6 +233,24 @@ describe("contextGet (SPEC v6 section 4.2)", () => {
     expect(result.entries).toHaveLength(0);
   });
 
+  // FS-AC-2
+  it("lists ctxd:// under a persona as only the scopes that persona can read, plus _me (FS-AC-2)", () => {
+    const f = setup();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, created_at) VALUES ('_me', '_me', 'me', 'all', 'any', ?)").run(now());
+    // The agent belongs to both pools; the pool-dev persona must not surface pool-private's scope.
+    f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-private', ?)").run(`client:${f.agentId}`);
+    const list = (pools: string[]) => {
+      const result = contextGet(requestCtx(f, f.agentId, f.agentName, "openai", pools), { ids: ["ctxd://"], related: false, max_tokens: 4000 }) as {
+        folders: { path: string; children: { path: string }[] }[];
+      };
+      expect(result.folders).toHaveLength(1);
+      expect(result.folders[0]!.path).toBe("ctxd://");
+      return result.folders[0]!.children.map((c) => c.path).sort();
+    };
+    expect(list(["pool-dev"])).toEqual(["ctxd://_me/", "ctxd://notes/"]);
+    expect(list(["pool-private"])).toEqual(["ctxd://_me/", "ctxd://private-a/"]);
+  });
+
   it("returns a kind-folder listing for ctxd://notes/decisions/", () => {
     const f = setup();
     writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "decision", title: "Decision A", body: "a", request_id: newId() } as never);

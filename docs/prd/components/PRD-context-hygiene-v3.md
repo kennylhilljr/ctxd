@@ -8,7 +8,7 @@
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
 | **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Replication](PRD-replication-v8.md), [Briefs and search](PRD-briefs-search-v5.md) |
 | **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 4, 7.6, 8.2 (`context_flag`), 11 and 13; detail in [LLD: Context hygiene](../../lld/LLD-context-hygiene-v1.md) |
-| **Acceptance tests** | [Test plan v12](../../test/test-plan-v12.md), CH section |
+| **Acceptance tests** | [Test plan v13](../../test/test-plan-v13.md), CH section |
 | **Parent requirements elaborated** | FR-37 to FR-41 |
 
 ## Changes in v3
@@ -125,7 +125,7 @@ Some content must not survive anywhere: a leaked secret, injected instructions, 
 
 ## 9. Acceptance criteria
 
-> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v12.md).
+> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v13.md).
 
 | ID | EARS pattern | Acceptance criterion | Traces to |
 |---|---|---|---|
