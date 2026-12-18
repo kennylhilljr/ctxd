@@ -22,7 +22,7 @@
  * a plain token with no persona.
  */
 import { HlcClock } from "../core/hlc.js";
-import { assembleBrief, type BriefInput } from "../brief/assemble.js";
+import { assembleBrief, assembleBriefParts, recordBriefed, type BriefInput, type BriefSection } from "../brief/assemble.js";
 import { runSearch } from "../search/fts.js";
 import { resolveAssumedPools } from "../store/snapshot.js";
 import type { RequestContext } from "../server/context.js";
@@ -53,22 +53,50 @@ function sessionStartVariant(ctx: HookContext): string {
   return typeof value === "string" ? value : "startup";
 }
 
-function truncate(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}\n…`;
+/** SPEC 11.1 priorities 1 to 3 (header, notices, open signals) are never dropped. */
+const LAST_PROTECTED_PRIORITY = 3;
+const CUT_MARKER = "\n…";
+
+function composeBriefText(notices: readonly string[], sections: readonly BriefSection[]): string {
+  return [notices.join(" "), ...sections.map((s) => s.text)].filter((s) => s.length > 0).join("\n\n");
 }
 
-function composeBriefText(result: { brief: string; notices: string[] }): string {
-  return [result.notices.join(" "), result.brief].filter((s) => s.length > 0).join("\n\n");
+/**
+ * BS-AC-5, SPEC 11.1's hard cap for hook injection: drop whole sections from the lowest priority
+ * upward until the text fits `maxChars`; notices and open signals are never dropped. The header
+ * is the brief's metadata, not body text, so it never counts against the cap. Only when the
+ * protected part alone is over the cap is it cut, marker included, so the result never exceeds it.
+ */
+export function fitSessionStartBrief(
+  notices: readonly string[],
+  sections: readonly BriefSection[],
+  maxChars: number,
+): { text: string; kept: BriefSection[] } {
+  const kept = [...sections];
+  let text = composeBriefText(notices, kept);
+  while (text.length > maxChars) {
+    const droppable = kept.filter((s) => s.priority > LAST_PROTECTED_PRIORITY);
+    if (droppable.length === 0) break;
+    const lowest = droppable.reduce((a, b) => (b.priority >= a.priority ? b : a));
+    kept.splice(kept.indexOf(lowest), 1);
+    text = composeBriefText(notices, kept);
+  }
+  if (text.length > maxChars) {
+    text = maxChars > CUT_MARKER.length ? `${text.slice(0, maxChars - CUT_MARKER.length)}${CUT_MARKER}` : text.slice(0, Math.max(0, maxChars));
+  }
+  return { text, kept };
 }
 
-/** R1 to R4: a brief sized by SessionStart variant, truncated to the configured character budget. */
+/** R1 to R4: a brief sized by SessionStart variant, fitted to the configured character budget by dropping low-priority sections (BS-AC-5). */
 export function sessionStartBrief(ctx: HookContext): HookResult {
   if (!ctx.scope) return ctx.scopeNotice ? { text: ctx.scopeNotice } : undefined;
   const size: BriefInput["size"] = sessionStartVariant(ctx) === "startup" ? "normal" : "micro";
   const maxChars = ctx.config?.hooks.session_start_max_chars ?? ctx.adapter.limits.sessionStartMaxChars ?? 9500;
   try {
-    const result = assembleBrief(requestContextOf(ctx), { scope: ctx.scope, size }) as { brief: string; notices: string[] };
-    return { text: truncate(composeBriefText(result), maxChars) };
+    const { notices, sections } = assembleBriefParts(requestContextOf(ctx), { scope: ctx.scope, size });
+    const { text, kept } = fitSessionStartBrief(notices, sections, maxChars);
+    recordBriefed(ctx.db, kept);
+    return { text };
   } catch {
     return { text: UNAVAILABLE_NOTICE };
   }
