@@ -1,8 +1,8 @@
 /**
  * `ctxd doctor` (SPEC v8 section 12, PRD-trust-safety-v4 TS-17): the seven checks the spec lists
  * for diagnosing a node, each read-only. Printed as one line per check so a human can scan it;
- * exit code is 0 only if every check passes. A check marked `warning` is shown as WARN when it is
- * not ok but does not count toward the exit code (#138).
+ * exit code is 0 when no check fails. A check marked `warning` is shown as WARN when it is not ok
+ * and does not count toward the exit code (#138).
  *
  * "Last sync age" (one of the spec's own bullets, under peer reachability): W3 closes this,
  * using `peers.last_synced_at` (already recorded per peer by a successful pull) rather than

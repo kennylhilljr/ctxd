@@ -364,7 +364,7 @@ describe("doctor warnings do not fail the run (#138)", () => {
     const backup = join(dataDir, "backups", "old.db.age");
     writeFileSync(backup, "x");
     utimesSync(backup, new Date(longAgo), new Date(longAgo));
-    const config = configSchema.parse({ node: { name: "n", role: "home" }, flags: { backups: true } });
+    const config = configSchema.parse({ node: { name: "n", role: "home" }, features: { backups: true } });
     const oldBackup = checkBackupAge(dataDir, config);
     expect(oldBackup.ok).toBe(false);
     expect(isDoctorFailure(oldBackup)).toBe(true);
