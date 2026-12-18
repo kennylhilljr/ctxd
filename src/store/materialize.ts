@@ -745,7 +745,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
  * applied here via `aclGuardPasses`/`acl_cursors` (found missing during `/simplify`, M3 slice 6).
  */
 type AclPayload =
-  | { action: "scope_create"; name: string; kind: string; replication: string; vendor_policy: string }
+  | { action: "scope_create"; name: string; kind: string; replication: string; vendor_policy: string; owner?: string | null }
   | { action: "scope_review_policy_set"; review_policy: unknown[] }
   | { action: "pool_create"; name: string; description: string }
   | { action: "pool_grant"; scope_id: string; level: string }
@@ -755,7 +755,8 @@ type AclPayload =
   | { action: "pool_seal"; sealed_file: string }
   | { action: "pool_enroll"; node_id: string }
   | { action: "pool_unenroll"; node_id: string }
-  | { action: "client_grant"; scope_id: string; level: string; expires_at: string; granted_by: string };
+  | { action: "client_grant"; scope_id: string; level: string; expires_at: string; granted_by: string }
+  | { action: "access_request_decide"; request_id: string; state: string };
 
 /**
  * HLC guard for a mutable acl target (Spec v8 4, found during `/simplify`): `decide` fast-forwards
@@ -786,6 +787,9 @@ function aclGuardPasses(db: Database.Database, target: string, hlc: string): boo
   return true;
 }
 
+/** The closed states of `access_requests.state` (schema.ts): every decision but `open`. */
+const ACCESS_REQUEST_STATES: ReadonlySet<string> = new Set(["allowed_entry", "granted", "added_to_pool", "denied"]);
+
 function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
   const p = e.payload as unknown as AclPayload;
   const createdAt = new Date(decodeHlc(e.hlc).physical).toISOString();
@@ -794,6 +798,11 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
       // A scope name is a path segment in the Markdown mirror and part of every ref, so reject
       // one outside SCOPE_RE (issue 68) before the HLC guard records anything.
       if (!isValidScopeName(p.name)) throw new CtxdError("VALIDATION", `materialize: invalid scope name in scope_create for ${e.entryId}`);
+      // A holding scope created before LLD security and access v2 (10.5.1) has a random id and
+      // never replicated, so this node may already hold the name under another id. That local
+      // scope stays as it is and this create is a no-op here (scopes.name is UNIQUE): the peer's
+      // held entries for the new id then wait unapplied, as every held entry did before 10.5.1.
+      if (p.kind === "hold" && db.prepare("SELECT 1 FROM scopes WHERE name = ? AND scope_id != ?").get(p.name, e.entryId)) return;
       // Deterministic, name-derived scope_id (core/ids.ts) means two nodes creating the same
       // name while partitioned already agree on the id, so there is nothing to guard about
       // *which* create wins; the declared fields (replication, vendor_policy) still need one,
@@ -802,9 +811,9 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
       // locally, via ON CONFLICT DO NOTHING, before the other side's event ever arrives).
       if (!aclGuardPasses(db, `scope:${e.entryId}`, e.hlc)) return;
       db.prepare(
-        `INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, created_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (scope_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, replication = excluded.replication, vendor_policy = excluded.vendor_policy`,
-      ).run(e.entryId, p.name, p.kind, p.replication, p.vendor_policy, createdAt);
+        `INSERT INTO scopes (scope_id, name, kind, owner, replication, vendor_policy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (scope_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, owner = excluded.owner, replication = excluded.replication, vendor_policy = excluded.vendor_policy`,
+      ).run(e.entryId, p.name, p.kind, p.owner ?? null, p.replication, p.vendor_policy, createdAt);
       return;
     case "scope_review_policy_set":
       if (!aclGuardPasses(db, `scope_review_policy:${e.entryId}`, e.hlc)) return;
@@ -858,6 +867,39 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
          ON CONFLICT (client_id, scope_id) DO UPDATE SET level = excluded.level, expires_at = excluded.expires_at, granted_by = excluded.granted_by`,
       ).run(e.entryId, p.scope_id, p.level, p.expires_at, p.granted_by);
       return;
+    // A human decision on an access request (LLD security and access v2, 10.5.1). The request
+    // row itself is local metadata opened by the write path, so on a node that never saw the
+    // request this is a no-op; replaying it (rebuild) is a no-op too, since only an open row
+    // changes. UNIQUE (client_id, scope_id, state) allows one closed row per outcome, so an older
+    // request already closed the same way is folded into this one (its held entries, attempts and
+    // first attempt kept, so `ctxd hold show` still knows where those entries were headed).
+    case "access_request_decide": {
+      if (!ACCESS_REQUEST_STATES.has(p.state)) throw new CtxdError("VALIDATION", `materialize: invalid access request state ${JSON.stringify(p.state)}`);
+      if (!aclGuardPasses(db, `access_request:${p.request_id}`, e.hlc)) return;
+      type RequestRow = { request_id: string; client_id: string; scope_id: string; held_entries: string; attempts: number; first_at: string };
+      const columns = "request_id, client_id, scope_id, held_entries, attempts, first_at";
+      const row = db.prepare(`SELECT ${columns} FROM access_requests WHERE request_id = ? AND state = 'open'`).get(p.request_id) as RequestRow | undefined;
+      if (!row) return;
+      const older = db
+        .prepare(`SELECT ${columns} FROM access_requests WHERE client_id = ? AND scope_id = ? AND state = ? AND request_id != ?`)
+        .get(row.client_id, row.scope_id, p.state, p.request_id) as RequestRow | undefined;
+      let { held_entries: held, attempts, first_at: firstAt } = row;
+      if (older) {
+        held = JSON.stringify([...new Set([...(JSON.parse(older.held_entries) as string[]), ...(JSON.parse(row.held_entries) as string[])])]);
+        attempts += older.attempts;
+        if (older.first_at < firstAt) firstAt = older.first_at;
+        db.prepare("DELETE FROM access_requests WHERE request_id = ?").run(older.request_id);
+      }
+      db.prepare("UPDATE access_requests SET state = ?, decided_at = ?, held_entries = ?, attempts = ?, first_at = ? WHERE request_id = ?").run(
+        p.state,
+        createdAt,
+        held,
+        attempts,
+        firstAt,
+        p.request_id,
+      );
+      return;
+    }
     default:
       throw new Error(`materialize: unknown acl action ${JSON.stringify((e.payload as { action?: unknown }).action)}`);
   }
