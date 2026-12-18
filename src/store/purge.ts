@@ -27,8 +27,8 @@ import { allocateOriginSeq } from "./origin-seq.js";
  * - "Strip late arrivals" (step 3) was a sync-time concern with no replication yet; done in
  *   src/sync/apply.ts's `decide`, M3 slice 4.
  * - "--rewrite-backups" (step 5) waited for the M4 encrypted backup system; done in
- *   src/cli/purge.ts, which makes a fresh backup through src/cli/backup.ts and deletes the older
- *   ones (CH-AC-6).
+ *   src/cli/purge.ts, which makes a fresh backup through src/cli/backup.ts and deletes every
+ *   other backup (CH-AC-6).
  */
 
 export interface PurgePreview {

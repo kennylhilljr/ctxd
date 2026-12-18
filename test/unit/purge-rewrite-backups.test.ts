@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -176,7 +176,7 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
     expect(readdirSync(backupsDir(s.dataDir)).filter((f) => !f.startsWith(".")).sort()).toEqual(seeded.sort());
   });
 
-  it.runIf(process.platform === "darwin")("CH-AC-6: names every older backup it could not delete and exits 1", () => {
+  it.runIf(process.platform === "darwin")("CH-AC-6: names every backup file it could not delete and exits 1", () => {
     const s = sandbox();
     seedOldBackups(s.copyTo);
     const locked = join(s.copyTo, backupFilename(new Date("2026-01-01T00:00:00.000Z")));
@@ -188,7 +188,7 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
       execFileSync("chflags", ["nouchg", locked]);
     }
     const text = error.mock.calls.flat().join("\n");
-    expect(text).toMatch(/could not delete 1 older backup file\(s\)/);
+    expect(text).toMatch(/could not delete 1 other backup file\(s\)/);
     expect(text).toContain(locked);
     expect(readdirSync(s.copyTo).filter((f) => f.startsWith("ctxd-2026-01-0"))).toEqual([basename(locked)]);
     expect(readdirSync(backupsDir(s.dataDir)).filter((f) => f.startsWith("ctxd-2026-01-0"))).toEqual([]);
@@ -209,16 +209,19 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
 });
 
 describe("listOtherBackups", () => {
-  it("lists every ctxd backup file but the kept set, companions and stale temp files included, and nothing else", () => {
+  it("lists every ctxd backup file but the kept set, companions and hour-old temp files included, and nothing else", () => {
     const dir = mkdtempSync(join(tmpdir(), "ctxd-backup-list-"));
     seedOldBackups(dir);
     writeFileSync(join(dir, "notes.txt"), "not a backup");
     writeFileSync(join(dir, ".tmp-0a1b2c.db"), "plaintext left by a killed run");
+    utimesSync(join(dir, ".tmp-0a1b2c.db"), new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+    writeFileSync(join(dir, ".tmp-d4e5f6.db"), "a backup running right now");
     writeFileSync(join(dir, "ctxd-2026-01-03T00-00-00-000Z.db.age"), "the fresh one");
     writeFileSync(join(dir, "ctxd-2027-01-01T00-00-00-000Z.db.age"), "stamped later, by a clock ahead");
     const other = listOtherBackups(dir, "ctxd-2026-01-03T00-00-00-000Z").map((p) => p.slice(dir.length + 1));
     expect(other).toHaveLength(8);
     expect(other).toContain(".tmp-0a1b2c.db");
+    expect(other).not.toContain(".tmp-d4e5f6.db");
     expect(other).toContain("ctxd-2027-01-01T00-00-00-000Z.db.age");
     expect(other).not.toContain("ctxd-2026-01-03T00-00-00-000Z.db.age");
     expect(other).not.toContain("notes.txt");

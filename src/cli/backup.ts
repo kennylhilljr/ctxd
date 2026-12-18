@@ -12,7 +12,7 @@
  * it replaces, matching `install-hooks`' own "back up the original first" rule.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
@@ -82,11 +82,13 @@ const BACKUP_FILE = /^(ctxd-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.(?:db|s
 
 /** `runBackup`'s plaintext `VACUUM INTO` file, left behind only if a run was killed before cleanup. */
 const STALE_TEMP = /^\.tmp-[0-9a-f]+\.db$/;
+/** A temp file younger than this may belong to a backup running right now (the scheduled one), so it is kept. */
+const STALE_TEMP_MS = 60 * 60 * 1000;
 
 /**
  * Every backup file in `dir` except the set stamped `keepStamp` (a `backupFilename` without its
  * suffix): main files and companions of any other stamp, older or (after a clock change, or from
- * another node sharing `copy_to`) newer, plus stale plaintext temp files. Only names ctxd itself
+ * another node sharing `copy_to`) newer, plus plaintext temp files over an hour old. Only names ctxd itself
  * writes match, so a shared `copy_to` folder's other files are never listed. A missing `dir`
  * lists nothing.
  */
@@ -95,7 +97,8 @@ export function listOtherBackups(dir: string, keepStamp: string): string[] {
   return readdirSync(dir)
     .filter((name) => {
       const m = BACKUP_FILE.exec(name);
-      return (m !== null && m[1] !== keepStamp) || STALE_TEMP.test(name);
+      if (m) return m[1] !== keepStamp;
+      return STALE_TEMP.test(name) && Date.now() - statSync(join(dir, name)).mtimeMs > STALE_TEMP_MS;
     })
     .sort()
     .map((name) => join(dir, name));

@@ -80,7 +80,7 @@ export function run(argv: string[]): number {
       compactSearchIndex(db);
       fresh = runBackup(db, { dataDir, ...backup }).path;
     } catch (err) {
-      console.error(`ctxd purge: the fresh backup failed, so older backups were left in place and still hold the purged content: ${message(err)}`);
+      console.error(`ctxd purge: the fresh backup failed, so no backup was deleted by --rewrite-backups and older ones still hold the purged content: ${message(err)}`);
       console.error(`ctxd purge: fix the cause, run "ctxd backup", then delete the older ctxd-*.age files in ${backupDirs(dataDir, backup.copyTo).join(", ")}.`);
       return 1;
     }
@@ -97,9 +97,9 @@ export function run(argv: string[]): number {
         }
       }
     }
-    console.log(`ctxd purge: deleted ${deleted} older backup file(s).`);
+    console.log(`ctxd purge: deleted ${deleted} other backup file(s).`);
     if (failed.length === 0) return 0;
-    console.error(`ctxd purge: could not delete ${failed.length} older backup file(s), which still hold the purged content; delete them by hand:`);
+    console.error(`ctxd purge: could not delete ${failed.length} other backup file(s), which still hold the purged content; delete them by hand:`);
     for (const line of failed) console.error(`  ${line}`);
     return 1;
   } catch (err) {
