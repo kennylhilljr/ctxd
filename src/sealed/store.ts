@@ -115,11 +115,11 @@ function transferContent(source: Database.Database, target: Database.Database, s
 
 interface NodeKeyPin { public_key: string; first_signed_seq: number }
 
-/** This node's public key from a key file, without creating one. */
 function publicKeyOf(key: KeyObject): string {
   return key.export({ type: "spki", format: "der" }).toString("base64");
 }
 
+/** This node's public key from a key file, without creating one. */
 function keyFilePublicKey(path: string): string | undefined {
   if (!existsSync(path)) return undefined;
   return publicKeyOf(createPublicKey(createPrivateKey(readFileSync(path))));
