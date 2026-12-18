@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a sealed pool reopens after a signed write when the main database is in memory ([#141](https://github.com/kennylhilljr/ctxd/issues/141))
+
+With the main database in memory (tests and embedded use), opening a sealed pool after a signed sealed write refused with "disagree on this node's signing key", because the check looked for a key file that an in-memory node never writes. It now compares the pin with the node's in-process key. New tests also show that a peer which pinned this node's main key verifies its sealed writes, and that the signing cutoff served on `/v1/pull` covers a first signed event written into a sealed pool (both fixed by #134). Design: [LLD: Replication v8](docs/lld/LLD-replication-v8.md) 7.7.
+
 ### Docs: peer security rules get requirements, criteria and test-plan rows ([#110](https://github.com/kennylhilljr/ctxd/issues/110))
 
 Two rules already enforced since #78 and #69 now have owner-approved requirements in [Replication PRD v8](docs/prd/components/PRD-replication-v8.md): RP-19, the token a node presents to a peer lives only in the macOS Keychain and fails closed, and RP-20, key pairing is the default for a new peer. Criteria RP-AC-12 to RP-AC-20 are mapped in [Test plan v3](docs/test/test-plan-v3.md), and the tests that verify them name their IDs. [Feature flags PRD v4](docs/prd/components/PRD-feature-flags-v4.md) notes that `ctxd init` writes `signed_events` on for a new node while the registry default stays off. [LLD: Replication v6](docs/lld/LLD-replication-v6.md) records the `security-reviewer` review of 7.1 and 7.7. One behavior change: `ctxd status` now prints a warning line for an active unbound peer, as RP-20 requires and as `ctxd sync` and `ctxd doctor` already did ([#136](https://github.com/kennylhilljr/ctxd/issues/136)).
