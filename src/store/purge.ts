@@ -26,9 +26,9 @@ import { allocateOriginSeq } from "./origin-seq.js";
  * M1 scope notes, since resolved:
  * - "Strip late arrivals" (step 3) was a sync-time concern with no replication yet; done in
  *   src/sync/apply.ts's `decide`, M3 slice 4.
- *
- * Still open, flagged for a later milestone:
- * - "--rewrite-backups" (step 5) needs the M4 encrypted backup system.
+ * - "--rewrite-backups" (step 5) waited for the M4 encrypted backup system; done in
+ *   src/cli/purge.ts, which makes a fresh backup through src/cli/backup.ts and deletes the older
+ *   ones (CH-AC-6).
  */
 
 export interface PurgePreview {
@@ -102,4 +102,14 @@ export function purgeEntry(ctx: WriteContext, ref: string, reason: string): Purg
   })();
 
   return { ref, purged_at: hlc, fingerprint };
+}
+
+/**
+ * Merges `entries_fts` into a single segment (FTS5 'optimize'). An FTS5 delete only appends a
+ * delete marker: the purged entry's tokens stay in older index segments until a merge, and
+ * `VACUUM INTO` would copy them into a backup. `ctxd purge --rewrite-backups` runs this before
+ * its fresh backup (CH-AC-6). It changes no entry and no event, only the derived index's layout.
+ */
+export function compactSearchIndex(db: Database.Database): void {
+  db.exec("INSERT INTO entries_fts(entries_fts) VALUES ('optimize')");
 }

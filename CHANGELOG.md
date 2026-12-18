@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Feature: `ctxd purge --rewrite-backups` ([#159](https://github.com/kennylhilljr/ctxd/issues/159))
+
+After the purge, `--rewrite-backups` makes a fresh encrypted backup through `ctxd backup`'s own code and deletes every older backup, in the local backups directory and in `copy_to` while `backups.copy` is on, with their wrapped sealed pool files and node keys. Purged content no longer waits out the 14-day retention in older backups. The search index is compacted before the fresh backup, because an FTS5 delete leaves the purged words in older index segments that `VACUUM INTO` would copy. It refuses before erasing anything when the `backups` flag is off or no `age_recipient` is set, and keeps older backups if the fresh one fails. The purge's `--yes` confirms the deletion too; without it the command previews both and changes nothing.
+
+Requirement: [Context hygiene PRD v3](docs/prd/components/PRD-context-hygiene-v3.md) CH-AC-6, mapped in [Test plan v4](docs/test/test-plan-v4.md); design: [LLD: Context hygiene v1](docs/lld/LLD-context-hygiene-v1.md) 7.6.6 step 5.
+
 ### Docs: peer security rules get requirements, criteria and test-plan rows ([#110](https://github.com/kennylhilljr/ctxd/issues/110))
 
 Two rules already enforced since #78 and #69 now have owner-approved requirements in [Replication PRD v8](docs/prd/components/PRD-replication-v8.md): RP-19, the token a node presents to a peer lives only in the macOS Keychain and fails closed, and RP-20, key pairing is the default for a new peer. Criteria RP-AC-12 to RP-AC-20 are mapped in [Test plan v3](docs/test/test-plan-v3.md), and the tests that verify them name their IDs. [Feature flags PRD v4](docs/prd/components/PRD-feature-flags-v4.md) notes that `ctxd init` writes `signed_events` on for a new node while the registry default stays off. [LLD: Replication v6](docs/lld/LLD-replication-v6.md) records the `security-reviewer` review of 7.1 and 7.7. One behavior change: `ctxd status` now prints a warning line for an active unbound peer, as RP-20 requires and as `ctxd sync` and `ctxd doctor` already did ([#136](https://github.com/kennylhilljr/ctxd/issues/136)).

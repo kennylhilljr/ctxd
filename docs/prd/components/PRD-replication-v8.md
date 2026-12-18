@@ -8,7 +8,7 @@
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
 | **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v4.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
 | **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2.1, 12 and 13 (`node`); detail in [LLD: Replication](../../lld/LLD-replication-v6.md), [LLD: Data model](../../lld/LLD-data-model-v1.md) |
-| **Acceptance tests** | [Test plan v3](../../test/test-plan-v3.md), RP section |
+| **Acceptance tests** | [Test plan v4](../../test/test-plan-v4.md), RP section |
 | **ADRs** | [0001 Local-first replicated store](../../adr/0001-local-first-replicated-store.md), [0002 Event log sync](../../adr/0002-event-log-sync.md), [0004 Embeddings replicate](../../adr/0004-embeddings-replicate.md) |
 | **Parent requirements elaborated** | FR-13, FR-14, FR-15, FR-17 (cross-machine); FR-20 (embeddings replicate); FR-21 (signed events, key pairing); FR-35 (peer tokens); NFR-1, NFR-2, NFR-5, NFR-6, NFR-7 |
 | **Adapted from** | [OpenWork](https://github.com/different-ai/openwork) remote-sessions journal (input fingerprints for retried requests); [DataHub](https://github.com/datahub-project/datahub) per-aspect versioning |
@@ -117,7 +117,7 @@ When the Mac Studio arrives, moving the hub is a data copy, a configuration chan
 
 ## 8. Acceptance criteria
 
-> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v3.md). RP-18 was stated by the owner in [issue 77](https://github.com/kennylhilljr/ctxd/issues/77); RP-AC-7 to RP-AC-11 derive from it and [LLD: Replication](../../lld/LLD-replication-v2.md) 7.7. RP-19 and RP-20 were approved by the owner in [issue 110](https://github.com/kennylhilljr/ctxd/issues/110); RP-AC-12 to RP-AC-20 derive from them and [LLD: Replication](../../lld/LLD-replication-v6.md) 7.1 and 7.7.
+> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v4.md). RP-18 was stated by the owner in [issue 77](https://github.com/kennylhilljr/ctxd/issues/77); RP-AC-7 to RP-AC-11 derive from it and [LLD: Replication](../../lld/LLD-replication-v2.md) 7.7. RP-19 and RP-20 were approved by the owner in [issue 110](https://github.com/kennylhilljr/ctxd/issues/110); RP-AC-12 to RP-AC-20 derive from them and [LLD: Replication](../../lld/LLD-replication-v6.md) 7.1 and 7.7.
 
 | ID | EARS pattern | Acceptance criterion | Traces to |
 |---|---|---|---|
