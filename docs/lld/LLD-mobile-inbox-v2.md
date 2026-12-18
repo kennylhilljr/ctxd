@@ -112,7 +112,7 @@ bind a listener).
 - `POST /v1/inbox/briefs` (hub token) and `GET /v1/inbox/briefs` (client token): 17.5.
 
 **Threat model:** a stolen client token can only append entries, never read the queue or ctxd's
-own state, and everything it appends still lands `proposed` and quarantined (17.2 step 4). A
+own state, and everything it appends still lands `proposed` and quarantined (17.2 step 5). A
 stolen hub token could read or delete queued entries, but not read ctxd's own store; it is stored
 in the macOS Keychain (`ctxd inbox set-token`), never in a file or environment variable (MI-10).
 Captured text is adversarial input by construction (prompt injection): it is proposed, quarantined

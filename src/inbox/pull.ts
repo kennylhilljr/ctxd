@@ -14,11 +14,12 @@ import { exclusionReason, loadScopeExclusionRow } from "./scopeExclusion.js";
  * untrusted payload), applied through the existing single write path (src/store/write.ts), which
  * does access evaluation and the forced-`proposed`-or-held quarantine for a client with only
  * `propose` access. Secrets are masked here first (MI-5, MI-AC-4: an inbox capture is redacted like
- * a mechanical hook capture, not rejected like an agent write), so the write path never sees one. `writeEntry`'s own idempotency (client_id + request_id) is
- * what makes re-applying an already-applied entry a no-op, which is also what makes the crash
- * recovery property (MI-4) fall out for free: acking happens strictly after `writeEntry` returns
- * (so after its transaction committed), so a crash in between just means the next pull re-tries
- * an apply that will replay rather than duplicate.
+ * a mechanical hook capture, not rejected like an agent write), so the write path never sees one.
+ * `writeEntry`'s own idempotency (client_id + request_id) is what makes re-applying an
+ * already-applied entry a no-op, which is also what makes the crash recovery property (MI-4)
+ * fall out for free: acking happens strictly after `writeEntry` returns (so after its transaction
+ * committed), so a crash in between just means the next pull re-tries an apply that will replay
+ * rather than duplicate.
  */
 
 export interface InboxPullOutcome {
