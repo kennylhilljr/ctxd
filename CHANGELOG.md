@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Feature: sources-used card, off by default ([#164](https://github.com/kennylhilljr/ctxd/issues/164))
+
+With the new `hooks.sources_card` flag on, ctxd's hooks record the entries they inject (the SessionStart brief, R7 prompt hints) or see read (a ctxd MCP tool result routed to PostToolUse) in a per-session file, `ctxd sources-card` prints a turn's line such as `ctxd · 6 entries · 2 decisions · 1 handoff`, and the new `ctxd-sources` Claude Code mod (`tools/claude-mods/ctxd-sources`) shows it under each answer. It needs Claude Code v2.1.287 or later (mods). With the flag off nothing is recorded and nothing changes; hooks still exit 0, briefs are unchanged and the MCP tool list is the same either way.
+
+Requirement: [Hooks PRD v6](docs/prd/components/PRD-hooks-v6.md) HK-20; design: [LLD: Hooks v2](docs/lld/LLD-hooks-v2.md) 9.11, which closes Spec v10 open issue 8; [CLI reference v3](docs/contracts/cli-reference-v3.md).
+
 ### Docs: peer security rules get requirements, criteria and test-plan rows ([#110](https://github.com/kennylhilljr/ctxd/issues/110))
 
 Two rules already enforced since #78 and #69 now have owner-approved requirements in [Replication PRD v8](docs/prd/components/PRD-replication-v8.md): RP-19, the token a node presents to a peer lives only in the macOS Keychain and fails closed, and RP-20, key pairing is the default for a new peer. Criteria RP-AC-12 to RP-AC-20 are mapped in [Test plan v3](docs/test/test-plan-v3.md), and the tests that verify them name their IDs. [Feature flags PRD v4](docs/prd/components/PRD-feature-flags-v4.md) notes that `ctxd init` writes `signed_events` on for a new node while the registry default stays off. [LLD: Replication v6](docs/lld/LLD-replication-v6.md) records the `security-reviewer` review of 7.1 and 7.7. One behavior change: `ctxd status` now prints a warning line for an active unbound peer, as RP-20 requires and as `ctxd sync` and `ctxd doctor` already did ([#136](https://github.com/kennylhilljr/ctxd/issues/136)).
