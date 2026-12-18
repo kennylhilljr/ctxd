@@ -91,7 +91,7 @@ describe("test plan traceability", () => {
   });
 
   it("cites each peer security criterion from issue 110 in at least one test", () => {
-    const tests = ["test/unit/peer-token.test.ts", "test/unit/peer-binding-default.test.ts"].map((f) => read(f)).join("\n");
+    const tests = ["test/unit/peer-token.test.ts", "test/unit/peer-binding-default.test.ts", "test/unit/sync-unbound-peer.test.ts"].map((f) => read(f)).join("\n");
     const ids = [12, 13, 14, 15, 16, 17, 18, 19, 20].map((n) => `RP-AC-${n}`);
     expect(ids.filter((id) => !new RegExp(`\\b${id}\\b`).test(tests))).toEqual([]);
   });

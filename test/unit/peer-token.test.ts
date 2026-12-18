@@ -396,7 +396,8 @@ describe("a token update the keychain refuses", () => {
     const f = fixture();
     let failing = false;
     const keychain = fakeKeychain(() => failing);
-    vi.spyOn(console, "log").mockImplementation(() => {});
+    const out: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg: string) => { out.push(msg); });
     const errors: string[] = [];
     vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
 
@@ -407,8 +408,13 @@ describe("a token update the keychain refuses", () => {
     failing = true;
     const rotated = `${TOKEN}-rotated`;
     expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: rotated, keychain: keychain.opts }, f.configPath)).toBe(1);
+    // The same refusal when the update also binds the peer: the binding is not stored either.
+    const publicKey = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).toString("base64");
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: rotated, nodeId: "node-b-id", publicKey, keychain: keychain.opts }, f.configPath)).toBe(1);
+    expect(f.db.prepare("SELECT remote_node_id, remote_public_key FROM peers WHERE name = 'node-b'").get()).toEqual({ remote_node_id: null, remote_public_key: null });
     expect(storedToken(f.db, "node-b")).toBe(before);
     expect(readPeerOutgoingToken(before, keychain.opts)).toBe(TOKEN);
+    expect(out.join("\n")).not.toContain(rotated);
     expect(errors.join("\n")).not.toContain(rotated);
     f.db.close();
     expect(databaseBytes(f.dbPath)).not.toContain(rotated);

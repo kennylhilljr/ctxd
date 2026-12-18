@@ -6,7 +6,7 @@
 | **Date** | 2026-12-17 |
 | **Supersedes** | [v7](PRD-replication-v7.md) |
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
-| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Briefs and search](PRD-briefs-search-v5.md), [Feature flags](PRD-feature-flags-v4.md) |
+| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v4.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
 | **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2.1, 12 and 13 (`node`); detail in [LLD: Replication](../../lld/LLD-replication-v6.md), [LLD: Data model](../../lld/LLD-data-model-v1.md) |
 | **Acceptance tests** | [Test plan v3](../../test/test-plan-v3.md), RP section |
 | **ADRs** | [0001 Local-first replicated store](../../adr/0001-local-first-replicated-store.md), [0002 Event log sync](../../adr/0002-event-log-sync.md), [0004 Embeddings replicate](../../adr/0004-embeddings-replicate.md) |
