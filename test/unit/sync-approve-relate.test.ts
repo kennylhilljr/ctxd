@@ -72,7 +72,7 @@ function view(n: SimNode, entryId: string) {
 }
 
 describe("RP-AC-2: approve on one node, relation to the same entry on another", () => {
-  it("RP-AC-2 (and KM-AC-1): both apply after sync in either order, with no conflict and identical state", () => {
+  it("RP-AC-2: both apply after sync in either order, with no conflict and identical state", () => {
     for (const order of ["a-first", "b-first"] as const) {
       const a = makeNode("node-a");
       const b = makeNode("node-b");
@@ -106,6 +106,7 @@ describe("RP-AC-2: approve on one node, relation to the same entry on another", 
       for (const n of [a, b]) {
         const v = view(n, decision.id);
         expect(v.entry).toMatchObject({ status: "active", approved_by: a.humanId });
+        expect(n.db.prepare("SELECT title, status FROM entries WHERE entry_id = ?").get(note.id)).toEqual({ title: "SQLite file location", status: "active" });
         expect(v.relations).toEqual([expect.objectContaining({ entry_id: note.id, type: "relates_to", target: decision.ref, removed_event: null })]);
         expect(v.siblings).toEqual([]);
         expect(v.conflicted).toBe(0);

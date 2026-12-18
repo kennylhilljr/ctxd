@@ -104,7 +104,7 @@ function throughSeq(target: Node, origin: string): number | undefined {
 
 describe("RP-AC-4: sync stopped mid-transfer and restarted", () => {
   for (const how of ["connection", "truncated-body"] as const) {
-    it(`RP-AC-4: a transfer cut off partway (${how}) resumes from the last completed page with no event duplicated or dropped`, async () => {
+    it(`RP-AC-4: a transfer cut off partway resumes from the last completed page with no event duplicated or dropped (${how})`, async () => {
       const hub = node("hub");
       const target = node("target");
       writeNotes(hub, 8, "Note");
@@ -147,7 +147,9 @@ describe("RP-AC-4: sync stopped mid-transfer and restarted", () => {
     const before = materialized(target.db);
 
     // Simulate a crash after the last page's events were applied but before its `through` was
-    // stored: the watermark is wound back one page, so the restart is sent those events again.
+    // stored: pullFromPeer applies each event in its own transaction and stores the page's
+    // watermark afterwards, so that window exists. The watermark is wound back one page, so the
+    // restart is sent those events again.
     const hubSeqs = seqs(hub.db);
     target.db.prepare("UPDATE sync_state SET through_seq = ? WHERE peer_node = 'hub'").run(hubSeqs[hubSeqs.length - 1 - PAGE]);
     const already = eventIds(hub.db).length;

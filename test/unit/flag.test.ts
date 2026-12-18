@@ -163,6 +163,13 @@ describe("flagEntry (SPEC v6 section 7.6.1)", () => {
       expect(text).not.toContain("Cache layer:");
       for (const line of mentions(text)) expect(line).toMatch(/^FLAGGED \(/);
     }
+
+    // Once the scope's signals are refreshed (today, by the next write: #226) the flag signal is
+    // shown, and it stays the only mention.
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "Other", body: "Unrelated.", request_id: newId() } as never);
+    const after = brief("normal");
+    expect(after).not.toContain("Recent decisions:");
+    expect(mentions(after)).toEqual([expect.stringMatching(/^FLAGGED \(/)]);
   });
 
   it("records an open unsafe flag (regression: search/fts.ts excludes these until resolved)", () => {
