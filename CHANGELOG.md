@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Peer and persona tokens: three hardening fixes ([#137](https://github.com/kennylhilljr/ctxd/issues/137))
+
+- **Keychain writes keep the secret off the command line.** ctxd now passes a token to the macOS `security` tool on its standard input (`security -i`) instead of as a `-w` argument, so another process of the same user can no longer read it from the process list while `ctxd node add-peer`, `ctxd persona`, `ctxd inbox set-token` or the startup token migration runs. ctxd reads each value back after writing it and fails if the Keychain does not hold it. A value with a character outside printable ASCII, or longer than about 2900 characters, is refused; the tokens ctxd generates are hex.
+- **The startup token migration skips only the row it cannot change.** A database error (for example SQLITE_BUSY) while clearing one peer's raw outgoing token no longer stops the migration for the remaining peers. The peer is named on stderr, `ctxd doctor` keeps reporting it, and the next startup retries it.
+- **The incoming token file is created 0600.** `ctxd node add-peer` now creates `tokens/peer-<name>.token` with mode 0600 in one step, so it is never readable under the umask first. A leftover file or link at that path is removed and replaced, never written through.
+
 ### `ctxd doctor` warns, not fails, on an unbound peer ([#138](https://github.com/kennylhilljr/ctxd/issues/138))
 
 `ctxd doctor` checks now have a warning level: a check printed as `WARN` is shown but does not make doctor exit 1. The "peer binding" check uses it, so an active unbound peer (one with no pinned node id and key, whether added with `--insecure-unbound` or before key binding was the default) prints `WARN peer binding: ...` instead of `FAIL`, as the RP-20 wording approved in [#110](https://github.com/kennylhilljr/ctxd/issues/110) requires: an unbound peer keeps syncing and is flagged as a warning. Before, a deliberately unbound pair kept `ctxd doctor` failing for good, which could hide real failures behind it. Every other check is unchanged. Design: [LLD: Operations v5](docs/lld/LLD-operations-v5.md) 12.

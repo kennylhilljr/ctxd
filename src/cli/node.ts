@@ -1,6 +1,6 @@
 /** `ctxd node add-peer|revoke`: manage sync peers (Spec v8 7.1, 13). */
 import { parseArgs } from "node:util";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type Database from "better-sqlite3";
 import { resolveConfigPath, resolveDataDir, tokensDir } from "./common.js";
@@ -141,8 +141,10 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
   const dir = tokensDir(configPath);
   mkdirSync(dir, { recursive: true });
   const tokenPath = join(dir, `peer-${name}.token`);
-  writeFileSync(tokenPath, raw);
-  chmodSync(tokenPath, 0o600);
+  // Created 0600 in one step, never readable under the umask first (#137). A leftover file from an
+  // earlier peer of the same name is removed first: "wx" refuses to follow or reuse an existing path.
+  rmSync(tokenPath, { force: true });
+  writeFileSync(tokenPath, raw, { mode: 0o600, flag: "wx" });
 
   const self = ownIdentity(db);
   console.log(`ctxd node: peer added: ${name} (${opts.role}) at ${url}${binding ? `, bound to node ${opts.nodeId}` : ""}`);

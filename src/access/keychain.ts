@@ -8,8 +8,40 @@ import { execFileSync } from "node:child_process";
  */
 
 export interface KeychainOptions {
-  /** Injected in tests so they never touch the real keychain. */
-  exec?: (args: readonly string[]) => string;
+  /**
+   * Injected in tests so they never touch the real keychain. A secret being stored arrives as
+   * `secret`, never inside `args`: it is the value of the `-w` option that `args` leaves out.
+   */
+  exec?: (args: readonly string[], secret?: string) => string;
+}
+
+/** A secret, account or service the keychain command line cannot carry; the message never contains the value. */
+export class KeychainValueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "KeychainValueError";
+  }
+}
+
+// security(1) reads interactive commands into a fixed buffer of about 4 KiB and runs whatever
+// spills past it as a further command, so the whole line stays well under that.
+const MAX_INTERACTIVE_LINE = 3000;
+
+function quoteInteractive(value: string): string {
+  // Printable ASCII only: a newline would end the command, and the tokens ctxd stores are hex.
+  if (!/^[\x20-\x7e]*$/.test(value)) throw new KeychainValueError("keychain values must be printable ASCII");
+  return `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+}
+
+/**
+ * The single `security -i` command line that runs `args` with `-w <secret>`. It is written to the
+ * child's stdin, so the secret never appears in its process arguments (#137), where `ps` would show
+ * it to any other process of the same user.
+ */
+export function interactiveCommand(args: readonly string[], secret: string): string {
+  const line = `${[...args, "-w", secret].map(quoteInteractive).join(" ")}\n`;
+  if (line.length > MAX_INTERACTIVE_LINE) throw new KeychainValueError("keychain value too long");
+  return line;
 }
 
 /**
@@ -19,9 +51,15 @@ export interface KeychainOptions {
  */
 const TEST_EXEC = Symbol.for("ctxd.testKeychainExec");
 
-function runSecurity(args: readonly string[]): string {
+function runSecurity(args: readonly string[], secret?: string): string {
   const testExec = (globalThis as Record<symbol, unknown>)[TEST_EXEC];
-  if (typeof testExec === "function") return (testExec as (a: readonly string[]) => string)(args);
+  if (typeof testExec === "function") return (testExec as (a: readonly string[], s?: string) => string)(args, secret);
+  if (secret !== undefined) {
+    // Interactive mode reads its command from stdin even when a terminal is attached; plain
+    // `-w` with no value would prompt on /dev/tty instead.
+    const input = interactiveCommand(args, secret);
+    return execFileSync("/usr/bin/security", ["-i"], { encoding: "utf8", input, stdio: ["pipe", "pipe", "ignore"] });
+  }
   // stderr is suppressed: a "not found" result is an expected, already-handled outcome (readSecret
   // and deleteSecret both catch it), and letting the system security(1) binary print its own
   // diagnostic straight to this process's stderr would look like an unhandled error to the user.
@@ -30,7 +68,10 @@ function runSecurity(args: readonly string[]): string {
 
 export function storeSecret(service: string, account: string, secret: string, opts: KeychainOptions = {}): void {
   const exec = opts.exec ?? runSecurity;
-  exec(["add-generic-password", "-a", account, "-s", service, "-w", secret, "-U"]);
+  exec(["add-generic-password", "-a", account, "-s", service, "-U"], secret);
+  // `security -i` can exit 0 when the command it ran failed, so read the value back: a secret the
+  // keychain did not take must fail here, never look stored.
+  if (readSecret(service, account, opts) !== secret) throw new KeychainValueError("keychain did not store the secret");
 }
 
 export function readSecret(service: string, account: string, opts: KeychainOptions = {}): string | null {

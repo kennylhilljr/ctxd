@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { deleteSecret, readSecret, storeSecret, type KeychainOptions } from "../access/keychain.js";
+import { deleteSecret, KeychainValueError, readSecret, storeSecret, type KeychainOptions } from "../access/keychain.js";
 import { newId } from "../core/ids.js";
 
 /**
@@ -39,9 +39,9 @@ export function storePeerOutgoingToken(peerId: string, token: string, opts: Keyc
 /** The keychain refused a token; the message never contains the token itself. */
 export class KeychainWriteError extends Error {
   constructor(cause: unknown) {
-    // execFileSync errors quote the command line, which carries the secret after -w; never surface it.
+    // Only a status or a fixed message is surfaced: an execFileSync error carries the child's input and output.
     const status = (cause as { status?: unknown } | null)?.status;
-    super(typeof status === "number" ? `security exited with status ${status}` : "keychain unavailable");
+    super(cause instanceof KeychainValueError ? cause.message : typeof status === "number" ? `security exited with status ${status}` : "keychain unavailable");
     this.name = "KeychainWriteError";
   }
 }
@@ -82,6 +82,8 @@ export interface PeerTokenMigration {
   migrated: number;
   /** Peers whose raw token could not be moved into the keychain and was cleared instead. */
   cleared: string[];
+  /** Peers whose raw token could be neither moved nor cleared (a SQLite error such as SQLITE_BUSY); retried at the next startup. Absent when none. */
+  failed?: string[];
   /** A reader blocked the WAL checkpoint; SQLite's next automatic checkpoint overwrites the old pages. */
   checkpointBusy?: boolean;
 }
@@ -112,9 +114,14 @@ export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainO
         if (moved) { result.migrated++; rewritten++; }
       } catch {
         // Conditional too: a row rotated to a reference meanwhile keeps it, and is not reported.
-        if (update.run(null, row.peer_id, row.outgoing_token).changes === 1) {
-          rewritten++;
-          result.cleared.push(row.name);
+        // A database error here (SQLITE_BUSY after the busy timeout, a full disk) skips only this row (#137).
+        try {
+          if (update.run(null, row.peer_id, row.outgoing_token).changes === 1) {
+            rewritten++;
+            result.cleared.push(row.name);
+          }
+        } catch {
+          (result.failed ??= []).push(row.name);
         }
       }
     }
@@ -157,7 +164,7 @@ export function rawPeerOutgoingTokenPeers(db: Database.Database): string[] {
  */
 export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: string, dataDir?: string, opts: KeychainOptions = {}): void {
   try {
-    const { cleared, checkpointBusy } = migratePeerOutgoingTokens(db, opts);
+    const { cleared, failed, checkpointBusy } = migratePeerOutgoingTokens(db, opts);
     if (checkpointBusy) {
       console.error(`${prefix}: raw outgoing peer tokens removed from the database; the database file is cleaned at SQLite's next checkpoint (another process held it open).`);
     }
@@ -165,6 +172,9 @@ export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: 
       console.error(
         `${prefix}: could not move the outgoing token for peer(s) ${cleared.join(", ")} into the keychain, so it was removed from the database and ctxd will not pull from them. Once the keychain is available, run ctxd node add-peer <name> <url> --role <role> --token <token> for each.`,
       );
+    }
+    if (failed?.length) {
+      console.error(`${prefix}: could not move or remove the raw outgoing token for peer(s) ${failed.join(", ")} (database error); it is never used, ctxd doctor reports it meanwhile, and the next ctxd server, sync, node, pool enroll or backup run retries.`);
     }
   } catch (err) {
     console.error(`${prefix}: outgoing peer token migration skipped (${err instanceof Error ? err.message : String(err)}); a raw token left in the database is never used, ctxd doctor reports it meanwhile, and the next ctxd server, sync, node, pool enroll or backup run retries.`);

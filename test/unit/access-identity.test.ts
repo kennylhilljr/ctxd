@@ -40,14 +40,14 @@ function humanCtx(db: Database.Database) {
 function fakeKeychain(): { opts: KeychainOptions; store: Map<string, string>; calls: string[][] } {
   const store = new Map<string, string>();
   const calls: string[][] = [];
-  const exec = (args: readonly string[]): string => {
+  const exec = (args: readonly string[], secret?: string): string => {
     calls.push([...args]);
     const a = args.indexOf("-a"), s = args.indexOf("-s");
     const account = args[a + 1] as string;
     const service = args[s + 1] as string;
     const key = `${service}/${account}`;
     if (args[0] === "add-generic-password") {
-      store.set(key, args[args.indexOf("-w") + 1] as string);
+      store.set(key, secret as string);
       return "";
     }
     if (args[0] === "find-generic-password") {

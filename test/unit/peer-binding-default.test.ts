@@ -46,9 +46,9 @@ function initNode(name: string) {
 function fakeKeychain(): KeychainOptions {
   const store = new Map<string, string>();
   return {
-    exec: (args) => {
+    exec: (args, secret) => {
       const key = args[args.indexOf("-a") + 1]!;
-      if (args[0] === "add-generic-password") { store.set(key, args[args.indexOf("-w") + 1]!); return ""; }
+      if (args[0] === "add-generic-password") { store.set(key, secret!); return ""; }
       if (args[0] === "find-generic-password") { const v = store.get(key); if (v === undefined) throw new Error("not found"); return `${v}\n`; }
       store.delete(key);
       return "";
