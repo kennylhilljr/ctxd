@@ -1,11 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../src/core/ids.js";
 import { runInit } from "../../src/cli/init.js";
 import { resolveHumanWriteContext } from "../../src/cli/common.js";
-import { backupFilename, backupsDir, listBackupsOlderThan } from "../../src/cli/backup.js";
+import { backupFilename, backupsDir, listOtherBackups } from "../../src/cli/backup.js";
 import { run as runPurge } from "../../src/cli/purge.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry } from "../../src/store/write.js";
@@ -147,7 +148,7 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
 
     expect(readdirSync(backupsDir(s.dataDir)).sort()).toEqual(seeded.sort());
     expect(holdsMarker(join(s.dataDir, "ctxd.db"))).toBe(true);
-    expect(log.mock.calls.flat().join("\n")).toMatch(/delete 6 older backup file\(s\)/);
+    expect(log.mock.calls.flat().join("\n")).toMatch(/delete the 6 existing backup file\(s\)/);
   });
 
   it("CH-AC-6: refuses before erasing anything when the backups flag is off", () => {
@@ -166,7 +167,7 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
     expect(holdsMarker(join(s.dataDir, "ctxd.db"))).toBe(true);
   });
 
-  it("keeps the older backups when the fresh backup fails", () => {
+  it("CH-AC-6: keeps the older backups when the fresh backup fails", () => {
     const s = sandbox();
     const seeded = seedOldBackups(backupsDir(s.dataDir));
     installFakeAge("#!/bin/sh\nexit 1\n");
@@ -175,7 +176,25 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
     expect(readdirSync(backupsDir(s.dataDir)).filter((f) => !f.startsWith(".")).sort()).toEqual(seeded.sort());
   });
 
-  it("leaves backups alone without --rewrite-backups", () => {
+  it.runIf(process.platform === "darwin")("CH-AC-6: names every older backup it could not delete and exits 1", () => {
+    const s = sandbox();
+    seedOldBackups(s.copyTo);
+    const locked = join(s.copyTo, backupFilename(new Date("2026-01-01T00:00:00.000Z")));
+    execFileSync("chflags", ["uchg", locked]); // macOS immutable flag: unlink fails, the directory stays writable
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(runPurge([...s.args, "--rewrite-backups", "--yes"])).toBe(1);
+    } finally {
+      execFileSync("chflags", ["nouchg", locked]);
+    }
+    const text = error.mock.calls.flat().join("\n");
+    expect(text).toMatch(/could not delete 1 older backup file\(s\)/);
+    expect(text).toContain(locked);
+    expect(readdirSync(s.copyTo).filter((f) => f.startsWith("ctxd-2026-01-0"))).toEqual([basename(locked)]);
+    expect(readdirSync(backupsDir(s.dataDir)).filter((f) => f.startsWith("ctxd-2026-01-0"))).toEqual([]);
+  });
+
+  it("CH-AC-6: leaves backups alone without --rewrite-backups", () => {
     const s = sandbox();
     const seeded = seedOldBackups(backupsDir(s.dataDir));
     expect(runPurge([...s.args, "--yes"])).toBe(0);
@@ -189,16 +208,20 @@ describe("ctxd purge --rewrite-backups (SPEC 7.6.6 step 5)", () => {
   });
 });
 
-describe("listBackupsOlderThan", () => {
-  it("lists only ctxd backup files older than the stamp, companions included", () => {
+describe("listOtherBackups", () => {
+  it("lists every ctxd backup file but the kept set, companions and stale temp files included, and nothing else", () => {
     const dir = mkdtempSync(join(tmpdir(), "ctxd-backup-list-"));
     seedOldBackups(dir);
     writeFileSync(join(dir, "notes.txt"), "not a backup");
+    writeFileSync(join(dir, ".tmp-0a1b2c.db"), "plaintext left by a killed run");
     writeFileSync(join(dir, "ctxd-2026-01-03T00-00-00-000Z.db.age"), "the fresh one");
-    const older = listBackupsOlderThan(dir, "ctxd-2026-01-03T00-00-00-000Z");
-    expect(older).toHaveLength(6);
-    expect(older.every((p) => p.includes("ctxd-2026-01-0") && !p.includes("01-03"))).toBe(true);
-    expect(listBackupsOlderThan(join(dir, "missing"), "ctxd-2026-01-03T00-00-00-000Z")).toEqual([]);
-    expect(existsSync(join(dir, "notes.txt"))).toBe(true);
+    writeFileSync(join(dir, "ctxd-2027-01-01T00-00-00-000Z.db.age"), "stamped later, by a clock ahead");
+    const other = listOtherBackups(dir, "ctxd-2026-01-03T00-00-00-000Z").map((p) => p.slice(dir.length + 1));
+    expect(other).toHaveLength(8);
+    expect(other).toContain(".tmp-0a1b2c.db");
+    expect(other).toContain("ctxd-2027-01-01T00-00-00-000Z.db.age");
+    expect(other).not.toContain("ctxd-2026-01-03T00-00-00-000Z.db.age");
+    expect(other).not.toContain("notes.txt");
+    expect(listOtherBackups(join(dir, "missing"), "ctxd-2026-01-03T00-00-00-000Z")).toEqual([]);
   });
 });

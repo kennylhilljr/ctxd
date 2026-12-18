@@ -81,7 +81,7 @@ Some content must not survive anywhere: a leaked secret, injected instructions, 
 - **Every machine follows.** The purge travels to other machines like any change. A machine that was offline applies it on its next sync, and any old copies it later receives are stripped on arrival.
 - **Backups.** Encrypted backups older than the purge still contain the content until they expire (14 days by default). `ctxd purge --rewrite-backups` removes older backups after making a fresh one, with confirmation:
   - The fresh backup is made by `ctxd backup`'s own code, after the search index is compacted so it holds none of the purged entry's words.
-  - Every older backup is deleted: the local backups directory, and the `copy_to` folder while `backups.copy` is on, including each backup's wrapped sealed pool files and node key. Other files in `copy_to` are left alone.
+  - Every backup that existed before it is deleted: the local backups directory, and the `copy_to` folder while `backups.copy` is on, including each backup's wrapped sealed pool files and node key, and any plaintext temporary file a killed backup left behind. Other files in `copy_to` are left alone.
   - It refuses before erasing anything when the `backups` flag is off or no `age_recipient` is set. If the fresh backup fails, older backups are kept.
   - The purge's own `--yes` confirms the deletion too; without it, the command only previews both, so a non-interactive run never deletes a backup unconfirmed.
 - **The one exception.** Purge deliberately breaks ctxd's rule that history is never rewritten. It is the only operation that does, and it is always recorded in the audit log.

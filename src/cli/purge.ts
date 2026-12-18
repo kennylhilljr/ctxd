@@ -1,7 +1,7 @@
 /**
  * `ctxd purge <ref> --reason <text> [--rewrite-backups] [--yes]` (SPEC v6 section 7.6.6): human
  * only, confirmed. `--rewrite-backups` (step 5, CH-AC-6) then makes a fresh encrypted backup
- * through `ctxd backup`'s own code and deletes every older backup, local and in `copy_to` while
+ * through `ctxd backup`'s own code and deletes every other backup, local and in `copy_to` while
  * `backups.copy` is on, wrapped sealed files and node-key companions included, so the purged
  * content does not survive in a backup until it expires. The search index is compacted first, so
  * the fresh backup holds none of the purged entry's tokens either. Its prerequisites (the `backups` flag
@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { unlinkSync } from "node:fs";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
-import { backupDirs, backupStamp, backupFilename, listBackupsOlderThan, resolveBackupSettings, runBackup, type BackupSettings } from "./backup.js";
+import { backupDirs, backupStamp, listOtherBackups, resolveBackupSettings, runBackup, type BackupSettings } from "./backup.js";
 import { loadConfig } from "../config/config.js";
 import { openDatabase } from "../store/db.js";
 import { compactSearchIndex, previewPurge, purgeEntry } from "../store/purge.js";
@@ -64,8 +64,8 @@ export function run(argv: string[]): number {
       console.log(`Reason: ${values.reason}`);
       if (backup) {
         const dirs = backupDirs(dataDir, backup.copyTo);
-        const older = dirs.flatMap((dir) => listBackupsOlderThan(dir, backupStamp(backupFilename(new Date()))));
-        console.log(`Then make a fresh encrypted backup and delete ${older.length} older backup file(s) in ${dirs.join(", ")}.`);
+        const older = dirs.flatMap((dir) => listOtherBackups(dir, ""));
+        console.log(`Then make a fresh encrypted backup and delete the ${older.length} existing backup file(s) in ${dirs.join(", ")}.`);
       }
       console.log(`This cannot be undone. Re-run with --yes to confirm.`);
       return 1;
@@ -80,19 +80,28 @@ export function run(argv: string[]): number {
       compactSearchIndex(db);
       fresh = runBackup(db, { dataDir, ...backup }).path;
     } catch (err) {
-      console.error(`ctxd purge: the fresh backup failed, so older backups were left in place: ${message(err)}`);
+      console.error(`ctxd purge: the fresh backup failed, so older backups were left in place and still hold the purged content: ${message(err)}`);
+      console.error(`ctxd purge: fix the cause, run "ctxd backup", then delete the older ctxd-*.age files in ${backupDirs(dataDir, backup.copyTo).join(", ")}.`);
       return 1;
     }
     console.log(`ctxd purge: wrote fresh backup ${fresh}.`);
     let deleted = 0;
+    const failed: string[] = [];
     for (const dir of backupDirs(dataDir, backup.copyTo)) {
-      for (const path of listBackupsOlderThan(dir, backupStamp(fresh))) {
-        unlinkSync(path);
-        deleted++;
+      for (const path of listOtherBackups(dir, backupStamp(fresh))) {
+        try {
+          unlinkSync(path);
+          deleted++;
+        } catch (err) {
+          failed.push(`${path} (${message(err)})`);
+        }
       }
     }
     console.log(`ctxd purge: deleted ${deleted} older backup file(s).`);
-    return 0;
+    if (failed.length === 0) return 0;
+    console.error(`ctxd purge: could not delete ${failed.length} older backup file(s), which still hold the purged content; delete them by hand:`);
+    for (const line of failed) console.error(`  ${line}`);
+    return 1;
   } catch (err) {
     console.error(`ctxd purge: ${err instanceof CtxdError ? err.message : message(err)}`);
     return 1;

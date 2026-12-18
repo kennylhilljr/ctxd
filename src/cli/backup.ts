@@ -80,17 +80,22 @@ function pruneBackups(dir: string, keep: number): string[] {
 /** A backup file ctxd wrote: the main `.db.age`, a wrapped sealed pool file, or the node key. Group 1 is its stamp. */
 const BACKUP_FILE = /^(ctxd-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.(?:db|sealed-.+|node-key)\.age$/;
 
+/** `runBackup`'s plaintext `VACUUM INTO` file, left behind only if a run was killed before cleanup. */
+const STALE_TEMP = /^\.tmp-[0-9a-f]+\.db$/;
+
 /**
- * The backup files in `dir` whose stamp is older than `stamp` (a `backupFilename` without its
- * suffix), main files and companions alike, sorted. Only names ctxd itself writes match, so a
- * shared `copy_to` folder's other files are never listed. A missing `dir` lists nothing.
+ * Every backup file in `dir` except the set stamped `keepStamp` (a `backupFilename` without its
+ * suffix): main files and companions of any other stamp, older or (after a clock change, or from
+ * another node sharing `copy_to`) newer, plus stale plaintext temp files. Only names ctxd itself
+ * writes match, so a shared `copy_to` folder's other files are never listed. A missing `dir`
+ * lists nothing.
  */
-export function listBackupsOlderThan(dir: string, stamp: string): string[] {
+export function listOtherBackups(dir: string, keepStamp: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((name) => {
       const m = BACKUP_FILE.exec(name);
-      return m !== null && m[1]! < stamp;
+      return (m !== null && m[1] !== keepStamp) || STALE_TEMP.test(name);
     })
     .sort()
     .map((name) => join(dir, name));
