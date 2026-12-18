@@ -32,23 +32,23 @@ source of truth for them.
 ## Migrating to a new hub
 
 Follow the [hub migration runbook](../docs/runbooks/hub-migration-v1.md). It covers stopping the old
-hub, copying the data directory and the config directory (which holds `tokens/`), `ctxd node adopt` (which renames
-the copied node and keeps its node ID, so peers still recognize it), moving the `tailscale serve`
-configuration above, and rollback. Run the hub checklist above on the new machine before you
-accept the move.
+hub, copying the data directory and the config directory (which holds `tokens/`), `ctxd node adopt`
+(which renames the copied node and keeps its node ID, so peers still recognize it), moving the
+`tailscale serve` configuration above, and rollback. Run the hub checklist above on the new machine
+before you accept the move.
 
 The tokens the hub presents when it pulls from peers live only in the old Mac's Keychain, so the
 copy does not carry them. Until they are supplied again, the new hub cannot pull from its peers
-(peers can still pull from it). If the sync URL changes, the re-pairing below supplies them;
-otherwise, for each peer, copy `tokens/peer-<old-hub-name>.token` from the
-peer and run `ctxd node add-peer <peer-name> <peer-url> --role <peer-role> --token <copied token>`
-on the new hub.
+(peers can still pull from it). Supply them before the runbook's verification step. If the sync
+URL changes, the re-pairing below does it; otherwise, for each peer, copy
+`tokens/peer-<old-hub-name>.token` from the peer and run
+`ctxd node add-peer <peer-name> <peer-url> --role <peer-role> --token <copied token>` on the new hub.
 
 Peers need no change if the new hub takes over the old sync URL (the same MagicDNS name). A peer's
 recorded URL is set only when it is added, and rerunning `ctxd node add-peer` for an existing peer
 does not change it. If the URL does change, re-pair each peer with the key-bound form. This needs
-a new hub name different from the old one (the runbook's adoption renames it), since a revoked name
-cannot be added again. On the new hub, `ctxd node identity` prints its node ID, public key and the
+the name passed to `ctxd node adopt` to differ from the old hub's name, since a revoked name cannot
+be added again. On the new hub, `ctxd node identity` prints its node ID, public key and the
 `add-peer` line; on each peer run:
 
 ```bash
