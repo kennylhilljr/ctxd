@@ -120,6 +120,7 @@ describe("runInboxPull", () => {
     expect(held.map((r) => r.status)).toEqual(["proposed"]); // the holding scope's own copy
   });
 
+  // MI-AC-8
   it("rejects a home-replication scope outright, without holding it for review (MI-7)", async () => {
     const f = setup();
     const transport = new FakeInboxTransport();
@@ -142,6 +143,7 @@ describe("runInboxPull", () => {
     expect(await transport.status()).toEqual({ pending: 0 });
   });
 
+  // MI-AC-3
   it("rejects a body over the 16 KB bound (MI-5)", async () => {
     const f = setup();
     const transport = new FakeInboxTransport();
@@ -150,6 +152,40 @@ describe("runInboxPull", () => {
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome.rejected).toBe(1);
     expect(outcome.applied).toBe(0);
+  });
+
+  // MI-AC-3
+  it("rejects a payload over the 32 KB bound even when the body is within 16 KB, without storing it (MI-AC-3)", async () => {
+    const f = setup();
+    const transport = new FakeInboxTransport();
+    const body = '"'.repeat(16 * 1024);
+    // The body alone is within its bound; JSON escaping doubles every quote, so only the payload bound can reject it.
+    expect(Buffer.byteLength(body, "utf8")).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(capture({ body })), "utf8")).toBeGreaterThan(32 * 1024);
+    transport.seed("evt-1", capture({ body }));
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    const rejection = f.db.prepare("SELECT code FROM rejections").get() as { code: string };
+    expect(rejection.code).toBe("INBOX_PAYLOAD_TOO_LARGE");
+    expect(await transport.status()).toEqual({ pending: 0 });
+  });
+
+  // MI-AC-8: the sealed-scope clause is not built (src/inbox/scopeExclusion.ts does not exclude a sealed pool's scope) and is noted in the test plan.
+  it("rejects a local-only scope outright even when the inbox client has a grant for it (MI-AC-8)", async () => {
+    const f = setup();
+    const localOnlyScopeId = newId();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, vendor_policy, created_at) VALUES (?, 'private-a', 'local-only', ?)").run(localOnlyScopeId, now());
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'propose')").run(localOnlyScopeId);
+    const transport = new FakeInboxTransport();
+    transport.seed("evt-1", capture({ scope: "private-a" }));
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    const rejection = f.db.prepare("SELECT code, detail FROM rejections").get() as { code: string; detail: string };
+    expect(rejection).toEqual({ code: "INBOX_SCOPE_EXCLUDED", detail: "scope is local-only" });
   });
 
   it("is idempotent: re-pulling the same inboxEntryId after it was applied is a no-op, not a duplicate", async () => {

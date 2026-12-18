@@ -97,10 +97,11 @@ async function mcpFixture() {
   const nodeId = newId();
   db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'node-a', 'home', ?)").run(nodeId, now());
   const token = newId();
-  db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'codex', 'openai', ?, ?, ?)").run(newId(), nodeId, sha256Hex(token), now());
+  const clientId = newId();
+  db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'codex', 'openai', ?, ?, ?)").run(clientId, nodeId, sha256Hex(token), now());
   const server = await startServer({ db, nodeId, listen: `127.0.0.1:${MCP_PORT}` });
   closers.push(() => server.close());
-  return { db, token };
+  return { db, token, clientId, nodeId };
 }
 
 describe("sync listener request handling (#72)", () => {
@@ -170,6 +171,71 @@ describe("MCP tool call failures (#72)", () => {
     expect(text).toMatch(/Internal error \(request [0-9a-f-]{36}\)/);
     expect(text).not.toMatch(/tool_metrics|no such table|sqlite/i);
     expect(logged).toHaveBeenCalledWith(expect.stringMatching(/tool_metrics/));
+  });
+});
+
+describe("rejected secrets (TS-AC-2)", () => {
+  // TS-AC-2: a write carrying a secret is refused, and the secret value reaches no table, no log line
+  // and no response.
+  it("never writes a rejected secret value to the database, any log line or the response (TS-AC-2)", async () => {
+    const { db, clientId, nodeId } = await mcpFixture();
+    const notesScopeId = newId();
+    db.prepare("INSERT INTO scopes (scope_id, name, kind, created_at) VALUES (?, 'notes', 'project', ?)").run(notesScopeId, now());
+    db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-dev', 'pool-dev', ?)").run(now());
+    db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-dev', ?)").run(`client:${clientId}`);
+    db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'write')").run(notesScopeId);
+    // A plain client token assumes no pools (only global _me); a persona token for pool-dev gives write on 'notes'.
+    const token = newId();
+    db.prepare("INSERT INTO persona_tokens (token_hash, client_id, pools, node_id, created_at) VALUES (?, ?, ?, ?, ?)").run(
+      sha256Hex(token),
+      clientId,
+      JSON.stringify(["pool-dev"]),
+      nodeId,
+      now(),
+    );
+
+    // Obviously fake, built by concatenation; matches the github-token detector in src/security/redact.ts.
+    const secret = "ghp_" + "b".repeat(36);
+    const spies = [
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+      vi.spyOn(console, "info").mockImplementation(() => {}),
+      vi.spyOn(process.stderr, "write"),
+      vi.spyOn(process.stdout, "write"),
+    ];
+
+    const res = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, connection: "close" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: {
+          name: "context_write",
+          arguments: { scope: "notes", kind: "note", title: "Deploy notes", body: "use token " + secret, request_id: "ts-ac-2-request-0001" },
+        },
+      }),
+    });
+    const text = await res.text();
+    expect(text).toContain("REDACTED_SECRET");
+    expect(text).not.toContain(secret);
+
+    for (const spy of spies) {
+      for (const call of spy.mock.calls) {
+        for (const arg of call as unknown[]) expect(String(arg)).not.toContain(secret);
+      }
+    }
+
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
+    expect(tables.length).toBeGreaterThan(0);
+    for (const { name } of tables) {
+      expect(JSON.stringify(db.prepare('SELECT * FROM "' + name + '"').all()), `table ${name}`).not.toContain(secret);
+    }
+    expect(db.prepare("SELECT client_id, scope_id, tool, code FROM rejections").all()).toEqual([
+      { client_id: clientId, scope_id: notesScopeId, tool: "context_write", code: "REDACTED_SECRET" },
+    ]);
   });
 });
 

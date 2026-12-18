@@ -5,6 +5,8 @@ import type Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
+import { CtxdError } from "../../src/core/errors.js";
+import { assembleBrief } from "../../src/brief/assemble.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import type { RequestContext } from "../../src/server/context.js";
@@ -115,6 +117,43 @@ describe("contextSearch (SPEC v6 section 11.2)", () => {
       include_proposed: true,
     })) as { results: unknown[] };
     expect(result.results).toHaveLength(0);
+  });
+
+  // PA-AC-1: reads outside the persona are refused. The criterion's 'record the attempt as a
+  // rejection' clause is not built for reads, search or claims, and is noted in the test plan,
+  // so this test does not assert rejection rows.
+  it("refuses get, search and brief in a scope outside the persona (PA-AC-1)", async () => {
+    const f = setup();
+    const created = writeEntry(writeCtx(f, f.humanId), {
+      scope: "private-a",
+      kind: "note",
+      title: "Private plan",
+      body: "Only pool-private reads this.",
+      request_id: newId(),
+    } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+
+    const ctx = requestCtx(f, f.agentId, f.agentName, "openai", ["pool-dev"]);
+    const got = contextGet(ctx, { ids: [created.ref], related: false, max_tokens: 3000 }) as { entries: unknown[] };
+    expect(got.entries).toHaveLength(0);
+
+    const found = (await contextSearch(ctx, {
+      scope: "private-a",
+      query: "Private",
+      limit: 10,
+      max_tokens: 4000,
+      include_proposed: true,
+    })) as { results: unknown[] };
+    expect(found.results).toHaveLength(0);
+
+    let thrown: unknown;
+    try {
+      assembleBrief(ctx, { scope: "private-a", size: "normal" });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(CtxdError);
+    expect((thrown as CtxdError).code).toBe("SCOPE_FORBIDDEN");
   });
 
   it("lists by recency instead of relevance when query is '*'", async () => {

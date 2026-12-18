@@ -13,6 +13,10 @@ import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { clientSkillsDir, runSkillSyncTicket, scheduleSkillSync, syncSkillsForClient } from "../../src/skills/sync.js";
 import { ensureImportClient, importSkillsFrom } from "../../src/skills/importSkills.js";
 import { configSchema } from "../../src/config/config.js";
+import type { RequestContext } from "../../src/server/context.js";
+import { contextGet } from "../../src/tools/get.js";
+import { contextSearch } from "../../src/tools/search.js";
+import { assembleBrief } from "../../src/brief/assemble.js";
 
 const BODY = `---
 name: release-checklist
@@ -385,5 +389,129 @@ describe("importSkillsFrom", () => {
 
     const result = importSkillsFrom(ctx, "codex", "_me", false, f.home);
     expect(result.imported.map((i) => i.name)).toEqual(["deploy-runbook"]);
+  });
+});
+
+describe("skill visibility by persona and status", () => {
+  interface VisFixture extends Fixture {
+    sampleAppId: string;
+    notesId: string;
+    profileId: string;
+    codexId: string;
+    cursorId: string;
+  }
+
+  function visSetup(): VisFixture {
+    const f = setup();
+    const { db } = f;
+    const sampleAppId = newId();
+    db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(sampleAppId, now());
+    const notesId = newId();
+    db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(notesId, now());
+    const profileId = newId();
+    db.prepare("INSERT INTO scopes (scope_id, name, kind, owner, created_at) VALUES (?, '_me.pool-dev', 'profile', 'pool-dev', ?)").run(
+      profileId,
+      now(),
+    );
+    db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-dev', 'pool-dev', ?)").run(now());
+    db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-notes', 'pool-notes', ?)").run(now());
+    db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'write')").run(sampleAppId);
+    db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-notes', ?, 'write')").run(notesId);
+
+    const addAgent = (name: string, pools: string[]): string => {
+      const id = newId();
+      db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, ?, 'openai', ?, ?, ?)").run(
+        id,
+        name,
+        f.nodeId,
+        newId(),
+        now(),
+      );
+      for (const pool of pools) db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES (?, ?)").run(pool, `client:${id}`);
+      return id;
+    };
+    const codexId = addAgent("codex@laptop", ["pool-dev", "pool-notes"]);
+    const cursorId = addAgent("cursor@laptop", ["pool-dev"]);
+    return { ...f, sampleAppId, notesId, profileId, codexId, cursorId };
+  }
+
+  function reqCtx(f: VisFixture, clientId: string, clientName: string, assumedPools: string[]): RequestContext {
+    return { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId, clientName, vendor: "openai", assumedPools };
+  }
+
+  const getEntries = (ctx: RequestContext, ids: string[]): unknown[] =>
+    (contextGet(ctx, { ids, related: false, max_tokens: 3000 }) as { entries: unknown[] }).entries;
+
+  const briefText = (ctx: RequestContext, scope: string): string =>
+    (assembleBrief(ctx, { scope, size: "normal" }) as { brief: string }).brief;
+
+  const searchTitles = async (ctx: RequestContext, scope: string, query: string): Promise<string[]> => {
+    const out = (await contextSearch(ctx, { scope, query, limit: 20, max_tokens: 4000, include_proposed: true })) as {
+      results: { title: string }[];
+    };
+    return out.results.map((r) => r.title);
+  };
+
+  // SK-AC-2
+  it("shows a pool profile's skill only to sessions in that persona (SK-AC-2)", async () => {
+    const f = visSetup();
+    const written = writeEntry(ctxFor(f, f.humanId), {
+      scope: "_me.pool-dev",
+      kind: "skill",
+      title: "profile-skill",
+      body: SKILL_BODY("profile-skill", "How to rotate the sample-app widgets."),
+      request_id: newId(),
+    } as never);
+    if ("held" in written) throw new Error("unexpected hold");
+    expect(f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(written.id)).toEqual({ status: "active" });
+
+    const inPersona = reqCtx(f, f.codexId, "codex@laptop", ["pool-dev"]);
+    expect(getEntries(inPersona, ["skill:profile-skill"])).toHaveLength(1);
+    expect(briefText(inPersona, "sample-app")).toContain("profile-skill");
+
+    const otherPersona = reqCtx(f, f.codexId, "codex@laptop", ["pool-notes"]);
+    expect(getEntries(otherPersona, ["skill:profile-skill"])).toEqual([]);
+    expect(briefText(otherPersona, "notes")).not.toContain("profile-skill");
+    expect(await searchTitles(otherPersona, "_me.pool-dev", "widgets")).toEqual([]);
+  });
+
+  // SK-AC-3: only the built parts. context_get by id or ref, folder listings and the full-size
+  // brief catalog are not covered because they do not hide the skill yet; this is noted in the
+  // test plan.
+  it("hides a proposed agent-written skill from other agents in search, lookup, the skill path, the brief catalog and sync (SK-AC-3)", async () => {
+    const f = visSetup();
+    const author = reqCtx(f, f.codexId, "codex@laptop", ["pool-dev"]);
+    const authorWrite: WriteContext = { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId: f.codexId, assumedPools: ["pool-dev"] };
+    const written = writeEntry(authorWrite, {
+      scope: "sample-app",
+      kind: "skill",
+      title: "draft-skill",
+      body: SKILL_BODY("draft-skill", "How to polish the sample-app gadgets."),
+      request_id: newId(),
+    } as never);
+    if ("held" in written) throw new Error("unexpected hold");
+    expect(written.status).toBe("proposed");
+    expect(f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(written.id)).toEqual({ status: "proposed" });
+
+    const other = reqCtx(f, f.cursorId, "cursor@laptop", ["pool-dev"]);
+    expect(await searchTitles(other, "sample-app", "gadgets")).not.toContain("draft-skill");
+    expect(getEntries(other, ["skill:draft-skill"])).toEqual([]);
+    expect(getEntries(other, ["ctxd://sample-app/skills/draft-skill/SKILL.md"])).toEqual([]);
+    expect(briefText(other, "sample-app")).not.toContain("draft-skill");
+    const sync = syncSkillsForClient(f.db, "claude-code", [f.sampleAppId], new Map([[f.sampleAppId, "sample-app"]]), false, f.home);
+    expect(sync.written).not.toContain("draft-skill");
+
+    expect(await searchTitles(author, "sample-app", "gadgets")).toContain("draft-skill");
+    // Control: the same path form resolves an active skill for this agent, so the empty result above
+    // comes from the proposed status, not from a malformed path.
+    const live = writeEntry(ctxFor(f, f.humanId), {
+      scope: "sample-app",
+      kind: "skill",
+      title: "live-skill",
+      body: SKILL_BODY("live-skill"),
+      request_id: newId(),
+    } as never);
+    if ("held" in live) throw new Error("unexpected hold");
+    expect(getEntries(other, ["ctxd://sample-app/skills/live-skill/SKILL.md"])).toHaveLength(1);
   });
 });
