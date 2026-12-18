@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: `ctxd export` warns by category and asks before writing ([#165](https://github.com/kennylhilljr/ctxd/issues/165))
+
+`ctxd export` now checks each file it would write before writing any of them, and prints warnings by category with the refs of the entries in each: possible secret (the existing secret detectors) and private path (a home-directory path such as `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` or this machine's own home). With any warning it asks for confirmation; `--yes` confirms without asking, and a run that cannot prompt (not a terminal) without `--yes` exits 1 and writes nothing. A clean export writes as before, and only the entries checked are written. Personal-data markers wait for TQ-3. [CLI reference v3](docs/contracts/cli-reference-v3.md) documents the flags, and [Test plan v5](docs/test/test-plan-v5.md) marks TS-AC-7 Covered.
+
 ### Feature: `ctxd purge --rewrite-backups` ([#159](https://github.com/kennylhilljr/ctxd/issues/159))
 
 After the purge, `--rewrite-backups` makes a fresh encrypted backup through `ctxd backup`'s own code and deletes every other backup, in the local backups directory and in `copy_to` while `backups.copy` is on, with their wrapped sealed pool files and node keys and any plaintext temporary file over an hour old that a killed backup left behind. A shared `copy_to` folder loses every ctxd backup but the fresh one, whichever node wrote it; its other files stay. Purged content no longer waits out the 14-day retention in older backups. The search index is compacted before the fresh backup, because an FTS5 delete leaves the purged words in older index segments that `VACUUM INTO` would copy. It refuses before erasing anything when the `backups` flag is off or no `age_recipient` is set, keeps older backups if the fresh one fails, and exits 1 naming any file it could not delete. The purge's `--yes` confirms the deletion too; without it the command previews both and changes nothing.

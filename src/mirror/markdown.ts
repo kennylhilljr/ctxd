@@ -19,6 +19,7 @@ import { signStoredEvent } from "../security/event-signatures.js";
 import { setEntryStatus } from "../store/tidy.js";
 import { isFlagOn } from "../config/flags.js";
 import { detectSecrets, sanitize, sanitizeCapture } from "../security/redact.js";
+import { EXPORT_WARNING_CATEGORIES, exportWarningCategories, type ExportWarningCategory } from "../security/export-warnings.js";
 
 interface MarkdownRow extends EntryRow {
   scope_name: string;
@@ -209,15 +210,53 @@ function atomicWrite(path: string, content: string): void {
   renameSync(temp, path);
 }
 
-export function exportMarkdown(db: Database.Database, outputDir: string, scopeName?: string): { written: number } {
-  let written = 0;
+export interface ExportWarning {
+  category: ExportWarningCategory;
+  /** The refs of the entries in this category, in export order. */
+  refs: string[];
+}
+
+/**
+ * The export preflight (TS-9, TS-AC-7): checks each file the export would write, as rendered, and
+ * returns one warning per category that any of them falls in (empty means clean), with `write`.
+ * `write` reads the entries again and writes those that were checked and are still exportable at
+ * their checked revision: an entry added or edited while the human reads the warnings is left for
+ * the next export (nothing unchecked is written), and one purged, archived or sealed meanwhile is
+ * not written either. Writes nothing itself.
+ * `home` is this machine's home directory (a test override).
+ */
+export function planExport(db: Database.Database, scopeName?: string, home?: string): { warnings: ExportWarning[]; write(outputDir: string): { written: number } } {
   const selected = rows(db, scopeName);
+  const byCategory = new Map<ExportWarningCategory, string[]>();
+  for (const row of selected) {
+    for (const category of exportWarningCategories(renderMarkdown(row), home)) {
+      const refs = byCategory.get(category) ?? [];
+      refs.push(formatRef(row.scope_name, row.entry_id));
+      byCategory.set(category, refs);
+    }
+  }
+  const warnings = EXPORT_WARNING_CATEGORIES.filter((category) => byCategory.has(category)).map((category) => ({ category, refs: byCategory.get(category)! }));
+  const checked = new Map(selected.map((row) => [row.entry_id, renderMarkdown(row)]));
+  return { warnings, write: (outputDir) => writeExport(rows(db, scopeName).filter((row) => checked.get(row.entry_id) === renderMarkdown(row)), outputDir) };
+}
+
+/** The warnings `ctxd export` would print for this export (see `planExport`). */
+export function exportPreflight(db: Database.Database, scopeName?: string, home?: string): ExportWarning[] {
+  return planExport(db, scopeName, home).warnings;
+}
+
+function writeExport(selected: MarkdownRow[], outputDir: string): { written: number } {
+  let written = 0;
   const { pathOf } = mirrorPaths(selected);
   for (const row of selected) {
     atomicWrite(insideRoot(outputDir, pathOf.get(row.entry_id)!), renderMarkdown(row));
     written++;
   }
   return { written };
+}
+
+export function exportMarkdown(db: Database.Database, outputDir: string, scopeName?: string): { written: number } {
+  return writeExport(rows(db, scopeName), outputDir);
 }
 
 export function confirmArchiveRequest(ctx: WriteContext, ref: string): void {
