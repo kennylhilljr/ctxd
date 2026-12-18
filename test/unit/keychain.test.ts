@@ -41,10 +41,17 @@ describe("storing a keychain secret (#137)", () => {
   it("refuses a value the interactive command line cannot carry", () => {
     // Validation happens where the real security(1) command line is built, so a newline can never
     // end the command early and leave the rest to run as a second one.
-    for (const bad of ["line\nbreak", "cr\rhere", "nul\0byte", "caf\u00e9"]) {
-      expect(() => interactiveCommand(["add-generic-password", "-a", "a", "-s", "ctxd"], bad)).toThrow(/printable ASCII/);
+    for (const bad of ["line\nbreak", "cr\rhere", "nul\0byte", "del\x7f"]) {
+      expect(() => interactiveCommand(["add-generic-password", "-a", "a", "-s", "ctxd"], bad)).toThrow(/control characters/);
+      expect(() => interactiveCommand(["add-generic-password", "-a", bad, "-s", "ctxd"], SECRET)).toThrow(/control characters/);
     }
     expect(() => interactiveCommand(["add-generic-password", "-a", "a", "-s", "ctxd"], "x".repeat(4000))).toThrow(/too long/);
+    // The limit counts bytes, since security(1) buffers bytes: 1000 three-byte characters are too long.
+    expect(() => interactiveCommand(["add-generic-password", "-a", "\u20ac".repeat(1000), "-s", "ctxd"], SECRET)).toThrow(/too long/);
+  });
+
+  it("accepts a non-ASCII account, such as a persona for a client with a non-ASCII name", () => {
+    expect(interactiveCommand(["add-generic-password", "-a", "caf\u00e9/pool-dev", "-s", "ctxd"], SECRET)).toContain(`"caf\u00e9/pool-dev"`);
   });
 
   it("builds one quoted command line, escaping quotes and backslashes, ending in a newline", () => {

@@ -28,8 +28,9 @@ export class KeychainValueError extends Error {
 const MAX_INTERACTIVE_LINE = 3000;
 
 function quoteInteractive(value: string): string {
-  // Printable ASCII only: a newline would end the command, and the tokens ctxd stores are hex.
-  if (!/^[\x20-\x7e]*$/.test(value)) throw new KeychainValueError("keychain values must be printable ASCII");
+  // A newline or NUL would end the command early; security(1) copies any other quoted byte,
+  // UTF-8 included (client names in persona accounts need not be ASCII).
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new KeychainValueError("keychain values must not contain control characters");
   return `"${value.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
 }
 
@@ -40,7 +41,7 @@ function quoteInteractive(value: string): string {
  */
 export function interactiveCommand(args: readonly string[], secret: string): string {
   const line = `${[...args, "-w", secret].map(quoteInteractive).join(" ")}\n`;
-  if (line.length > MAX_INTERACTIVE_LINE) throw new KeychainValueError("keychain value too long");
+  if (Buffer.byteLength(line, "utf8") > MAX_INTERACTIVE_LINE) throw new KeychainValueError("keychain value too long");
   return line;
 }
 

@@ -180,6 +180,16 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 
+  it("a keychain write that fails its read-back leaves no orphaned secret (#137)", () => {
+    const f = fixture();
+    const inner = fakeKeychain();
+    // The write lands, but reading it back fails (a transient keychain error).
+    const opts: KeychainOptions = { exec: (args, secret) => (args[0] === "find-generic-password" ? "" : inner.opts.exec!(args, secret)) };
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, cleared: ["node-b"] });
+    expect(inner.store.size).toBe(0);
+  });
+
   it("does not overwrite a token rotated while the migration ran", () => {
     const f = fixture();
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);

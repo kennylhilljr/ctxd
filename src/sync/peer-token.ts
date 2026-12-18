@@ -31,6 +31,9 @@ export function storePeerOutgoingToken(peerId: string, token: string, opts: Keyc
   try {
     storeSecret(SERVICE, account, token, opts);
   } catch (err) {
+    // The account is fresh and nothing references it yet: drop whatever a write that failed its
+    // read-back left behind, so retries do not pile up orphaned secrets.
+    deleteSecret(SERVICE, account, opts);
     throw new KeychainWriteError(err);
   }
   return `${REF_PREFIX}${account}`;
