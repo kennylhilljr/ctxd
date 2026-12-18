@@ -28,6 +28,9 @@ export interface EventKeyProvider {
   keyPair(nodeId: string): { privateKey: KeyObject; publicKey: KeyObject };
 }
 
+/** The node's private key file, beside the main database. */
+export const KEY_FILE = "node.ed25519.pem";
+
 const memoryKeys = new Map<string, { privateKey: KeyObject; publicKey: KeyObject }>();
 
 export class FileEventKeyProvider implements EventKeyProvider {
@@ -41,7 +44,7 @@ export class FileEventKeyProvider implements EventKeyProvider {
       memoryKeys.set(nodeId, created);
       return created;
     }
-    const path = join(dirname(this.databasePath), "node.ed25519.pem");
+    const path = join(dirname(this.databasePath), KEY_FILE);
     if (existsSync(path)) {
       const privateKey = readFileSync(path);
       const privateObject = createPrivateKey(privateKey);
@@ -76,12 +79,29 @@ export function databasePath(db: Database.Database): string {
   return row.file;
 }
 
+/**
+ * A sealed pool's database signs on behalf of the main database (#134): this node's own pin lives in
+ * the main database, which `ctxd features` and unsealed writes read, and the key file is the one
+ * beside the main database. Registered by SealedPoolStore for every sealed handle it opens.
+ */
+const signingAuthorities = new WeakMap<Database.Database, Database.Database>();
+
+export function registerSigningAuthority(db: Database.Database, main: Database.Database): void {
+  signingAuthorities.set(db, main);
+}
+
+/** The database that holds this node's own signing pin for writes made through `db`. */
+export function signingAuthority(db: Database.Database): Database.Database {
+  return signingAuthorities.get(db) ?? db;
+}
+
 export function signStoredEvent(
   db: Database.Database,
   eventId: string,
   flags?: Map<string, boolean>,
-  provider: EventKeyProvider = new FileEventKeyProvider(databasePath(db)),
+  provider: EventKeyProvider = new FileEventKeyProvider(databasePath(signingAuthority(db))),
 ): void {
+  const authority = signingAuthority(db);
   const flagOn = flags?.get("signed_events") === true;
   const row = db.prepare("SELECT * FROM events WHERE event_id = ?").get(eventId) as Record<string, unknown> | undefined;
   if (!row) {
@@ -92,13 +112,18 @@ export function signStoredEvent(
   // from it fails verification everywhere, so it keeps signing whatever the flag says. This closes
   // the race between `ctxd features set signed_events off` and a server's first signed write, and
   // the CTXD_FEATURE_SIGNED_EVENTS=0 override (#130, LLD Replication v5 7.7).
-  if (!flagOn && !isPinned(db, String(row.origin_node))) return;
+  // A sealed write also checks the main database, where a pin from an unsealed write lives (#134).
+  if (!flagOn && !isPinned(db, String(row.origin_node)) && !isPinned(authority, String(row.origin_node))) return;
   const fields = fieldsFromRow(row);
   const hash = eventPayloadHash(fields);
   const prevHash = eventPrevHash(fields);
   const keys = provider.keyPair(fields.originNode);
   const signature = sign(null, signatureBytes(fields, hash, prevHash), keys.privateKey).toString("base64");
   const publicKey = keys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  // Pin in the main database first, so a key mismatch refuses the write before the event changes and
+  // a failure aborts it rather than leaving an unsigned or main-unpinned event. If the sealed write
+  // later rolls back, the main pin stays: conservative, later writes keep signing.
+  if (authority !== db) pinPublicKey(authority, fields.originNode, publicKey, fields.originSeq);
   db.prepare("UPDATE events SET payload_hash = ?, prev_hash = ?, signature = ?, public_key = ? WHERE event_id = ?").run(hash, prevHash, signature, publicKey, eventId);
   pinPublicKey(db, fields.originNode, publicKey, fields.originSeq);
 }

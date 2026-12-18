@@ -1,0 +1,242 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stringify } from "smol-toml";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type Database from "better-sqlite3";
+import { generateKeyPairSync } from "node:crypto";
+import { configSchema } from "../../src/config/config.js";
+import { run as features } from "../../src/cli/features.js";
+import { HlcClock } from "../../src/core/hlc.js";
+import { newId } from "../../src/core/ids.js";
+import { FileEventKeyProvider } from "../../src/security/event-signatures.js";
+import { TestKeyProvider } from "../../src/sealed/key-provider.js";
+import { SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
+import { openDatabase } from "../../src/store/db.js";
+import { rebuild } from "../../src/store/rebuild.js";
+import { writeEntry } from "../../src/store/write.js";
+
+/**
+ * This node's signing pin is held by the main database, also for writes into a sealed pool (#134,
+ * TS-12, LLD Replication v8 7.7). Before, a sealed-first signature pinned the key only in the sealed
+ * database, so `ctxd features set signed_events off` and later unsealed writes did not see it.
+ */
+
+const scratch: string[] = [];
+afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
+beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); vi.spyOn(console, "error").mockImplementation(() => {}); });
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "ctxd-sealed-signing-")); scratch.push(root);
+  const db = openDatabase(join(root, "ctxd.db"), { create: true });
+  const nodeId = newId(); const clientId = newId(); const poolId = newId();
+  const now = new Date().toISOString();
+  db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'node-a', 'home', ?)").run(nodeId, now);
+  db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'human', 'human', ?, ?, ?)").run(clientId, nodeId, newId(), now);
+  for (const name of ["private-a", "sample-app"]) db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, ?, ?)").run(newId(), name, now);
+  const sealedScope = (db.prepare("SELECT scope_id FROM scopes WHERE name = 'private-a'").get() as { scope_id: string }).scope_id;
+  db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES (?, 'pool-private', ?)").run(poolId, now);
+  db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES (?, ?, 'write')").run(poolId, sealedScope);
+  const databases = new TestDatabaseProvider();
+  const keys = new TestKeyProvider();
+  const store = new SealedPoolStore(db, root, keys, databases, 60);
+  const sealedFile = store.seal(poolId, nodeId);
+  db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(sealedFile, poolId);
+  const configPath = join(root, "ctxd.toml");
+  writeFileSync(configPath, stringify(configSchema.parse({ node: { name: "node-a", role: "home", data_dir: root } })));
+
+  const write = (scope: "private-a" | "sample-app", flags: Map<string, boolean> | undefined) => {
+    const scopeId = (db.prepare("SELECT scope_id FROM scopes WHERE name = ?").get(scope) as { scope_id: string } | undefined)?.scope_id ?? sealedScope;
+    return store.forScope(scopeId, (target) => writeEntry(
+      { db: target, clock: new HlcClock(nodeId), nodeId, clientId, flags },
+      { scope, kind: "note", title: `Note ${newId()}`, body: "Body", request_id: newId() } as never,
+    ));
+  };
+  const sealedPath = join(root, sealedFile);
+  /** The sealed database opened directly, as a legacy or out-of-band view of the file. */
+  const rawSealed = () => databases.open(sealedPath, keys.get(poolId), false);
+  return { root, db, nodeId, poolId, store, write, rawSealed, configPath, sealedFile };
+}
+
+type Pin = { public_key: string; first_signed_seq: number };
+const pinOf = (db: Database.Database, nodeId: string) => db.prepare("SELECT public_key, first_signed_seq FROM node_keys WHERE node_id = ?").get(nodeId) as Pin | undefined;
+const rootKey = (root: string, nodeId: string) => new FileEventKeyProvider(join(root, "ctxd.db")).keyPair(nodeId).publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const on = () => new Map([["signed_events", true]]);
+const off = () => new Map([["signed_events", false]]);
+
+describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)", () => {
+  it("a first signed event in a sealed scope pins this node's key in the main database, with the root key file", () => {
+    const f = fixture();
+    f.write("private-a", on());
+    const mainPin = pinOf(f.db, f.nodeId);
+    expect(mainPin).toBeDefined();
+    const sealedPin = f.store.withPool(f.poolId, (db) => pinOf(db, f.nodeId));
+    expect(sealedPin).toEqual(mainPin);
+    expect(mainPin!.public_key).toBe(rootKey(f.root, f.nodeId));
+    expect(existsSync(join(f.root, "node.ed25519.pem"))).toBe(true);
+    expect(existsSync(join(f.root, "sealed", "node.ed25519.pem"))).toBe(false);
+  });
+
+  it("later unsealed and sealed writes keep signing with the flag off or absent, and both databases rebuild", () => {
+    const f = fixture();
+    f.write("private-a", on());
+    f.write("sample-app", off());
+    f.write("sample-app", undefined);
+    f.write("private-a", off());
+    f.write("private-a", undefined);
+    const unsigned = (db: Database.Database) => (db.prepare("SELECT COUNT(*) AS n FROM events WHERE origin_node = ? AND signature IS NULL").get(f.nodeId) as { n: number }).n;
+    expect(unsigned(f.db)).toBe(0);
+    expect(f.store.withPool(f.poolId, unsigned)).toBe(0);
+    expect(() => rebuild(f.db)).not.toThrow();
+    expect(() => f.store.withPool(f.poolId, (db) => rebuild(db))).not.toThrow();
+  });
+
+  it("a sealed signed write after an unsealed one uses the same key (no key-change refusal)", () => {
+    const f = fixture();
+    f.write("sample-app", on());
+    expect(() => f.write("private-a", on())).not.toThrow();
+    expect(f.store.withPool(f.poolId, (db) => pinOf(db, f.nodeId))).toEqual(pinOf(f.db, f.nodeId));
+  });
+
+  it("ctxd features set signed_events off refuses after a sealed-first signature, with the pool locked", () => {
+    const f = fixture();
+    f.write("private-a", on());
+    f.store.close();
+    f.db.close();
+    const before = readFileSync(f.configPath, "utf8");
+    expect(features(["set", "signed_events", "off", "--config", f.configPath])).toBe(1);
+    expect(readFileSync(f.configPath, "utf8")).toBe(before);
+  });
+
+  it("a main pin for another key refuses the sealed write before the event is stored", () => {
+    const f = fixture();
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, other, new Date().toISOString());
+    expect(() => f.write("private-a", on())).toThrow(/Public key changed/);
+    f.store.close();
+    const sealed = f.rawSealed();
+    expect((sealed.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n).toBe(0);
+    sealed.close();
+    expect(pinOf(f.db, f.nodeId)!.public_key).toBe(other);
+  });
+
+  it("a failure writing the main pin aborts the sealed write instead of leaving it unsigned", () => {
+    const f = fixture();
+    f.db.exec("CREATE TRIGGER refuse_pin BEFORE INSERT ON node_keys BEGIN SELECT RAISE(ABORT, 'pin refused'); END;");
+    expect(() => f.write("private-a", on())).toThrow(/pin refused/);
+    f.db.exec("DROP TRIGGER refuse_pin");
+    expect(f.store.withPool(f.poolId, (db) => (db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n)).toBe(0);
+    expect(pinOf(f.db, f.nodeId)).toBeUndefined();
+  });
+
+  it("matching pins with a different main key file: refused", () => {
+    const f = fixture();
+    const other = generateKeyPairSync("ed25519");
+    const otherKey = other.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    writeFileSync(join(f.root, "node.ed25519.pem"), other.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const pinned = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, pinned, new Date().toISOString());
+    const sealed = f.rawSealed();
+    sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, pinned, new Date().toISOString());
+    sealed.close();
+    expect(otherKey).not.toBe(pinned);
+    expect(() => f.store.withPool(f.poolId, () => undefined)).toThrow(/disagree on this node's signing key/);
+    expect(f.store.isUnlocked(f.poolId)).toBe(false);
+  });
+
+  it("a main pin made by a sealed write that then rolls back is kept, so later writes stay signed", () => {
+    const f = fixture();
+    expect(() => f.store.forScope(
+      (f.db.prepare("SELECT scope_id FROM scopes WHERE name = 'private-a'").get() as { scope_id: string }).scope_id,
+      (db) => db.transaction(() => {
+        writeEntry({ db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: (f.db.prepare("SELECT client_id FROM clients").get() as { client_id: string }).client_id, flags: on() },
+          { scope: "private-a", kind: "note", title: "Rolled back", body: "Body", request_id: newId() } as never);
+        throw new Error("abort");
+      })(),
+    )).toThrow("abort");
+    expect(pinOf(f.db, f.nodeId)).toBeDefined();
+    f.write("sample-app", off());
+    expect(f.db.prepare("SELECT 1 FROM events WHERE origin_node = ? AND signature IS NULL").get(f.nodeId)).toBeUndefined();
+  });
+
+  describe("a sealed-only pin written before #134 is reconciled when the pool is opened", () => {
+    it("same key as the root key file: promoted to main", () => {
+      const f = fixture();
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 3)").run(f.nodeId, rootKey(f.root, f.nodeId), new Date().toISOString());
+      sealed.close();
+      f.store.withPool(f.poolId, () => undefined);
+      expect(pinOf(f.db, f.nodeId)).toMatchObject({ public_key: rootKey(f.root, f.nodeId), first_signed_seq: 3 });
+      f.store.withPool(f.poolId, () => undefined); // repeated routing is stable
+      expect(pinOf(f.db, f.nodeId)!.first_signed_seq).toBe(3);
+    });
+
+    it("same key as the main pin: the main cutoff is never lowered", () => {
+      const f = fixture();
+      const key = rootKey(f.root, f.nodeId);
+      f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 7)").run(f.nodeId, key, new Date().toISOString());
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 0)").run(f.nodeId, key, new Date().toISOString());
+      sealed.close();
+      expect(f.store.withPool(f.poolId, (db) => pinOf(db, f.nodeId)!.first_signed_seq)).toBe(7);
+      expect(pinOf(f.db, f.nodeId)!.first_signed_seq).toBe(7);
+    });
+
+    it("unsigned main events after the sealed cutoff: the promoted cutoff starts after them, and main still rebuilds", () => {
+      const f = fixture();
+      f.write("sample-app", off());
+      f.write("sample-app", off());
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, rootKey(f.root, f.nodeId), new Date().toISOString());
+      sealed.close();
+      f.store.withPool(f.poolId, () => undefined);
+      const last = (f.db.prepare("SELECT MAX(origin_seq) AS seq FROM events WHERE origin_node = ?").get(f.nodeId) as { seq: number }).seq;
+      expect(pinOf(f.db, f.nodeId)!.first_signed_seq).toBe(last + 1);
+      expect(() => rebuild(f.db)).not.toThrow();
+      f.write("sample-app", off());
+      expect(f.db.prepare("SELECT signature FROM events ORDER BY origin_seq DESC LIMIT 1").get()).toMatchObject({ signature: expect.any(String) });
+    });
+
+    it("key file only beside the sealed database (the old location): adopted as the node's key file", () => {
+      const f = fixture();
+      const legacy = generateKeyPairSync("ed25519");
+      writeFileSync(join(f.root, "sealed", "node.ed25519.pem"), legacy.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      const legacyKey = legacy.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, legacyKey, new Date().toISOString());
+      sealed.close();
+      f.store.withPool(f.poolId, () => undefined);
+      expect(pinOf(f.db, f.nodeId)!.public_key).toBe(legacyKey);
+      expect(rootKey(f.root, f.nodeId)).toBe(legacyKey);
+      expect(() => f.write("private-a", undefined)).not.toThrow();
+      expect(() => f.write("sample-app", undefined)).not.toThrow();
+      expect(() => rebuild(f.db)).not.toThrow();
+    });
+
+    it("another key: refused, and neither pin is replaced", () => {
+      const f = fixture();
+      const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 2)").run(f.nodeId, other, new Date().toISOString());
+      sealed.close();
+      expect(() => f.store.withPool(f.poolId, () => undefined)).toThrow(/disagree on this node's signing key/);
+      expect(f.store.isUnlocked(f.poolId)).toBe(false);
+      expect(pinOf(f.db, f.nodeId)).toBeUndefined();
+      f.store.close();
+      const after = f.rawSealed();
+      expect(pinOf(after, f.nodeId)!.public_key).toBe(other);
+      after.close();
+    });
+
+    it("a peer's pin in the sealed database is not promoted, and an unpinned node still writes unsigned", () => {
+      const f = fixture();
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES ('peer-node', 'key-1', ?, 0)").run(new Date().toISOString());
+      sealed.close();
+      f.write("private-a", off());
+      expect(pinOf(f.db, "peer-node")).toBeUndefined();
+      expect(pinOf(f.db, f.nodeId)).toBeUndefined();
+      expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT 1 FROM events WHERE signature IS NOT NULL").get())).toBeUndefined();
+    });
+  });
+});

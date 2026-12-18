@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a signature made in a sealed pool pins this node's key in the main database ([#134](https://github.com/kennylhilljr/ctxd/issues/134))
+
+A write into a sealed pool now signs with the node's own key file (beside the main database, not a second one beside the sealed file) and pins the key in the main database as well as the sealed one. Before, if this node's first signed event went to a sealed scope, only the sealed database pinned the key: `ctxd features set signed_events off` allowed switching off, and later unsealed writes could be unsigned past the cutoff. A sealed signed write after an unsealed one also no longer fails with "Public key changed". A sealed database that already pins this node's key alone is reconciled into the main database the next time the pool is opened (same key: the main cutoff is kept, and a promoted pin starts after this node's last main event; a key file left beside the sealed database is adopted when the main one does not exist; another key: the pool refuses to open, neither pin is replaced). `sealed_pools` ships off. Design: [LLD: Replication v8](docs/lld/LLD-replication-v8.md) 7.7.
+
 ### Peer and persona tokens: three hardening fixes ([#137](https://github.com/kennylhilljr/ctxd/issues/137))
 
 - **Keychain writes keep the secret off the command line.** ctxd now passes a token to the macOS `security` tool on its standard input (`security -i`) instead of as a `-w` argument, so another process of the same user can no longer read it from the process list while `ctxd node add-peer`, `ctxd persona`, `ctxd inbox set-token` or the startup token migration runs. ctxd reads each value back after writing it and fails if the Keychain does not hold it. A value with a control character (such as a newline), or a command longer than 3000 bytes, is refused; the tokens ctxd generates are 64 hex characters.

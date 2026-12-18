@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type Database from "better-sqlite3";
 import BetterSqlite3 from "better-sqlite3";
 import { SCHEMA_SQL, SCHEMA_VERSION } from "../store/schema.js";
@@ -11,6 +11,7 @@ import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 import { HlcClock } from "../core/hlc.js";
 import { purgeEntry } from "../store/purge.js";
 import { registerOriginSequenceCoordinator } from "../store/origin-seq.js";
+import { databasePath, KEY_FILE, registerSigningAuthority } from "../security/event-signatures.js";
 
 export interface SealedDatabaseProvider {
   open(path: string, key: Buffer, create: boolean): Database.Database;
@@ -112,7 +113,51 @@ function transferContent(source: Database.Database, target: Database.Database, s
   }
 }
 
+interface NodeKeyPin { public_key: string; first_signed_seq: number }
+
+/** This node's public key from a key file, without creating one. */
+function keyFilePublicKey(path: string): string | undefined {
+  if (!existsSync(path)) return undefined;
+  return createPublicKey(createPrivateKey(readFileSync(path))).export({ type: "spki", format: "der" }).toString("base64");
+}
+
+/**
+ * Bring a pin for this node that exists only in a sealed database (written before #134, when sealed
+ * writes pinned locally and signed with a key file beside the sealed database) into the main database,
+ * before copyRoutingMetadata overwrites it. The main pin's cutoff is never lowered, since that could
+ * invalidate unsigned events already stored there; a promoted pin starts after this node's last event
+ * in the main database. A key other than the main pin's, or other than the main key file's (adopting the
+ * old key file beside the sealed database when the main one is missing), is refused
+ * and neither pin is replaced. Peer pins in the sealed database are never promoted.
+ */
+function reconcileLocalPin(main: Database.Database, sealed: Database.Database): void {
+  const node = main.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
+  if (!node) return;
+  const select = "SELECT public_key, first_signed_seq FROM node_keys WHERE node_id = ?";
+  const sealedPin = sealed.prepare(select).get(node.node_id) as NodeKeyPin | undefined;
+  if (!sealedPin) return;
+  const conflict = () => new Error(`the sealed pool database, the main database and the key file disagree on this node's signing key (node ${node.node_id}); refusing to replace either pin`);
+  const mainPin = main.prepare(select).get(node.node_id) as NodeKeyPin | undefined;
+  if (mainPin && mainPin.public_key !== sealedPin.public_key) throw conflict();
+  // The key file the main database signs with must hold the pinned key too.
+  const keyFile = join(dirname(databasePath(main)), KEY_FILE);
+  const mainKey = keyFilePublicKey(keyFile);
+  if (mainKey === undefined) {
+    // The key exists only beside the sealed database: adopt it as this node's one key file.
+    const legacyFile = join(dirname(databasePath(sealed)), KEY_FILE);
+    if (keyFilePublicKey(legacyFile) !== sealedPin.public_key) throw conflict();
+    writeFileSync(keyFile, readFileSync(legacyFile), { mode: 0o600, flag: "wx" });
+  } else if (mainKey !== sealedPin.public_key) {
+    throw conflict();
+  }
+  if (mainPin) return;
+  const last = (main.prepare("SELECT COALESCE(MAX(origin_seq), 0) AS seq FROM events WHERE origin_node = ?").get(node.node_id) as { seq: number }).seq;
+  main.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, ?)")
+    .run(node.node_id, sealedPin.public_key, new Date().toISOString(), Math.max(sealedPin.first_signed_seq, last + 1));
+}
+
 function copyRoutingMetadata(source: Database.Database, target: Database.Database): void {
+  reconcileLocalPin(source, target);
   for (const table of ["nodes", "node_origin_sequences", "node_keys", "clients", "pools"] as const) {
     copyRows(source, target, table, "1 = 1", []);
   }
@@ -168,6 +213,12 @@ export class SealedPoolStore {
     private readonly purgeReplay?: (db: Database.Database, entryId: string) => void,
   ) {}
 
+  /** Sealed writes allocate origin seqs and pin this node's signing key through the main database. */
+  private register(sealed: Database.Database): void {
+    registerOriginSequenceCoordinator(sealed, this.main);
+    registerSigningAuthority(sealed, this.main);
+  }
+
   seal(poolId: string, nodeId: string): string {
     const pool = this.main.prepare("SELECT storage FROM pools WHERE pool_id = ?").get(poolId) as { storage: string } | undefined;
     if (!pool) throw new Error(`pool not found: ${poolId}`);
@@ -175,7 +226,7 @@ export class SealedPoolStore {
     const relative = `sealed/${poolId}.db`;
     const key = this.keys.create(poolId);
     const sealed = this.databases.open(`${this.dataDir}/${relative}`, key, true);
-    registerOriginSequenceCoordinator(sealed, this.main);
+    this.register(sealed);
     const scopes = scopeIds(this.main, poolId);
     copyRoutingMetadata(this.main, sealed);
     transferContent(this.main, sealed, scopes);
@@ -192,7 +243,7 @@ export class SealedPoolStore {
     const pool = this.main.prepare("SELECT sealed_file FROM pools WHERE pool_id = ? AND storage = 'sealed'").get(poolId) as { sealed_file: string } | undefined;
     if (!pool?.sealed_file) throw new Error("sealed pool not found");
     const sealed = this.databases.open(`${this.dataDir}/${pool.sealed_file}`, this.keys.get(poolId), false);
-    registerOriginSequenceCoordinator(sealed, this.main);
+    this.register(sealed);
     this.openPools.set(poolId, { db: sealed, expiresAt: Date.now() + this.unlockMinutes * 60_000 });
     if (this.purgeReplay) this.replayQueuedPurges(poolId, this.purgeReplay);
   }
@@ -203,7 +254,7 @@ export class SealedPoolStore {
       const pool = this.main.prepare("SELECT sealed_file FROM pools WHERE pool_id = ? AND storage = 'sealed'").get(poolId) as { sealed_file: string } | undefined;
       if (!pool?.sealed_file) return;
       opened = { db: this.databases.open(`${this.dataDir}/${pool.sealed_file}`, this.keys.get(poolId), false), expiresAt: 0 };
-      registerOriginSequenceCoordinator(opened.db, this.main);
+      this.register(opened.db);
     }
     opened.db.close();
     this.openPools.delete(poolId);
@@ -302,7 +353,12 @@ export class SealedPoolStore {
     const opened = this.openPools.get(poolId);
     if (!opened) throw new Error("sealed pool failed to unlock");
     opened.expiresAt = Date.now() + this.unlockMinutes * 60_000;
-    copyRoutingMetadata(this.main, opened.db);
+    try {
+      copyRoutingMetadata(this.main, opened.db);
+    } catch (err) {
+      this.lock(poolId); // a refused signing pin must not leave the decrypted handle open
+      throw err;
+    }
     copyAccessMetadata(this.main, opened.db);
     return request(opened.db);
   }
