@@ -48,6 +48,7 @@ Beside the stack:
 | Research and prior art | `research/<topic>-vN.md` | [Prior art v4](research/prior-art-v4.md) | A (`analyst`) |
 | Decisions | `adr/NNNN-<decision>.md`, numbered once, superseded never versioned | [0001](adr/0001-local-first-replicated-store.md), [0002](adr/0002-event-log-sync.md), [0003](adr/0003-no-public-endpoint.md), [0004](adr/0004-embeddings-replicate.md) | C (`architect` drafts, the owner decides) |
 | Runbooks | `runbooks/<task>-vN.md` | [Hub migration v1](runbooks/hub-migration-v1.md), [Mobile inbox deployment v1](runbooks/mobile-inbox-deploy-v1.md) | A (`sre`) |
+| Build guides | `build/<tool>-build-vN.md` | [Key helper build v2](build/ctxd-keyhelper-build-v2.md) | A (`sre`) |
 | Templates | `templates/<artifact>-template.md`, one per artifact, each section tagged H, C or A with its persona | [templates/](templates/) | H (the owner approves the sections) |
 | Standards | `standards/<topic>-vN.md` | [Spec-driven development v1](standards/spec-driven-development-v1.md), [Agent personas v1](standards/agent-personas-v1.md) | H |
 | Glossary | [glossary.md](glossary.md) | current | A (`product-writer`, `doc-steward`) |
