@@ -582,7 +582,7 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
     expect(row.status).toBe("active"); // never conflicted: the three edits form one clean chain, not a fork
     expect(row.content_version).toBe(3);
   });
-  // Issue 161, the three-way case the fuzzer above excluded `release` over (hand-written, then
+  // Issue 161 (CL-AC-6), the three-way case the fuzzer above excluded `release` over (hand-written,
   // confirmed by the fuzzer once `release` went back in): alpha claims a task and beta syncs the
   // claim; beta, through the human override, releases alpha's claim and reclaims the task; alpha,
   // never having seen that release, renews its own claim. Beta's reclaim and alpha's renewal both
