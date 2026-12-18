@@ -164,7 +164,7 @@ ctxd://
 | Milestone | Scope | Status |
 |---|---|---|
 | M0 | PRD, spec, ADRs, scaffold | ✅ Done |
-| M1 | Single-node core: event log, MCP tools, search, persona pools, redaction, flag and purge | ✅ Built; holding-scope commands (`ctxd hold`) still to come |
+| M1 | Single-node core: event log, MCP tools, search, persona pools, redaction, flag and purge | ✅ Built, including holding-scope commands (`ctxd hold`) |
 | M2 | Hooks for Claude Code and Codex, claims, cleanup, journal from hooks, open signals, skill catalog | ✅ Built; a few gaps tracked |
 | M3 | Feature flags, then replication between Macs over Tailscale | ✅ Built; partition suite passes; real two-Mac convergence pending |
 | M4 | Hub deployment: launchd, backups and backup schedule, phone SSH, status line, sync observability | ✅ Built; two-week unattended run pending |
