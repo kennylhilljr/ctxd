@@ -211,4 +211,10 @@ describe("conformance: every hook exits 0 while mobile_inbox is off (MI-AC-11)",
       expect(requests.slice(before)).toEqual([]);
     }, 20_000);
   }
+
+  it("MI-AC-11: a few seconds after the replay, still no inbox request other than the positive control's", async () => {
+    // Catches a request that arrives after its own fixture's assertion, for example from a process a hook left behind.
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    expect(requests.filter((r) => r !== "GET /v1/inbox/status")).toEqual([]);
+  }, 15_000);
 });
