@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: the human client's `take_over` wins in a `strict` scope ([#167](https://github.com/kennylhilljr/ctxd/issues/167))
+
+`test/unit/claim.test.ts` now covers CL-AC-3. In a `strict` scope with an active overlapping claim, an agent's claim with `take_over: true` is still refused with `CLAIM_OVERLAP` and writes no lease or event, and the human client's claim with `take_over: true` is granted, with the overlap reported. CL-AC-3 is Covered in [Test plan v7](docs/test/test-plan-v7.md). Found on the way: a refused strict claim made with `title` still writes its new task entry ([#213](https://github.com/kennylhilljr/ctxd/issues/213)).
+
 ### Tests: M6 exit checks against real processes ([#162](https://github.com/kennylhilljr/ctxd/issues/162))
 
 `test/conformance/purge-mirror.test.ts` runs the two M6 exit checks the sandbox could not. Two real nodes paired with pinned keys: A writes, B pulls the signed entry, A purges it, B pulls again; `ctxd rebuild` on both re-verifies every signature and keeps the stub, and `context_search` over B's real MCP listener does not find the purged text. A `ctxd server` running with `mirror` on reconciles mirror edits: a stale-revision edit gets a `.conflict.md` copy and a `mirror_conflicts` row and changes nothing, a fresh edit applies, and a status edit is recorded as a human-client event. CH-AC-4, FS-AC-3 and FS-AC-4 are Covered in [Test plan v6](docs/test/test-plan-v6.md). Found on the way: the purge event's slug keeps words of the purged title ([#205](https://github.com/kennylhilljr/ctxd/issues/205)).
