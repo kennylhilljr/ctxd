@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -345,6 +345,112 @@ describe("M2 slice 9: session_ref, base_head, holder_session_state, commits_sinc
       changed_files: string[] | null;
     };
     expect(released.changed_files).toBeNull();
+  });
+});
+
+describe("release unions the holder session's latest checkpoint with commit pointers (SPEC 7.5.4, #160)", () => {
+  function writeCheckpointFile(dataDir: string, sessionRef: string, changedFiles: string[], at = new Date(Date.now() + 1000).toISOString()): void {
+    mkdirSync(join(dataDir, "sessions"), { recursive: true });
+    const checkpoint = { at, branch: "main", head: "abc123", changedFiles, lastAssistantMessageExcerpt: null };
+    writeFileSync(join(dataDir, "sessions", `${sessionRef.replace(":", "-")}.checkpoint.json`), JSON.stringify(checkpoint));
+  }
+
+  function claimAs(f: Fixture, session: string | undefined, paths: string[] = ["src/a.ts"]): string {
+    const claimed = handleClaim(
+      wctx(f, f.agentAId, ["pool-dev"]),
+      claim({ scope: "sample-app", action: "claim", title: "Task", paths, session }),
+    ) as { lease: { task_id: string } };
+    return claimed.lease.task_id;
+  }
+
+  function release(f: Fixture, taskId: string, dataDir: string | undefined, session?: string): { changed_files: string[] | null; drift: string[] | null } {
+    return handleClaim(
+      { ...wctx(f, f.agentAId, ["pool-dev"]), dataDir },
+      claim({ scope: "sample-app", action: "release", task_id: taskId, session }),
+    ) as { changed_files: string[] | null; drift: string[] | null };
+  }
+
+  it("CL-AC-4: an uncommitted change outside the declared paths, recorded in the latest checkpoint, is reported as drift", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    const taskId = claimAs(f, "agent-a:s1");
+    writeCheckpointFile(dataDir, "agent-a:s1", ["src/a.ts", "src/outside.ts"]);
+
+    const released = release(f, taskId, dataDir, "agent-a:s1");
+    expect(released.changed_files).toEqual(["src/a.ts", "src/outside.ts"]);
+    expect(released.drift).toEqual(["src/outside.ts"]);
+  });
+
+  it("CL-AC-4: unions checkpoint files with commit pointers, deduplicated", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    const taskId = claimAs(f, "agent-a:s1");
+    writeEntry(wctx(f, f.agentAId, ["pool-dev"]), {
+      scope: "sample-app",
+      kind: "journal",
+      title: "add b",
+      body: "src/a.ts\nsrc/b.ts",
+      significance: "routine",
+      tags: ["auto"],
+      links: [{ type: "points_to", ref: "commit:deadbeef" }],
+      request_id: newId(),
+    } as never);
+    writeCheckpointFile(dataDir, "agent-a:s1", ["src/b.ts", "docs/c.md"]);
+
+    const released = release(f, taskId, dataDir);
+    expect(released.changed_files).toEqual(["src/a.ts", "src/b.ts", "docs/c.md"]);
+    expect(released.drift).toEqual(["docs/c.md", "src/b.ts"]);
+  });
+
+  it("with no checkpoint, behavior is unchanged (unknown changed_files)", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    const taskId = claimAs(f, "agent-a:s1");
+    expect(release(f, taskId, dataDir, "agent-a:s1")).toEqual(expect.objectContaining({ changed_files: null, drift: null }));
+  });
+
+  it("ignores a checkpoint written before the claim, or without a data directory", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    writeCheckpointFile(dataDir, "agent-a:s1", ["src/outside.ts"], new Date(Date.now() - 60_000).toISOString());
+    const first = claimAs(f, "agent-a:s1");
+    expect(release(f, first, dataDir).changed_files).toBeNull();
+
+    writeCheckpointFile(dataDir, "agent-a:s1", ["src/outside.ts"]);
+    const second = claimAs(f, "agent-a:s1");
+    expect(release(f, second, undefined).changed_files).toBeNull();
+  });
+
+  it("reads only checkpoints of the holder's own sessions, and never a path outside the sessions directory", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    writeCheckpointFile(dataDir, "agent-b:s9", ["src/outside.ts"]);
+    const taskId = claimAs(f, undefined);
+    expect(release(f, taskId, dataDir, "agent-b:s9").changed_files).toBeNull();
+
+    // "agent-a:../sessions/agent-a-s1" would resolve back into the sessions directory; it is refused.
+    writeCheckpointFile(dataDir, "agent-a:s1", ["src/outside.ts"]);
+    const second = claimAs(f, undefined);
+    expect(release(f, second, dataDir, "agent-a:../sessions/agent-a-s1").changed_files).toBeNull();
+  });
+
+  it("context_claim passes the server's data directory through to release", async () => {
+    const { contextClaim } = await import("../../src/tools/claim.js");
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    const taskId = claimAs(f, "agent-a:s1");
+    writeCheckpointFile(dataDir, "agent-a:s1", ["src/outside.ts"]);
+    const rctx = { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId: f.agentAId, clientName: "agent-a", vendor: "openai", assumedPools: ["pool-dev"], dataDir } as never;
+    const released = contextClaim(rctx, claim({ scope: "sample-app", action: "release", task_id: taskId })) as { drift: string[] | null };
+    expect(released.drift).toEqual(["src/outside.ts"]);
+  });
+
+  it("a clean checkpoint means known, empty changed_files and empty drift", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    const taskId = claimAs(f, "agent-a:s1");
+    writeCheckpointFile(dataDir, "agent-a:s1", []);
+    expect(release(f, taskId, dataDir)).toEqual(expect.objectContaining({ changed_files: [], drift: [] }));
   });
 });
 

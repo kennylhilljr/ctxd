@@ -39,19 +39,12 @@ import { resolveAssumedPools } from "../store/snapshot.js";
 import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
+import { sessionStatePath, type Checkpoint } from "./checkpoint.js";
 import { evaluateStop, initialSessionState, type NudgeConfig, type SessionState, type StopObservation } from "./nudge.js";
 import { gitBranch, gitChangedFiles, gitHead, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
 
-interface Checkpoint {
-  at: string;
-  branch: string | null;
-  head: string | null;
-  changedFiles: string[];
-  lastAssistantMessageExcerpt: string | null;
-}
-
 function sessionFilePath(ctx: HookContext, suffix: string): string {
-  return join(ctx.dataDir, "sessions", `${ctx.sessionRef.replace(":", "-")}${suffix}`);
+  return sessionStatePath(ctx.dataDir, ctx.sessionRef, suffix);
 }
 
 function writeCtxOf(ctx: HookContext): WriteContext {
