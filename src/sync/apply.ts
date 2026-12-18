@@ -110,7 +110,16 @@ function decide(db: Database.Database, event: WireEvent): Decision {
       return "missing-parent"; // no lease row for this task at all; see the release note below
     }
     if (event.parentRevs.length === 1 && event.parentRevs[0] === head) return "fast-forward";
-    if (event.op === "claim") return "concurrent"; // a genuinely concurrent claim (Spec 7.4): the loser is known now, resolved against the task's earliest claimant
+    if (event.op === "claim") {
+      // A claim with no parent is genuinely concurrent with this task's whole history (Spec 7.4),
+      // resolved now against the earliest claimant. A claim naming a parent continues that claim,
+      // and is resolved against the lineage's other continuation of the same parent (LLD Claims
+      // v2 7.5.7), which needs that parent to have arrived: per-origin pull ordering does not
+      // deliver a cross-origin parent first, so one not yet recorded defers, the same as a release.
+      // Only a single named parent can be waited for; anything else keeps the earliest-claimant rule.
+      if (event.parentRevs.length !== 1) return "concurrent";
+      return claimHlcEverRecorded(db, event.entryId, event.parentRevs[0]!) ? "concurrent" : "missing-parent";
+    }
     // A release whose target doesn't match the row's current claim_hlc: this is NOT necessarily
     // stale. The row may currently hold a losing claim that just hasn't been evicted yet, because
     // the true winner (an earlier claim_hlc, Spec 7.4) hasn't arrived from its own origin -- per-

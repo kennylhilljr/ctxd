@@ -10,9 +10,9 @@
 | Term | Definition | Specified in |
 |---|---|---|
 | Brief | A budgeted, deterministic assembly of a scope's most useful entries, in `micro`, `normal` or `full` size | [LLD: Briefs and search](lld/LLD-briefs-search-v1.md) 11.1 |
-| Claim (lease) | A time-limited statement that a client is working on a task, optionally with write intent | [LLD: Claims](lld/LLD-claims-v1.md) 7.5 |
+| Claim (lease) | A time-limited statement that a client is working on a task, optionally with write intent | [LLD: Claims](lld/LLD-claims-v2.md) 7.5 |
 | Client | An agent installation with its own token, for example `claude-code@air`; every write is attributed to one | [LLD: Data model](lld/LLD-data-model-v1.md) 4 |
-| Drift | Files changed under a claim that its declared write intent did not cover | [LLD: Claims](lld/LLD-claims-v1.md) 7.5.4 |
+| Drift | Files changed under a claim that its declared write intent did not cover | [LLD: Claims](lld/LLD-claims-v2.md) 7.5.4 |
 | Entry | One unit of knowledge, with a kind, a status and independently versioned parts | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
 | Event | An immutable record of one change to one part of one entry; the event log is the source of truth | [ADR 0002](adr/0002-event-log-sync.md) |
 | Holding scope | `_hold.<client>`: where writes an agent may not place are held, `proposed`, for the owner | [LLD: Write path](lld/LLD-write-path-v1.md) 6 |
@@ -30,7 +30,7 @@
 | Scope | A project or area of life; every entry belongs to exactly one | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
 | Sealed pool | A pool stored in a separate encrypted file whose key needs Touch ID | [LLD: Security and access](lld/LLD-security-access-v1.md) 10.6 |
 | Skill | A `SKILL.md` procedure shared with every agent after the owner approves it | [Skills](prd/components/PRD-skills-v3.md) |
-| Write intent | The repository-relative path patterns a claim expects to change | [LLD: Claims](lld/LLD-claims-v1.md) 7.5.1 |
+| Write intent | The repository-relative path patterns a claim expects to change | [LLD: Claims](lld/LLD-claims-v2.md) 7.5.1 |
 
 ## Documentation terms
 

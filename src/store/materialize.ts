@@ -260,16 +260,52 @@ function applyClaimConflict(db: Database.Database, e: ReplicatedEvent, earliestC
     | { claim_event: string; claim_hlc: string }
     | undefined;
   if (!local) return; // defensive: `currentClaimHeadFor` just reported this HLC, so its row should exist
-  // Decided against `earliestClaimHlc` (the smallest claim_hlc this task has ever contended, Spec
-  // 7.4), not the current epoch's own `claim_hlc`: a straggler from a closed-and-reclaimed epoch
-  // must still lose to the task's true earliest claimant, not to whatever the current epoch
-  // happens to be. The *recorded* loser, when the incoming side wins, is still the current
-  // epoch's own claim (`local.claim_hlc`/`claim_event`): that is the actual row being evicted.
-  const incomingWins = compareHlc(e.hlc, earliestClaimHlc) <= 0;
+  // A claim made in ignorance of this task's history (no parent) is decided against
+  // `earliestClaimHlc` (the smallest claim_hlc this task has ever contended, Spec 7.4), not the
+  // current epoch's own `claim_hlc`: a straggler from a closed-and-reclaimed epoch must still lose
+  // to the task's true earliest claimant, not to whatever the current epoch happens to be. A claim
+  // that names a parent continues that claim, so it competes only with the other continuation of
+  // the same parent on the current lineage (LLD Claims v2 7.5.7). The *recorded* loser, when the
+  // incoming side wins, is still the current epoch's own claim (`local.claim_hlc`/`claim_event`):
+  // that is the actual row being evicted.
+  const parent = e.parentRevs.length === 1 ? e.parentRevs[0] : undefined;
+  const incomingWins =
+    parent === undefined ? compareHlc(e.hlc, earliestClaimHlc) <= 0 : winsLineageFork(db, e.entryId, local.claim_event, parent, e.hlc);
   resolveConflict(db, "claim", e.entryId, "lost", incomingWins, local.claim_hlc, { event_id: local.claim_event }, { eventId: e.eventId, rev: e.hlc }, () => {
     upsertLease(db, e);
     recordClaimOverlaps(db, e);
   });
+}
+
+/**
+ * LLD Claims v2 7.5.7: an incoming claim naming `parentHlc` forks the claim lineage at that
+ * parent when the current lineage already continues it with a different claim (a renewal on one
+ * node and, on another, a human override release followed by a reclaim, both naming the same
+ * parent before either synced). Walks the current lineage back from its head claim event through
+ * each claim's own recorded parent, and returns true when the lineage's child of `parentHlc`
+ * exists and is later than the incoming claim, so the incoming claim wins the fork. Earliest
+ * claim_hlc wins at each fork (Spec 7.4), and a decided fork is never reopened by a later arrival,
+ * so every node reaches the same lineage whatever order it applies the two continuations in. A
+ * parent that is not on the current lineage belongs to a branch that has already lost a fork, so
+ * the incoming claim loses too.
+ */
+function winsLineageFork(db: Database.Database, taskId: string, headClaimEvent: string, parentHlc: string, incomingHlc: string): boolean {
+  const claimByEvent = db.prepare("SELECT hlc, parent_revs FROM events WHERE event_id = ?");
+  // No `materialized` filter: every claim on the lineage was applied to become part of it, and
+  // `ctxd rebuild` replays rows still marked deferred before it clears that flag.
+  const claimByHlc = db.prepare("SELECT event_id FROM events WHERE entry_id = ? AND part = 'claim' AND op = 'claim' AND hlc = ?");
+  const seen = new Set<string>();
+  let eventId: string | undefined = headClaimEvent;
+  while (eventId !== undefined && !seen.has(eventId)) {
+    seen.add(eventId);
+    const row = claimByEvent.get(eventId) as { hlc: string; parent_revs: string } | undefined;
+    if (!row) return false;
+    const parents = JSON.parse(row.parent_revs) as string[];
+    if (parents.length !== 1) return false; // reached the lineage root without meeting `parentHlc`
+    if (parents[0] === parentHlc) return compareHlc(incomingHlc, row.hlc) < 0;
+    eventId = (claimByHlc.get(taskId, parents[0]) as { event_id: string } | undefined)?.event_id;
+  }
+  return false;
 }
 
 /**
