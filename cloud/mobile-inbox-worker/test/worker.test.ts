@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/worker.js";
 import { CloudflareInboxTransport } from "../../../src/inbox/cloudflareTransport.js";
 
@@ -53,12 +53,19 @@ let db: Database.Database;
 let env: { DB: ReturnType<typeof d1> };
 
 beforeEach(() => {
+  // The rate limit buckets by wall-clock minute; pin Date mid-minute so a rollover cannot reset it mid-test.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-01T12:00:30.000Z"));
   db = new Database(":memory:");
   db.exec(MIGRATION);
   const insertToken = db.prepare("INSERT INTO tokens (token_hash, role, label, created_at) VALUES (?, ?, ?, ?)");
   insertToken.run(sha256(CLIENT_TOKEN), "client", "sample-phone", new Date().toISOString());
   insertToken.run(sha256(HUB_TOKEN), "hub", "hub", new Date().toISOString());
   env = { DB: d1(db) };
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function sha256(raw: string): string {
