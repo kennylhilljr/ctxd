@@ -369,23 +369,19 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
   // runs past vitest's 5s default (particularly on a slow CI runner or an unlucky seed with a long
   // deferred-event chain), so this needs its own, more generous budget rather than flaking.
   it("is deterministic across random sequences of operations, random partitions, heals and delivery order", () => {
-    // "release" is deliberately not in this mix: store/claim.ts's `releaseTask` lets a human
-    // client release a claim it never held, so a randomly-interleaved release can make the
-    // ORIGINAL holder's own later, independent reclaim of that same task look, from some other
-    // node's perspective, exactly like an ordinary renewal of a still-active lease (both produce
-    // the identical wire event, parentRevs naming the same prior claim_hlc either way). Spec
-    // 7.1's own pull ordering ("ordered by (origin_node, origin_seq)", not causal/HLC order
-    // across origins) then lets that reclaim fast-forward in ahead of the release it should have
-    // lost to, on whichever node happens to see it first -- a known limitation of the current
-    // per-origin relay design, not a regression in this slice, and reproducible often enough
-    // with three nodes randomly claiming and releasing the same handful of tasks to make this
-    // property flaky. `resolves a concurrent claim...` and `resolves two independent releases...`
-    // below cover the release scenarios this suite does reliably converge on.
+    // `release` is in the mix, including a human client releasing a claim it never held
+    // (store/claim.ts's `releaseTask` override). That lets two continuations of the same claim
+    // exist at once: the holder's renewal on one node, and on another a human release followed
+    // by a reclaim, all naming the same parent claim_hlc before any of them sync. LLD Claims v2
+    // 7.5.7 decides that fork by the earlier continuation, the same on every node whatever
+    // order `servePull`'s per-origin pages deliver the two sides in; `resolves a fork in a
+    // claim's lineage...` below is the hand-reduced case.
     const opArb: fc.Arbitrary<Op> = fc.oneof(
       fc.record({ kind: fc.constant("create" as const), node: fc.nat({ max: N - 1 }), title: fc.string({ minLength: 1, maxLength: 8 }), body: fc.string({ minLength: 1, maxLength: 16 }) }),
       fc.record({ kind: fc.constant("update" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat(), body: fc.string({ minLength: 1, maxLength: 16 }) }),
       fc.record({ kind: fc.constant("purge" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }),
       fc.record({ kind: fc.constant("claim" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }),
+      fc.record({ kind: fc.constant("release" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }),
       fc.record({ kind: fc.constant("sync" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }),
     );
 
@@ -585,5 +581,26 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
     const row = beta.db.prepare("SELECT status, content_version FROM entries WHERE title = 'x'").get() as { status: string; content_version: number };
     expect(row.status).toBe("active"); // never conflicted: the three edits form one clean chain, not a fork
     expect(row.content_version).toBe(3);
+  });
+  // Issue 161, the three-way case the fuzzer above excluded `release` over (hand-written, then
+  // confirmed by the fuzzer once `release` went back in): alpha claims a task and beta syncs the
+  // claim; beta, through the human override, releases alpha's claim and reclaims the task; alpha,
+  // never having seen that release, renews its own claim. Beta's reclaim and alpha's renewal both
+  // name alpha's claim as their parent. Before LLD Claims v2 7.5.7, whichever continuation a node
+  // applied first fast-forwarded and the other lost to the task's earliest claim (alpha's own
+  // first claim), so beta kept its reclaim while alpha and gamma kept alpha's renewal, for good.
+  it("resolves a fork in a claim's lineage (a renewal racing a cross-origin release and reclaim) the same way on every node", () => {
+    const { nodes, taskIds } = runScript([
+      { kind: "claim", node: 0, pick: 0 }, // alpha claims task-0
+      { kind: "sync", node: 1, pick: 0 }, // beta pulls alpha's claim
+      { kind: "release", node: 1, pick: 0 }, // beta releases alpha's claim via the human override
+      { kind: "claim", node: 1, pick: 0 }, // beta reclaims task-0, naming alpha's claim as parent
+      { kind: "claim", node: 0, pick: 0 }, // alpha renews, also naming its own claim as parent
+    ]);
+    const [alpha, beta] = nodes as [SimNode, SimNode, SimNode];
+    const row = alpha.db.prepare("SELECT state, holder FROM leases WHERE task_id = ?").get(taskIds[0]) as { state: string; holder: string };
+    // Beta's reclaim was made before alpha's renewal, so the earlier continuation (Spec 7.4) wins.
+    expect(row.state).toBe("active");
+    expect(row.holder).toBe(beta.humanId);
   });
 });

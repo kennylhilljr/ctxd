@@ -229,6 +229,69 @@ describe("a release only applies to the claim it was issued against (Spec 7.4)",
   });
 });
 
+/** Every ordering of `items`, for the delivery-order tests below. */
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length <= 1) return [items.slice()];
+  return items.flatMap((item, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
+}
+
+describe("a fork in one task's claim lineage (LLD Claims v2 7.5.7, CL-AC-6, RP-AC-2)", () => {
+  // The three-way case from issue 161: agent A holds claim c1; a human on another node releases
+  // c1 through the override and reclaims the task (both name c1 as parent); A, never having seen
+  // that release, renews c1 (also naming c1) and renews again on top of its renewal. Two
+  // continuations of the same parent: the earlier one (the human's reclaim, 2500) wins on every
+  // node, whatever order the events arrive in, and a rebuild from the log agrees.
+  it("the earlier continuation of the same parent wins in every delivery order, and a rebuild agrees", () => {
+    const outcomes = new Set<string>();
+    let checked = 0;
+    const shape = (f: Fixture, taskId: string): string => {
+      const lease = readLease(f.db, taskId);
+      const holder = lease.holder === f.humanId ? "human" : lease.holder === f.agentAId ? "agent-a" : lease.holder;
+      return JSON.stringify({ holder, state: lease.state, claimHlc: lease.claim_hlc });
+    };
+    for (const order of permutations(["release", "reclaim", "renew", "renew2"] as const)) {
+      const f = setup();
+      const taskId = newId();
+      const c1 = hlcAt(1000, "node-a");
+      applyEvent(f.db, claimWireEvent(f, { entryId: taskId, holder: f.agentAId, hlc: c1 }));
+      const events = {
+        release: releaseWireEvent(f, { entryId: taskId, holder: f.humanId, hlc: hlcAt(2000, "node-b"), claimHlc: c1 }),
+        reclaim: claimWireEvent(f, { entryId: taskId, holder: f.humanId, hlc: hlcAt(2500, "node-b"), parentRevs: [c1] }),
+        renew: claimWireEvent(f, { entryId: taskId, holder: f.agentAId, hlc: hlcAt(3000, "node-a"), parentRevs: [c1] }),
+        renew2: claimWireEvent(f, { entryId: taskId, holder: f.agentAId, hlc: hlcAt(4000, "node-a"), parentRevs: [hlcAt(3000, "node-a")] }),
+      };
+      for (const name of order) applyEvent(f.db, events[name]);
+      const live = shape(f, taskId);
+      outcomes.add(live);
+      rebuild(f.db);
+      expect(shape(f, taskId), `rebuild after ${order.join(",")}`).toBe(live);
+      checked += 1;
+    }
+    expect(checked).toBe(24);
+    expect([...outcomes]).toEqual([JSON.stringify({ holder: "human", state: "active", claimHlc: hlcAt(2500, "node-b") })]);
+  });
+
+  it("a claim naming a parent this node has not received yet is deferred, then resolved once the parent arrives", () => {
+    const f = setup();
+    const taskId = newId();
+    const c1 = hlcAt(1000, "node-a");
+    const c2 = hlcAt(1500, "node-x");
+    applyEvent(f.db, claimWireEvent(f, { entryId: taskId, holder: f.agentAId, hlc: c1 }));
+    applyEvent(f.db, releaseWireEvent(f, { entryId: taskId, holder: f.agentAId, hlc: hlcAt(1200, "node-a"), claimHlc: c1 }));
+    // A reclaim on top of a claim (c2) this node has not seen: judging it now, against c1, would
+    // decide the wrong fork and could never be revisited.
+    const reclaim = claimWireEvent(f, { entryId: taskId, holder: f.agentBId, hlc: hlcAt(2000, "node-b"), parentRevs: [c2] });
+    expect(applyEvent(f.db, reclaim).outcome).toBe("deferred");
+    expect(readLease(f.db, taskId).claim_hlc).toBe(c1);
+
+    // c2 itself continues c1, so it fast-forwards, which unblocks the deferred reclaim.
+    applyEvent(f.db, claimWireEvent(f, { entryId: taskId, holder: f.agentBId, hlc: c2, parentRevs: [c1] }));
+    const lease = readLease(f.db, taskId);
+    expect(lease.claim_hlc).toBe(hlcAt(2000, "node-b"));
+    expect(lease.state).toBe("active");
+  });
+});
+
 describe("overlapping write intent across tasks, detected at sync (Spec 7.4, claim_overlaps origin 'sync')", () => {
   it("records a claim_overlaps row in both directions when a replicated claim's paths overlap an already-active claim", () => {
     const f = setup();
