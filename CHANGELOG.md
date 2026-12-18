@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Docs: PRD v9 records the owner's decisions after M7 ([#157](https://github.com/kennylhilljr/ctxd/issues/157))
 
-[PRD v9](docs/prd/PRD-v9.md) section 13 records the owner's answers: the default for D5, D6, D7 and D9 of the [completion kickoff](docs/build/completion-kickoff-v1.md), for open questions Q2 to Q16 and for TQ-3; D8 (nudge thresholds and claim lease, Q7 and Q9) is deferred until two weeks of use, with the current defaults in force. Section 10 marks M7 as built behind `mobile_inbox`, off. Gate 1 review and the W7 team memory scope stay open for the owner as Q17 and Q18. No behavior changes.
+[PRD v9](docs/prd/PRD-v9.md) section 13 records the owner's answers: the default for D5, D6, D7 and D9 of the [completion kickoff](docs/build/completion-kickoff-v1.md), for open questions Q2 to Q16 except Q7 and Q9, and for TQ-3; D8 (nudge thresholds and claim lease, Q7 and Q9) is deferred until two weeks of use, with the current defaults in force. Section 10 marks M7 as built behind `mobile_inbox`, off. Gate 1 review and the W7 team memory scope stay open for the owner as Q17 and Q18. No behavior changes.
 
 ### Docs: peer security rules get requirements, criteria and test-plan rows ([#110](https://github.com/kennylhilljr/ctxd/issues/110))
 
