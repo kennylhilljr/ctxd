@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Owner** | A, maintained by persona `doc-steward`; updated in the same change that adds or versions any document |
-| **Date** | 2026-10-20 |
+| **Date** | 2026-12-18 |
 | **Standards** | [Spec-driven development](standards/spec-driven-development-v1.md) (who writes what), [Agent personas](standards/agent-personas-v1.md) (who the agents are) |
 
 Start here. This page lists every documentation layer, where it lives, and its **latest version**, so no agent has to search for it. Older versions stay in place for history; never edit them.
@@ -34,7 +34,7 @@ flowchart TB
 | L0 Vision | `vision/vision-vN.md` | [Vision v1](vision/vision-v1.md) (draft for the owner's review) | H | the owner (`analyst` may interview) |
 | L1 Parent PRD | `prd/PRD-vN.md` | [PRD v8](prd/PRD-v8.md) | H, with C sections | the owner; `product-writer` |
 | L2 Component PRDs | `prd/components/PRD-<component>-vN.md` | Table below | H and C, acceptance criteria A | the owner; `product-writer` |
-| L3 System HLD | `spec/SPEC-vN.md` | [Spec v10](spec/SPEC-v10.md) | C | `architect`, decided at Gate 2 |
+| L3 System HLD | `spec/SPEC-vN.md` | [Spec v11](spec/SPEC-v11.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
 | L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v3](contracts/cli-reference-v3.md) | A, human review at Gate 3 | `component-designer` |
 | L4 Test plan | `test/test-plan-vN.md` | [Test plan v13](test/test-plan-v13.md) | A | `test-architect` |
@@ -58,7 +58,7 @@ Beside the stack:
 | Component | PRD (latest) | Requirement IDs | Criteria IDs | LLD (latest) |
 |---|---|---|---|---|
 | Knowledge model | [v4](prd/components/PRD-knowledge-model-v4.md) | KM-1 to KM-17 | KM-AC-n | [Data model v1](lld/LLD-data-model-v1.md), [Write path v1](lld/LLD-write-path-v1.md) |
-| Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v1](lld/LLD-security-access-v1.md), [MCP server v2](lld/LLD-mcp-server-v2.md) |
+| Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v1](lld/LLD-security-access-v1.md), [MCP server v3](lld/LLD-mcp-server-v3.md) |
 | Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v1](lld/LLD-hooks-v1.md) |
 | Claims and write intent | [v4](prd/components/PRD-claims-v4.md) | CL-1 to CL-14 | CL-AC-n | [Claims v2](lld/LLD-claims-v2.md) |
 | Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v1](lld/LLD-security-access-v1.md), [Replication v6](lld/LLD-replication-v6.md) 7.7 |
@@ -76,7 +76,7 @@ Beside the stack:
 
 - **Versions.** Every versioned document is `<name>-vN.md`. Never edit a past version; create the next number and update this map in the same change. A new LLD or contract version also updates its links in the latest Spec (section table, traceability rows, section summaries) in place; it does not need a new Spec version. This map wins if the two disagree. ADRs are the exception: numbered once, with a Status line, superseded by a new ADR.
 - **IDs.** Parent requirements are `FR-n` and `NFR-n`; component requirements use the component prefix (`HK-n`); acceptance criteria are `<prefix>-AC-n`. Every ID cites its parent, and every test that verifies a criterion names its ID, so traceability runs from vision to test.
-- **Spec section numbers** are one namespace shared by the HLD and the LLDs: "Spec 9.1" is the hook CLI contract wherever it is cited, and the HLD's [section table](spec/SPEC-v10.md#how-this-spec-is-organized) says which file holds it.
+- **Spec section numbers** are one namespace shared by the HLD and the LLDs: "Spec 9.1" is the hook CLI contract wherever it is cited, and the HLD's [section table](spec/SPEC-v11.md#how-this-spec-is-organized) says which file holds it.
 - **Acceptance criteria** are EARS by default; Given/When/Then is allowed when a spec declares it, never mixed within one spec.
 - **Gates.** Gate 1: the owner approves a PRD's H sections and criteria. Gate 2: the owner picks ADR options and approves the HLD. Gate 3: the owner reviews contracts, persisted schema and access paths in LLDs, and test coverage.
 - **Writing style** follows [AGENTS.md](../AGENTS.md): no em dashes, en dashes or double hyphens in prose; no real project, scope or pool names.
@@ -93,4 +93,4 @@ Beside the stack:
 
 ## History
 
-Superseded versions remain for traceability: PRD v1 to v7, Spec v2 to v9, and earlier component PRD versions. `build/` holds dated plans and handoffs; some name files by the paths they had at the time (for example the hub migration runbook, now in `runbooks/`, and the Spec v10 draft, now folded into [Spec v10](spec/SPEC-v10.md) and the LLDs). M7's design (W1) wrote its own Spec v10 before the split; its section 17 became [LLD: Mobile inbox](lld/LLD-mobile-inbox-v1.md), and its deployment runbook moved to `runbooks/`.
+Superseded versions remain for traceability: PRD v1 to v7, Spec v2 to v10, and earlier component PRD versions. `build/` holds dated plans and handoffs; some name files by the paths they had at the time (for example the hub migration runbook, now in `runbooks/`, and the Spec v10 draft, now folded into [Spec v10](spec/SPEC-v10.md) and the LLDs). M7's design (W1) wrote its own Spec v10 before the split; its section 17 became [LLD: Mobile inbox](lld/LLD-mobile-inbox-v1.md), and its deployment runbook moved to `runbooks/`.
