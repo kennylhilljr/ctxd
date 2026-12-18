@@ -596,6 +596,7 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     expect(JSON.parse(request.held_entries)).toHaveLength(3);
     const entries = f.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE scope_id = ?").get(f.privateAScopeId) as { n: number };
     expect(entries.n).toBe(0);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE scope_id = ?").get(f.privateAScopeId)).toEqual({ n: 0 });
   });
 });
 
