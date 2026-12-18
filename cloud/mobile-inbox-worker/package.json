@@ -2,12 +2,13 @@
   "name": "ctxd-mobile-inbox-worker",
   "version": "0.0.1",
   "private": true,
-  "description": "M7 mobile inbox: the cloud buffer Cloudflare Worker. A sibling project, never built or installed by ctxd's own npm scripts (see root tsconfig.json's include list).",
+  "description": "M7 mobile inbox: the cloud buffer Cloudflare Worker. A sibling project, never built or installed by ctxd's own npm scripts (see root tsconfig.json's include list); its tests run from the root `npm test` (test/worker.test.ts).",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "migrate": "wrangler d1 migrations apply ctxd-mobile-inbox --remote"
+    "migrate": "wrangler d1 migrations apply ctxd-mobile-inbox --remote",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5",

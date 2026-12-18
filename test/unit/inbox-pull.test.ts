@@ -163,4 +163,18 @@ describe("runInboxPull", () => {
     expect(second.applied).toBe(1); // writeEntry's own idempotency replay still counts as "applied", not an error
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 1 }); // but only one entry ever exists
   });
+
+  it("rejects a payload over the 32 KB bound even when the body is within 16 KB (MI-5, MI-AC-3)", async () => {
+    const f = setup();
+    const transport = new FakeInboxTransport();
+    // 16 KB of quote characters is exactly the body bound, but JSON escapes each one to two bytes.
+    const raw = capture({ body: '"'.repeat(16 * 1024) });
+    expect(Buffer.byteLength(JSON.stringify(raw))).toBeGreaterThan(32 * 1024);
+    transport.seed("evt-1", raw);
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect((f.db.prepare("SELECT code FROM rejections").get() as { code: string }).code).toBe("INBOX_PAYLOAD_TOO_LARGE");
+  });
 });
