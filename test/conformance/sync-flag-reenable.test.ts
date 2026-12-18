@@ -61,6 +61,8 @@ function initNode(name: string, mcpPort: number, syncPort: number): Node {
   const config = parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
   (config.mcp as Record<string, unknown>).listen = `127.0.0.1:${mcpPort}`;
   (config.sync as Record<string, unknown>).listen = `127.0.0.1:${syncPort}`;
+  // No interval pull during the test: every pull is an explicit `ctxd sync`, so each step is deterministic.
+  (config.sync as Record<string, unknown>).interval_seconds = 3600;
   writeFileSync(configPath, stringify(config));
   return { name, configPath, dataDir, syncUrl: `http://127.0.0.1:${syncPort}`, syncPort };
 }
