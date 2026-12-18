@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Docs: PRD v9 records the owner's decisions after M7 ([#157](https://github.com/kennylhilljr/ctxd/issues/157))
+
+[PRD v9](docs/prd/PRD-v9.md) section 13 records the owner's answers: the default for D5, D6, D7 and D9 of the [completion kickoff](docs/build/completion-kickoff-v1.md), for open questions Q2 to Q16 except Q7 and Q9, and for TQ-3; D8 (nudge thresholds and claim lease, Q7 and Q9) is deferred until two weeks of use, with the current defaults in force. Section 10 marks M7 as built behind `mobile_inbox`, off. Gate 1 review and the W7 team memory scope stay open for the owner as Q17 and Q18. No behavior changes.
+
 ### Docs: peer security rules get requirements, criteria and test-plan rows ([#110](https://github.com/kennylhilljr/ctxd/issues/110))
 
 Two rules already enforced since #78 and #69 now have owner-approved requirements in [Replication PRD v8](docs/prd/components/PRD-replication-v8.md): RP-19, the token a node presents to a peer lives only in the macOS Keychain and fails closed, and RP-20, key pairing is the default for a new peer. Criteria RP-AC-12 to RP-AC-20 are mapped in [Test plan v3](docs/test/test-plan-v3.md), and the tests that verify them name their IDs. [Feature flags PRD v4](docs/prd/components/PRD-feature-flags-v4.md) notes that `ctxd init` writes `signed_events` on for a new node while the registry default stays off. [LLD: Replication v6](docs/lld/LLD-replication-v6.md) records the `security-reviewer` review of 7.1 and 7.7. One behavior change: `ctxd status` now prints a warning line for an active unbound peer, as RP-20 requires and as `ctxd sync` and `ctxd doctor` already did ([#136](https://github.com/kennylhilljr/ctxd/issues/136)).
