@@ -11,6 +11,7 @@ import type { RequestContext } from "../../src/server/context.js";
 import { assembleBrief } from "../../src/brief/assemble.js";
 import { formatRef } from "../../src/model/refs.js";
 import { CtxdError } from "../../src/core/errors.js";
+import { handleClaim } from "../../src/store/claim.js";
 
 function freshDb(): Database.Database {
   const path = join(mkdtempSync(join(tmpdir(), "ctxd-brief-")), "ctxd.db");
@@ -135,6 +136,75 @@ describe("assembleBrief (SPEC v6 section 11.1)", () => {
     expect(result.brief).toContain("Open signals:");
     expect(result.brief).toContain("BLOCKER");
     expect(result.brief).toContain(created.ref);
+  });
+
+  // BS-AC-1: a normal brief for a scope with a handoff and open claims carries both, within the
+  // normal budget (9,500 characters), even when every other section is filled to its own cap.
+  it("includes the latest handoff and the open claims within the normal budget (BS-AC-1)", () => {
+    const f = setup();
+    const w = writeCtx(f, f.humanId);
+    const filler = (i: number): string => `Filler ${i}: ${"lorem ipsum dolor sit amet ".repeat(40)}`;
+    for (let i = 0; i < 6; i++) {
+      writeEntry(w, { scope: "notes", kind: "status", title: `Status ${i}`, summary: filler(i).slice(0, 200), body: filler(i), request_id: newId() } as never);
+      writeEntry(w, { scope: "notes", kind: "convention", title: `Convention ${i}`, summary: filler(i).slice(0, 200), body: filler(i), request_id: newId() } as never);
+      writeEntry(w, { scope: "notes", kind: "decision", title: `Decision ${i}`, summary: filler(i).slice(0, 200), body: filler(i), request_id: newId() } as never);
+    }
+    writeEntry(w, { scope: "notes", kind: "brief", title: "Brief", body: filler(99).repeat(4), request_id: newId() } as never);
+    writeEntry(w, {
+      scope: "notes",
+      kind: "handoff",
+      title: "Handoff",
+      summary: "Sync tests half done",
+      body: "Next: finish the partition property test, then rerun the convergence suite.",
+      request_id: newId(),
+    } as never);
+    handleClaim(w, { scope: "notes", action: "claim", title: "Wire the partition test", ttl_minutes: 120 });
+    handleClaim(w, { scope: "notes", action: "claim", title: "Rerun the convergence suite", ttl_minutes: 120 });
+
+    const result = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    expect(result.brief).toContain("Latest handoff:\n- human: Sync tests half done\nNext: finish the partition property test");
+    expect(result.brief).toContain("Open claims / ready tasks:");
+    expect(result.brief).toContain("- claimed by human: Wire the partition test");
+    expect(result.brief).toContain("- claimed by human: Rerun the convergence suite");
+    expect(result.brief).toContain("Pinned brief:"); // the other sections are really there, competing for the budget
+    expect(result.brief).toContain("Active conventions:");
+    expect(result.brief.length).toBeLessThanOrEqual(9500);
+  });
+
+  // BS-AC-4 and MJ-AC-3: while a blocker signal is open, micro, normal and full briefs all list it
+  // in the open-signals section; once a resolved link closes it, none of them do.
+  it("shows an open blocker in micro, normal and full briefs, and drops it once resolved (BS-AC-4, MJ-AC-3)", () => {
+    const f = setup();
+    const blocker = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "journal",
+      significance: "blocker",
+      title: "Blocked on fixture",
+      summary: "Waiting on the sealed-pool fixture",
+      body: "Waiting on the test fixture for sealed pools.",
+      request_id: newId(),
+    } as never);
+    if ("held" in blocker) throw new Error("unexpected hold");
+
+    for (const size of ["micro", "normal", "full"] as const) {
+      const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size }) as { brief: string };
+      const signals = brief.split("\n\n").find((s) => s.startsWith("Open signals:"));
+      expect(signals, size).toBeDefined();
+      expect(signals, size).toMatch(new RegExp(`^BLOCKER \\(<1d\\): Waiting on the sealed-pool fixture, ${blocker.ref}$`, "m"));
+    }
+
+    writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "journal",
+      title: "Fixture landed",
+      body: "The sealed-pool fixture landed.",
+      links: [{ type: "resolved", ref: blocker.ref }],
+      request_id: newId(),
+    } as never);
+    for (const size of ["micro", "normal", "full"] as const) {
+      const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size }) as { brief: string };
+      expect(brief, size).not.toContain("Open signals:");
+    }
   });
 
   describe("sync freshness header and stale-sync notice (M3 slice 7)", () => {

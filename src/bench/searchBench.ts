@@ -119,7 +119,7 @@ export function buildBenchDb(fixtures: BenchFixtures): BenchDb {
 }
 
 /** A dataDir whose pinned-model weight file exists (any non-empty file: isModelCached only checks size), so hybridRelevance's isModelCached guard passes without a real model. */
-function fakeCachedModelDataDir(): string {
+export function fakeCachedModelDataDir(): string {
   const dataDir = mkdtempSync(join(tmpdir(), "ctxd-search-bench-model-marker-"));
   const weightDir = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx");
   mkdirSync(weightDir, { recursive: true });
@@ -128,7 +128,7 @@ function fakeCachedModelDataDir(): string {
 }
 
 /** Serves each query's precomputed vector by its exact query text, standing in for a real model load. */
-function fakeEmbedderFor(fixtures: BenchFixtures): () => Promise<Embedder | null> {
+export function fakeEmbedderFor(fixtures: BenchFixtures): () => Promise<Embedder | null> {
   const byText = new Map(fixtures.queries.map((q) => [q.query, fixtures.embeddings.queries[q.id]!]));
   return async () => ({
     async embed(text: string): Promise<number[]> {

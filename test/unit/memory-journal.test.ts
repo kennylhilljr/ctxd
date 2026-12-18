@@ -1,4 +1,5 @@
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -12,6 +13,13 @@ import { runRemember } from "../../src/cli/remember.js";
 import { runLog } from "../../src/cli/log.js";
 import { printJournal } from "../../src/cli/journal.js";
 import { printSignals } from "../../src/cli/signals.js";
+import { contextWrite } from "../../src/tools/write.js";
+import { assembleBrief } from "../../src/brief/assemble.js";
+import { resolveEntry } from "../../src/store/review.js";
+import { performSessionEnd, postToolUseHandler } from "../../src/hooks/writeMoments.js";
+import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
+import type { HookContext } from "../../src/cli/hook.js";
+import type { RequestContext } from "../../src/server/context.js";
 
 /**
  * Tests for the M2 memory and journal CLI (SPEC v6 sections 4.3, 11.4, 13): remember, log,
@@ -57,6 +65,30 @@ function writeCtxAt(f: Fixture, atMs: number): WriteContext {
   return { db: f.db, clock: new HlcClock(f.nodeId, () => atMs), nodeId: f.nodeId, clientId: f.humanId };
 }
 
+/** An agent client with a write grant on "notes" (access is default deny for agents; _me is readable by everyone). */
+function addAgent(f: Fixture, name: string, vendor: string): string {
+  const clientId = newId();
+  f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+    clientId,
+    name,
+    vendor,
+    f.nodeId,
+    newId(),
+    now(),
+  );
+  const notes = f.db.prepare("SELECT scope_id FROM scopes WHERE name = 'notes'").get() as { scope_id: string };
+  f.db.prepare("INSERT INTO client_grants (client_id, scope_id, level, expires_at, granted_by) VALUES (?, ?, 'write', ?, 'human')").run(
+    clientId,
+    notes.scope_id,
+    new Date(Date.now() + 86_400_000).toISOString(),
+  );
+  return clientId;
+}
+
+function requestCtx(f: Fixture, clientId: string, clientName: string, vendor: string): RequestContext {
+  return { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId, clientName, vendor, assumedPools: [] };
+}
+
 let lines: string[] = [];
 let errLines: string[] = [];
 beforeEach(() => {
@@ -95,6 +127,51 @@ describe("ctxd remember (CLI)", () => {
     runRemember(f.db, "Always run npm run typecheck before committing.", "convention", "_me");
     const row = f.db.prepare("SELECT kind FROM entries").get() as { kind: string };
     expect(row.kind).toBe("convention");
+  });
+});
+
+// MJ-AC-1, agent path: an agent asked to remember a lasting preference writes it to _me through
+// context_write; it lands `proposed`, stays out of every brief until the human approves it, and
+// then appears in the brief of every client, not only the one that wrote it.
+describe("remember through an agent (MJ-AC-1)", () => {
+  function preferencesSection(f: Fixture, clientId: string, clientName: string, vendor: string): string | undefined {
+    const { brief } = assembleBrief(requestCtx(f, clientId, clientName, vendor), { scope: "notes", size: "normal" }) as { brief: string };
+    return brief.split("\n\n").find((s) => s.startsWith("From your preferences:"));
+  }
+
+  it("creates a proposed _me preference that every client's brief shows once the human approves it", async () => {
+    const f = setup();
+    const claudeId = addAgent(f, "claude-code", "anthropic");
+    const codexId = addAgent(f, "codex", "openai");
+
+    const written = (await contextWrite(requestCtx(f, claudeId, "claude-code", "anthropic"), {
+      scope: "_me",
+      kind: "preference",
+      title: "Tabs over spaces",
+      summary: "Prefer tabs over spaces",
+      body: "Prefer tabs over spaces in every repository.",
+      request_id: newId(),
+    } as never)) as { ref: string; status: string };
+    expect(written.status).toBe("proposed");
+    const row = f.db.prepare("SELECT e.status, s.name AS scope FROM entries e JOIN scopes s ON s.scope_id = e.scope_id WHERE e.kind = 'preference'").get() as {
+      status: string;
+      scope: string;
+    };
+    expect(row).toEqual({ status: "proposed", scope: "_me" });
+
+    // Proposed: no client's brief carries it yet.
+    expect(preferencesSection(f, claudeId, "claude-code", "anthropic")).toBeUndefined();
+    expect(preferencesSection(f, codexId, "codex", "openai")).toBeUndefined();
+
+    resolveEntry({ db: f.db, clock: f.clock, nodeId: f.nodeId, clientId: f.humanId }, written.ref);
+
+    for (const [clientId, name, vendor] of [
+      [claudeId, "claude-code", "anthropic"],
+      [codexId, "codex", "openai"],
+      [f.humanId, "human", "human"],
+    ] as const) {
+      expect(preferencesSection(f, clientId, name, vendor), name).toContain("- Prefer tabs over spaces");
+    }
   });
 });
 
@@ -170,6 +247,77 @@ describe("ctxd journal (CLI)", () => {
     printJournal(f.db, "notes", "2026-10-18", undefined);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("Today entry.");
+  });
+
+  // MJ-AC-2: the day view shows that day's session summaries and commits, as the hooks write them
+  // (SessionEnd's mechanical entry, PostToolUse's commit entry), in time order regardless of the
+  // order they were written in, and nothing from the days either side.
+  it("shows a day's session summaries and commits in time order (MJ-AC-2)", () => {
+    const f = setup();
+    const agentId = addAgent(f, "claude-code", "anthropic");
+    const notesId = (f.db.prepare("SELECT scope_id FROM scopes WHERE name = 'notes'").get() as { scope_id: string }).scope_id;
+    const repo = mkdtempSync(join(tmpdir(), "ctxd-memory-journal-repo-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const commit = (subject: string, file: string) => {
+      writeFileSync(join(repo, file), subject);
+      git("add", file);
+      git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", subject, "-q");
+    };
+    git("init", "-q");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial commit", "-q");
+
+    const hookCtx = (sessionRef: string): HookContext => ({
+      db: f.db,
+      nodeId: f.nodeId,
+      clientId: agentId,
+      clientName: "claude-code",
+      adapter: CLAUDE_CODE_ADAPTER,
+      event: "post-tool-use",
+      sessionRef,
+      scope: "notes",
+      scopeNotice: null,
+      input: { cwd: repo, tool_name: "Bash", tool_input: { command: "git commit -m 'work'" } },
+      dataDir: "",
+      config: undefined,
+    });
+    const endSession = (sessionRef: string) =>
+      performSessionEnd({ db: f.db, nodeId: f.nodeId, clientId: agentId, clientName: "claude-code", sessionRef, scope: "notes", scopeId: notesId, cwd: repo, startedAtMs: null });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // Written out of time order on purpose, so only created time can put them in order.
+      vi.setSystemTime(Date.parse("2026-10-18T17:00:00Z"));
+      endSession("claude-code:s2");
+      commit("Fix the flaky retry test", "flaky-retry-test");
+      vi.setSystemTime(Date.parse("2026-10-18T14:00:00Z"));
+      postToolUseHandler(hookCtx("claude-code:s2"));
+      commit("Add the sync property tests", "sync-property-tests");
+      vi.setSystemTime(Date.parse("2026-10-18T10:30:00Z"));
+      postToolUseHandler(hookCtx("claude-code:s1"));
+      vi.setSystemTime(Date.parse("2026-10-18T09:00:00Z"));
+      endSession("claude-code:s1");
+      commit("Next day work", "next-day");
+      vi.setSystemTime(Date.parse("2026-10-19T08:00:00Z"));
+      postToolUseHandler(hookCtx("claude-code:s3"));
+      vi.setSystemTime(Date.parse("2026-10-17T22:00:00Z"));
+      endSession("claude-code:s0");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    printJournal(f.db, "notes", "2026-10-18", undefined);
+    expect(lines).toHaveLength(4);
+    expect(lines.every((l) => l.startsWith("2026-10-18  routine      notes  "))).toBe(true);
+    // A session summary's line is its summary, the first line of the SessionEnd body.
+    expect(lines[0]).toContain("Client: claude-code");
+    // A commit's line is its summary, the first line of the PostToolUse body: the commit's first
+    // changed file. The commit subject is the entry's title and is not printed (filed separately).
+    expect(lines[1]).toContain("sync-property-tests");
+    expect(lines[2]).toContain("flaky-retry-test");
+    expect(lines[3]).toContain("Client: claude-code");
+    // The two entry types are the hooks' own: a commit entry points at its commit, a session summary does not.
+    const commitLinks = f.db.prepare("SELECT COUNT(*) AS n FROM relations WHERE type = 'points_to' AND target LIKE 'commit:%'").get() as { n: number };
+    expect(commitLinks.n).toBe(3);
   });
 
   it("includes the last millisecond of the day and excludes the first millisecond of the next (day boundary)", () => {

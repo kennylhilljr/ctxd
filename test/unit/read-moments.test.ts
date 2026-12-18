@@ -121,6 +121,34 @@ describe("sessionStartBrief (R1 to R4)", () => {
   });
 });
 
+// MJ-AC-3: while a blocker journal entry is unresolved, every brief the hooks inject for its scope
+// (SessionStart on startup, normal; on resume, micro; SubagentStart, micro) lists it in open signals.
+describe("an unresolved blocker in every hook-injected brief (MJ-AC-3)", () => {
+  it("lists the blocker in the startup, resume and subagent briefs", () => {
+    const f = setup();
+    const blocker = writeEntry(writeCtxOf(f), {
+      scope: "notes",
+      kind: "journal",
+      significance: "blocker",
+      title: "Blocked on fixture",
+      summary: "Waiting on the sealed-pool fixture",
+      body: "Waiting on the test fixture for sealed pools.",
+      request_id: newId(),
+    } as never);
+    if ("held" in blocker) throw new Error("unexpected hold");
+
+    const briefs = {
+      startup: sessionStartBrief(baseCtx(f, { scope: "notes", input: { source: "startup" } }))?.text,
+      resume: sessionStartBrief(baseCtx(f, { scope: "notes", input: { source: "resume" } }))?.text,
+      subagent: subagentStartBrief(baseCtx(f, { scope: "notes", event: "subagent-start" }))?.text,
+    };
+    for (const [moment, text] of Object.entries(briefs)) {
+      expect(text, moment).toContain("Open signals:");
+      expect(text, moment).toContain(`BLOCKER (<1d): Waiting on the sealed-pool fixture, ${blocker.ref}`);
+    }
+  });
+});
+
 describe("subagentStartBrief (R5)", () => {
   it("skips silently (no output) when there is no bound scope", () => {
     const f = setup();
