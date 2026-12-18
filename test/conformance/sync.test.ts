@@ -171,7 +171,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     expect(doctorA.stdout).not.toContain("not tracked yet");
   });
 
-  it("B's database holds only a keychain reference, never the raw token it presents to A (regression)", () => {
+  it("B's database holds only a keychain reference, never the raw token it presents to A (regression, RP-AC-12)", () => {
     const db = new Database(join(b.dataDir, "ctxd.db"), { readonly: true });
     try {
       const row = db.prepare("SELECT outgoing_token FROM peers WHERE name = 'sync-test-node-a'").get() as { outgoing_token: string };
@@ -184,7 +184,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     }
   });
 
-  it("a new pair is key-bound and signs: B stored A's entry with A's signature and its pinned key (#69)", () => {
+  it("a new pair is key-bound and signs: B stored A's entry with A's signature and its pinned key (#69, RP-AC-17)", () => {
     const db = new Database(join(b.dataDir, "ctxd.db"), { readonly: true });
     try {
       const peer = db.prepare("SELECT remote_node_id, remote_public_key FROM peers WHERE name = 'sync-test-node-a'").get() as { remote_node_id: string; remote_public_key: string };
@@ -199,7 +199,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     }
   });
 
-  it("add-peer refuses a new peer without --node-id/--public-key unless --insecure-unbound is given (#69)", () => {
+  it("add-peer refuses a new peer without --node-id/--public-key unless --insecure-unbound is given (#69, RP-AC-16)", () => {
     const refused = addPeer(a, "sync-test-node-c", "http://127.0.0.1:1", undefined);
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain("--insecure-unbound");
