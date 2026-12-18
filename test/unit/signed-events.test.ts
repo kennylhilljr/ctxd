@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -175,5 +178,32 @@ describe("signed events (Spec v9 section 7.7)", () => {
     writeEntry(ctx(f, false), { scope: "sample-app", kind: "note", title: "Still unsigned", body: "Never signed either", request_id: newId() });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE signature IS NOT NULL").get()).toEqual({ n: 0 });
     expect(f.db.prepare("SELECT 1 FROM node_keys").get()).toBeUndefined();
+  });
+
+  it("FF-AC-5: a stale connection with the flag off signs once another connection pinned the key (#130 race)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ctxd-signing-race-"));
+    try {
+      const path = join(dir, "ctxd.db");
+      const seed = openDatabase(path, { create: true });
+      const nodeId = newId();
+      const humanId = newId();
+      seed.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'node-a', 'home', ?)").run(nodeId, new Date().toISOString());
+      seed.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'human', 'human', ?, ?, ?)").run(humanId, nodeId, newId(), new Date().toISOString());
+      seed.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(newId(), new Date().toISOString());
+      seed.close();
+      // Two processes on one database: the server still resolves the flag on, the other already reads it off.
+      const server = openDatabase(path);
+      const other = openDatabase(path);
+      const on: WriteContext = { db: server, clock: new HlcClock(nodeId), nodeId, clientId: humanId, flags: new Map([["signed_events", true]]) };
+      const off: WriteContext = { db: other, clock: new HlcClock(nodeId), nodeId, clientId: humanId, flags: new Map([["signed_events", false]]) };
+      writeEntry(on, { scope: "sample-app", kind: "note", title: "First", body: "Server signs first", request_id: newId() });
+      writeEntry(off, { scope: "sample-app", kind: "note", title: "Second", body: "Written with the flag off", request_id: newId() });
+      expect(other.prepare("SELECT COUNT(*) AS n FROM events WHERE signature IS NULL").get()).toEqual({ n: 0 });
+      expect(() => rebuild(other)).not.toThrow();
+      server.close();
+      other.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

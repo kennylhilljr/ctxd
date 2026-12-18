@@ -57,7 +57,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 
 | Component PRD | Spec sections | LLD and contracts |
 |---|---|---|
-| [Feature flags](../prd/components/PRD-feature-flags-v3.md) | 3.1, 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v3.md) |
+| [Feature flags](../prd/components/PRD-feature-flags-v3.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v3.md), [LLD: Replication](../lld/LLD-replication-v5.md) |
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v1.md), [LLD: MCP server](../lld/LLD-mcp-server-v2.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v2.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v1.md) |

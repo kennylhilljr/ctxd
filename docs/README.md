@@ -68,7 +68,7 @@ Beside the stack:
 | Filesystem view | [v3](prd/components/PRD-filesystem-view-v3.md) | FS-1 to FS-10 | FS-AC-n | [Data model v1](lld/LLD-data-model-v1.md) 4.2, [Operations v4](lld/LLD-operations-v4.md) 12.1 |
 | Skills | [v3](prd/components/PRD-skills-v3.md) | SK-1 to SK-8 | SK-AC-n | [Operations v4](lld/LLD-operations-v4.md) 12.2 |
 | Memory and journal | [v2](prd/components/PRD-memory-journal-v2.md) | MJ-1 to MJ-10 | MJ-AC-n | [Briefs and search v1](lld/LLD-briefs-search-v1.md) |
-| Feature flags | [v3](prd/components/PRD-feature-flags-v3.md) | FF-1 to FF-8 | FF-AC-n | [Configuration v3](lld/LLD-configuration-v3.md) |
+| Feature flags | [v3](prd/components/PRD-feature-flags-v3.md) | FF-1 to FF-8 | FF-AC-n | [Configuration v3](lld/LLD-configuration-v3.md), [Replication v5](lld/LLD-replication-v5.md) 7.7 |
 | Mobile inbox (M7) | [v2](prd/components/PRD-mobile-inbox-v2.md) | MI-1 to MI-12 | MI-AC-n | [Mobile inbox v1](lld/LLD-mobile-inbox-v1.md) |
 | Operations (cross-cutting) | Parent PRD NFRs | NFR-n | | [Operations v4](lld/LLD-operations-v4.md) |
 
