@@ -26,7 +26,12 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
-    if (e.agentId || windowStart === null) return ran
+    if (e.agentId) return ran
+    if (windowStart === null) {
+      // Loaded after the session started: the first full turn starts at this answer.
+      windowStart = await $.clock.now()
+      return ran
+    }
     const since = windowStart
     windowStart = await $.clock.now()
     if (e.isAborted || e.reason !== 'answer') return ran
