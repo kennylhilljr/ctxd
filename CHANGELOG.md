@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: briefs, memory and journal criteria asserted clause by clause ([#173](https://github.com/kennylhilljr/ctxd/issues/173))
+
+New tests close five Partial rows. BS-AC-1: a `normal` brief carries the latest handoff and the open claims within its 9,500-character budget while every other section is filled. BS-AC-2: over the W6 corpus (`test/fixtures/search-bench/`, 200 entries), a query on each decision's topic returns that decision in the top 3 as a one-line preview, with full-text search alone and with hybrid search on (`test/unit/search-decision-rank.test.ts`; `src/bench/searchBench.ts` now exports its fake model helpers for it). BS-AC-4 and MJ-AC-3: an open blocker shows in `micro`, `normal` and `full` briefs and in the SessionStart and SubagentStart briefs, and leaves them once resolved. MJ-AC-1: a preference an agent writes to `_me` through `context_write` lands `proposed`, stays out of briefs, and after approval appears in every client's brief. MJ-AC-2 stays Partial: the day view's order and entry types are now asserted, but its lines show a derived summary rather than the commit subject ([#217](https://github.com/kennylhilljr/ctxd/issues/217)). A long handoff dropped from the brief is filed as [#216](https://github.com/kennylhilljr/ctxd/issues/216). [Test plan v8](docs/test/test-plan-v8.md) records the rows.
+
 ### Tests: the human client's `take_over` wins in a `strict` scope ([#167](https://github.com/kennylhilljr/ctxd/issues/167))
 
 `test/unit/claim.test.ts` now covers CL-AC-3. In a `strict` scope with an active overlapping claim, an agent's claim with `take_over: true` is still refused with `CLAIM_OVERLAP` and writes no lease or event, and the human client's claim with `take_over: true` is granted, with the overlap reported. CL-AC-3 is Covered in [Test plan v7](docs/test/test-plan-v7.md). Found on the way: a refused strict claim made with `title` still writes its new task entry ([#213](https://github.com/kennylhilljr/ctxd/issues/213)).
