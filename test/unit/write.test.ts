@@ -522,10 +522,11 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     expect(result.status).toBe("active");
   });
 
-  // PA-AC-3: a propose-level write stays proposed, even where a review rule would auto-accept the kind.
+  // PA-AC-3: a propose-level write of a confirmed decision stays proposed, even where a review rule
+  // auto-accepts confirmed decisions.
   it("stores a propose-level agent's decision as proposed even where a review rule auto-accepts decisions (PA-AC-3)", () => {
     const f = setup();
-    const RULE = JSON.stringify([{ kind: "decision", action: "auto-accept" }]);
+    const RULE = JSON.stringify([{ kind: "decision", confirmed_by_user: true, action: "auto-accept" }]);
     f.db
       .prepare(
         "INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, review_policy, created_at) VALUES (?, '_me', 'me', 'all', 'any', ?, ?)",
@@ -544,6 +545,7 @@ describe("writeEntry (SPEC v6 section 6)", () => {
       kind: "decision",
       title: "Use WAL mode",
       body: "Auto-accepted under the rule.",
+      confirmed_by_user: true,
       request_id: requestId(),
     } as never);
     if ("held" in control) throw new Error("unexpected hold");
@@ -555,6 +557,7 @@ describe("writeEntry (SPEC v6 section 6)", () => {
         kind: "decision",
         title: `Proposed in ${scope}`,
         body: "Written at propose level.",
+        confirmed_by_user: true,
         request_id: requestId(),
       } as never);
       expect("held" in result).toBe(false);

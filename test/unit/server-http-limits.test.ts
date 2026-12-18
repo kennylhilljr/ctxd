@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { format, inspect } from "node:util";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../../src/core/hash.js";
@@ -224,7 +225,10 @@ describe("rejected secrets (TS-AC-2)", () => {
 
     for (const spy of spies) {
       for (const call of spy.mock.calls) {
-        for (const arg of call as unknown[]) expect(String(arg)).not.toContain(secret);
+        // Render the way Node's console would, plus a deep inspect, so a secret inside a logged object is caught too.
+        const args = call as unknown[];
+        expect(format(...args)).not.toContain(secret);
+        for (const arg of args) expect(typeof arg === "string" ? arg : inspect(arg, { depth: null })).not.toContain(secret);
       }
     }
 
