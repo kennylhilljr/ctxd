@@ -8,7 +8,7 @@
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
 | **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Replication](PRD-replication-v8.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md) |
 | **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 3.1, 7.7 (signing on a node that has signed), 9.1 (R7) and 13 (`features`); detail in [LLD: Configuration](../../lld/LLD-configuration-v3.md) and [LLD: Replication](../../lld/LLD-replication-v6.md) 7.7 |
-| **Acceptance tests** | [Test plan v11](../../test/test-plan-v11.md), FF section |
+| **Acceptance tests** | [Test plan v12](../../test/test-plan-v12.md), FF section |
 | **Parent requirements elaborated** | FR-57; NFR-11 |
 
 ## Changes in v4
@@ -84,7 +84,7 @@ ctxd runs inside my daily work: hooks fire in every Claude Code and Codex sessio
 
 ## 6. Acceptance criteria
 
-> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v11.md).
+> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v12.md).
 
 | ID | EARS pattern | Acceptance criterion | Traces to |
 |---|---|---|---|
