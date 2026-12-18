@@ -161,11 +161,13 @@ export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: 
     if (checkpointBusy) {
       console.error(`${prefix}: raw outgoing peer tokens removed from the database; the database file is cleaned at SQLite's next checkpoint (another process held it open).`);
     }
-    if (failed.length > 0) {
-      console.error(`${prefix}: could not move the outgoing token for peer(s) ${failed.join(", ")} into the keychain; it stays in the database until a later run succeeds (ctxd doctor reports it meanwhile).`);
+    if (cleared.length > 0) {
+      console.error(
+        `${prefix}: could not move the outgoing token for peer(s) ${cleared.join(", ")} into the keychain, so it was removed from the database and ctxd will not pull from them. Once the keychain is available, run ctxd node add-peer <name> <url> --role <role> --token <token> for each.`,
+      );
     }
   } catch (err) {
-    console.error(`${prefix}: outgoing peer token migration skipped: ${err instanceof Error ? err.message : String(err)}. A raw outgoing token may stay in the database until a later ctxd server, sync, node, pool enroll or backup run succeeds; ctxd doctor reports it meanwhile.`);
+    console.error(`${prefix}: outgoing peer token migration skipped (${err instanceof Error ? err.message : String(err)}); a raw token left in the database is never used, ctxd doctor reports it meanwhile, and the next ctxd server, sync, node, pool enroll or backup run retries.`);
   }
   if (dataDir) {
     const { failed } = scrubPendingTransferTokens(dataDir);

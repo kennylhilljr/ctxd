@@ -240,6 +240,20 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(errors.join("\n")).toMatch(/node-b.*removed from the database.*ctxd node add-peer/s);
     expect(errors.join("\n")).not.toContain(TOKEN);
   });
+
+  it("never tells the user a cleared token stays in the database (#78, #139)", () => {
+    // A stale merge once restored the pre-#78 message, which claimed the raw token was kept.
+    const f = fixture();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
+    migratePeerOutgoingTokensQuietly(f.db, "ctxd sync", undefined, fakeKeychain(true).opts);
+    const logged = errors.join("\n");
+    expect(storedToken(f.db, "node-b")).toBeNull();
+    expect(logged).toContain("ctxd will not pull from them");
+    expect(logged).not.toMatch(/stays in the database/);
+    f.db.close();
+  });
 });
 
 describe("a SQLite failure during the migration is surfaced, not only logged (#111)", () => {
@@ -261,6 +275,8 @@ describe("a SQLite failure during the migration is surfaced, not only logged (#1
     const logged = stderr.mock.calls.map((c) => String(c[0])).join("\n");
     expect(logged).toContain("database or disk is full");
     expect(logged).toContain("ctxd doctor");
+    // #78: a raw value is never used as a token, so the message says so alongside the #111 pointer.
+    expect(logged).toContain("a raw token left in the database is never used");
     expect(logged).not.toContain(TOKEN);
     expect(storedToken(f.db, "node-b")).toBe(TOKEN);
 
