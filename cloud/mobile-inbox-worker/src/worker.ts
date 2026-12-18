@@ -4,9 +4,10 @@
  * phone clients, outbound-pull-only for the hub: this file never reaches back into the home
  * network, and the hub's own token here can only pull and delete, never read ctxd's store.
  *
- * Minimal local types stand in for @cloudflare/workers-types (a devDependency here, not
- * installed by this file's own type-checking -- this project is outside ctxd's root
- * tsconfig.json, which only includes src/**\/*.ts).
+ * Minimal local D1 types keep this file self-contained, so the tests in test/worker.test.ts can
+ * stub D1 without a Cloudflare runtime. This project is outside ctxd's root tsconfig.json (which
+ * only includes src/**\/*.ts): `npm run typecheck` here checks it against
+ * @cloudflare/workers-types, and the root `npm test` runs its tests.
  */
 
 interface D1Result<T> {
