@@ -133,6 +133,7 @@ describe("runInboxPull", () => {
     expect(rejection.code).toBe("INBOX_SCOPE_EXCLUDED");
   });
 
+  // MI-AC-3
   it("rejects an entry that fails schema validation, and still acks it so it doesn't jam the queue", async () => {
     const f = setup();
     const transport = new FakeInboxTransport();
