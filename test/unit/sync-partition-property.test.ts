@@ -597,10 +597,18 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
       { kind: "claim", node: 1, pick: 0 }, // beta reclaims task-0, naming alpha's claim as parent
       { kind: "claim", node: 0, pick: 0 }, // alpha renews, also naming its own claim as parent
     ]);
-    const [alpha, beta] = nodes as [SimNode, SimNode, SimNode];
-    const row = alpha.db.prepare("SELECT state, holder FROM leases WHERE task_id = ?").get(taskIds[0]) as { state: string; holder: string };
-    // Beta's reclaim was made before alpha's renewal, so the earlier continuation (Spec 7.4) wins.
+    const [alpha] = nodes as [SimNode, SimNode, SimNode];
+    const claims = alpha.db
+      .prepare("SELECT hlc, client_id, parent_revs FROM events WHERE entry_id = ? AND part = 'claim' AND op = 'claim' ORDER BY hlc")
+      .all(taskIds[0]) as { hlc: string; client_id: string; parent_revs: string }[];
+    const first = claims.find((c) => c.parent_revs === "[]")!;
+    const continuations = claims.filter((c) => c.parent_revs === JSON.stringify([first.hlc]));
+    expect(continuations).toHaveLength(2); // beta's reclaim and alpha's renewal: a fork at alpha's claim
+    const row = alpha.db.prepare("SELECT state, holder, claim_hlc FROM leases WHERE task_id = ?").get(taskIds[0]) as { state: string; holder: string; claim_hlc: string };
+    // The earlier continuation wins (Spec 7.4). Which one is earlier depends on the two nodes'
+    // clocks (they can share a millisecond), so it is read from the events, not assumed.
     expect(row.state).toBe("active");
-    expect(row.holder).toBe(beta.humanId);
+    expect(row.claim_hlc).toBe(continuations[0]!.hlc);
+    expect(row.holder).toBe(continuations[0]!.client_id);
   });
 });

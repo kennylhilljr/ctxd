@@ -119,7 +119,7 @@ A **fork** is two claims naming the same parent. It happens when a node that has
 |---|---|
 | No lease row for the task, `parentRevs` empty | Fast-forward: a fresh claim |
 | `parentRevs` names the current lease's `claim_hlc` | Fast-forward: a renewal, take-over or reclaim of the current lease |
-| `parentRevs` empty while a lease row exists | Concurrent with the whole history: the earliest `claim_hlc` the task has ever had wins (`earliest_claim_hlc`, Spec 7.4) |
+| `parentRevs` empty (or naming more than one claim, which no current client writes) while a lease row exists | Concurrent with the whole history: the earliest `claim_hlc` the task has ever had wins (`earliest_claim_hlc`, Spec 7.4) |
 | `parentRevs` names a claim this node has not applied | Deferred (`materialized = 0`) and decided again whenever another event for the task materializes, the same as a release whose target has not arrived. Pull order (Spec 7.1) delivers each origin in order, not causal order across origins, so judging it before its parent arrives could pick the wrong side of a fork, and a decided fork is never revisited |
 | `parentRevs` names an applied claim on the current lineage that already has a different child | A fork: the incoming claim wins only if its `claim_hlc` is earlier than that child's. The winner becomes the lease; the evicted head is recorded in `entry_siblings` with reason `lost`, as for any lost claim |
 | `parentRevs` names an applied claim not on the current lineage | That branch already lost a fork, so the incoming claim loses too and is recorded as `lost` |
