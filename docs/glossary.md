@@ -24,7 +24,7 @@
 | Part | One independently versioned piece of an entry: content, status, relations, claim, meta or embedding | [LLD: Data model](lld/LLD-data-model-v1.md) 4 |
 | Path | A stable `ctxd://<scope>/<folder>/<file>` address for every entry and folder | [LLD: Data model](lld/LLD-data-model-v1.md) 4.2 |
 | Persona pool | A named set of scope grants shared by the agents assigned to it | [Persona pools and access](prd/components/PRD-pools-access-v4.md) |
-| Persona token | A token that fixes which pools a session may use | [LLD: MCP server](lld/LLD-mcp-server-v2.md) 8.4 |
+| Persona token | A token that fixes which pools a session may use | [LLD: MCP server](lld/LLD-mcp-server-v3.md) 8.4 |
 | Purge | The one operation that erases content and rewrites stored events, everywhere | [LLD: Context hygiene](lld/LLD-context-hygiene-v1.md) 7.6.6 |
 | Quarantine | Hiding one source's changes over a time window as a batch, for revert or release | [LLD: Context hygiene](lld/LLD-context-hygiene-v1.md) 7.6.2 |
 | Scope | A project or area of life; every entry belongs to exactly one | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
@@ -44,7 +44,7 @@
 | EARS | Easy Approach to Requirements Syntax: ubiquitous, event-driven, state-driven, unwanted-behavior, optional-feature and complex patterns | [SDD standard](standards/spec-driven-development-v1.md) |
 | Gate | A human approval point: Gate 1 spec, Gate 2 HLD, Gate 3 LLD and contracts | [SDD standard](standards/spec-driven-development-v1.md) |
 | Given/When/Then | Gherkin (BDD) notation; an accepted alternative to EARS when criteria run as BDD scenarios | [SDD standard](standards/spec-driven-development-v1.md) |
-| HLD | High-level design for the whole system; here, the Spec | [Spec v10](spec/SPEC-v10.md) |
+| HLD | High-level design for the whole system; here, the Spec | [Spec v11](spec/SPEC-v11.md) |
 | Layer | One level of the document stack, L0 vision to L6 code and evidence | [Doc map](README.md) |
 | LLD | Low-level design for one component | [lld/](lld/) |
 | Persona | A named, scoped role an agent plays when it writes or reviews a section | [Persona standard](standards/agent-personas-v1.md) |

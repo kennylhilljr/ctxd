@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Spec v11: open issues settled by the build, client facts confirmed ([#179](https://github.com/kennylhilljr/ctxd/issues/179))
+
+Spec v11 marks open issues 1, 2, 3, 9, 12, 13 and 14 resolved, each with a source. 3, 12 and 14 cite what M5 and M6 built and decided. 1, 2, 9 and 13 cite the Codex source at `rust-v0.145.0` and the Claude Code documentation. The confirmed facts show the Codex adapter misses `source` on SessionStart and `stop_hook_active` on Stop, that Codex PostCompact output never reaches the model (SessionStart `compact` covers it), and that Codex skips `async` hooks except on SessionEnd; those corrections are [#232](https://github.com/kennylhilljr/ctxd/issues/232). LLD MCP server v3 replaces the launcher's "verify" note on the working directory with both clients' confirmed behavior. The other open items now name the issue that owns them (#156, #157, #164).
+
 ### Tests: filesystem view and mirror ([#177](https://github.com/kennylhilljr/ctxd/issues/177))
 
 New tests assert that `ctxd tree ctxd://_me` at depth 2 lists the preference, convention, lesson, skill and journal folders; that an agent in two pools lists `ctxd://` under each persona and sees only that persona's scopes plus `_me`; that a status edit in the mirror is an event authored by the human client; that a local write always derives a slug inside the grammar (a supplied `slug` is ignored) and that the local materialize refuses a bad one; that the import's move of a new mirror file refuses a canonical path outside the mirror; and that a write or a rename through a symbolic link inside the mirror is refused, leaving the link's target untouched. [Test plan v13](docs/test/test-plan-v13.md) marks FS-AC-2, FS-AC-7, FS-AC-9 and FS-AC-10 Covered. FS-AC-1 stays Partial: `ctxd tree` prints no folder summaries and has no `-L` ([#230](https://github.com/kennylhilljr/ctxd/issues/230)).
