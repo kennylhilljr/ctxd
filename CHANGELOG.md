@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd doctor` warns, not fails, on an unbound peer ([#138](https://github.com/kennylhilljr/ctxd/issues/138))
+
+`ctxd doctor` checks now have a warning level: a check printed as `WARN` is shown but does not make doctor exit 1. The "peer binding" check uses it, so an active unbound peer (added with `--insecure-unbound`) prints `WARN peer binding: ...` instead of `FAIL`, as RP-20 requires: an unbound peer keeps syncing and is flagged as a warning. Before, a deliberately unbound pair kept `ctxd doctor` failing for good, which could hide real failures behind it. Every other check is unchanged. Design: [LLD: Operations v5](docs/lld/LLD-operations-v5.md) 12.
+
 ### `ctxd status` warns about an unbound peer ([#136](https://github.com/kennylhilljr/ctxd/issues/136))
 
 `ctxd status` now prints a `warning:` line naming every active peer that is not key-bound, with the same text as `ctxd sync` and a pointer to `ctxd doctor`. Before, `ctxd node add-peer`, `ctxd sync`, `ctxd server` startup and `ctxd doctor` reported an unbound peer but `ctxd status` did not. Bound and revoked peers are not listed, and the one-line `ctxd statusline` is unchanged. Design: [LLD: Replication v7](docs/lld/LLD-replication-v7.md) 7.7.

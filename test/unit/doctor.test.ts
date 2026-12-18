@@ -316,3 +316,32 @@ describe("runDoctor keeps every check (#139)", () => {
     db.close();
   });
 });
+
+describe("doctor warnings do not fail the run (#138)", () => {
+  // RP-20 / RP-AC-20: an active unbound peer keeps syncing and is reported as a warning in
+  // ctxd doctor, so a deliberately unbound pair must not keep doctor exiting 1.
+  it("RP-AC-20: prints an unbound peer as WARN and does not count it toward the exit code", async () => {
+    // Imported here so the declarations above keep the line numbers the test plan links to.
+    const { checkPeerBinding, formatDoctorCheck, isDoctorFailure } = await import("../../src/cli/doctor.js");
+    const dataDir = tmpDataDir();
+    const db = freshDb(dataDir);
+    db.prepare(
+      "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at) VALUES (?, 'node-c', 'http://127.0.0.1:9', 'home', 'h', '2026-01-01T00:00:00Z')",
+    ).run(randomUUID());
+    const check = checkPeerBinding(db);
+    expect(check).toMatchObject({ name: "peer binding", ok: false, warning: true });
+    expect(check.detail).toContain("node-c");
+    expect(formatDoctorCheck(check)).toMatch(/^WARN peer binding: /);
+    expect(isDoctorFailure(check)).toBe(false);
+    db.close();
+  });
+
+  it("still fails on a check that is not ok and not a warning", async () => {
+    const { formatDoctorCheck, isDoctorFailure } = await import("../../src/cli/doctor.js");
+    const failed = { name: "sync rejections", ok: false, detail: "x" };
+    expect(formatDoctorCheck(failed)).toBe("FAIL sync rejections: x");
+    expect(isDoctorFailure(failed)).toBe(true);
+    expect(isDoctorFailure({ name: "bind addresses", ok: true, detail: "y" })).toBe(false);
+    expect(formatDoctorCheck({ name: "bind addresses", ok: true, detail: "y" })).toBe("OK   bind addresses: y");
+  });
+});

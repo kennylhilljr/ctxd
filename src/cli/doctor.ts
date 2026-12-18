@@ -1,7 +1,8 @@
 /**
  * `ctxd doctor` (SPEC v8 section 12, PRD-trust-safety-v4 TS-17): the seven checks the spec lists
  * for diagnosing a node, each read-only. Printed as one line per check so a human can scan it;
- * exit code is 0 only if every check passes.
+ * exit code is 0 only if every check passes. A check marked `warning` is shown as WARN when it is
+ * not ok but does not count toward the exit code (#138).
  *
  * "Last sync age" (one of the spec's own bullets, under peer reachability): W3 closes this,
  * using `peers.last_synced_at` (already recorded per peer by a successful pull) rather than
@@ -34,6 +35,19 @@ export interface DoctorCheck {
   name: string;
   ok: boolean;
   detail: string;
+  /** When set and `ok` is false, the check is printed as WARN and does not fail `ctxd doctor` (#138). */
+  warning?: boolean;
+}
+
+/** Whether a check makes `ctxd doctor` exit 1: not ok and not a warning. */
+export function isDoctorFailure(check: DoctorCheck): boolean {
+  return !check.ok && !check.warning;
+}
+
+/** One output line per check: OK, WARN (not ok, warning only) or FAIL. */
+export function formatDoctorCheck(check: DoctorCheck): string {
+  const label = check.ok ? "OK  " : check.warning ? "WARN" : "FAIL";
+  return `${label} ${check.name}: ${check.detail}`;
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -213,11 +227,16 @@ export function checkSyncRejections(db: Database.Database): DoctorCheck {
   };
 }
 
-/** Peers added without --node-id/--public-key (#69): nothing ties their unsigned events to them. */
+/**
+ * Peers added without --node-id/--public-key (#69): nothing ties their unsigned events to them.
+ * A warning, not a failure (RP-20, RP-AC-20, #138): an unbound peer keeps syncing, and a
+ * deliberately unbound legacy pair (`--insecure-unbound`) must not keep doctor failing for good,
+ * which would hide real failures behind it.
+ */
 export function checkPeerBinding(db: Database.Database): DoctorCheck {
   const unbound = unboundPeers(db);
   if (unbound.length === 0) return { name: "peer binding", ok: true, detail: "every peer is key-bound" };
-  return { name: "peer binding", ok: false, detail: unboundPeerWarning(unbound) };
+  return { name: "peer binding", ok: false, warning: true, detail: unboundPeerWarning(unbound) };
 }
 
 /**
@@ -292,10 +311,6 @@ export async function run(argv: string[]): Promise<number> {
   const checks = await runDoctor(db, config, { configPath, dataDir });
   db.close();
 
-  let allOk = true;
-  for (const check of checks) {
-    console.log(`${check.ok ? "OK  " : "FAIL"} ${check.name}: ${check.detail}`);
-    if (!check.ok) allOk = false;
-  }
-  return allOk ? 0 : 1;
+  for (const check of checks) console.log(formatDoctorCheck(check));
+  return checks.some(isDoctorFailure) ? 1 : 0;
 }
