@@ -27,9 +27,9 @@ const scratch: string[] = [];
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
 beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); vi.spyOn(console, "error").mockImplementation(() => {}); });
 
-function fixture() {
+function fixture(opts: { memoryMain?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ctxd-sealed-signing-")); scratch.push(root);
-  const db = openDatabase(join(root, "ctxd.db"), { create: true });
+  const db = openDatabase(opts.memoryMain ? ":memory:" : join(root, "ctxd.db"), { create: true });
   const nodeId = newId(); const clientId = newId(); const poolId = newId();
   const now = new Date().toISOString();
   db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'node-a', 'home', ?)").run(nodeId, now);
@@ -285,5 +285,18 @@ describe("a peer that pinned this node's main key, for sealed writes (#141, TS-1
     const peer = boundPeer(f.nodeId, rootKey(f.root, f.nodeId), cutoff!.first_signed_seq);
     for (const event of unsigned) expect(() => verifyOn(peer, event)).not.toThrow();
     expect(() => verifyOn(peer, sealed)).not.toThrow();
+  });
+
+  it("a main database in memory: sealed writes sign with the in-process node key, and the pool reopens after one (#141)", () => {
+    const f = fixture({ memoryMain: true });
+    const key = new FileEventKeyProvider(":memory:").keyPair(f.nodeId).publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const peer = boundPeer(f.nodeId, key);
+    f.write("private-a", on());
+    expect(pinOf(f.db, f.nodeId)?.public_key).toBe(key);
+    expect(() => f.write("private-a", undefined)).not.toThrow();
+    expect(() => f.store.withPool(f.poolId, () => undefined)).not.toThrow();
+    const sealed = f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId));
+    expect(() => verifyOn(peer, sealed)).not.toThrow();
+    expect(existsSync(join(f.root, "sealed", "node.ed25519.pem"))).toBe(false);
   });
 });
