@@ -132,6 +132,48 @@ function isPinned(db: Database.Database, nodeId: string): boolean {
   return db.prepare("SELECT 1 FROM node_keys WHERE node_id = ?").get(nodeId) !== undefined;
 }
 
+/**
+ * A node's own signature cutoff (the origin seq of its first signed event), signed with its key, as
+ * `POST /v1/pull` serves it (#113, LLD replication 7.7). A puller that binds the node verifies it
+ * against the pinned key and accepts the node's own unsigned events below it.
+ */
+export interface SigningCutoff {
+  node: string;
+  first_signed_seq: number;
+  signature: string;
+}
+
+function signingCutoffBytes(nodeId: string, firstSignedSeq: number): Buffer {
+  return Buffer.from(canonicalJson({ purpose: "ctxd signing cutoff v1", node: nodeId, firstSignedSeq }));
+}
+
+/** This node's signed signature cutoff, or undefined when it has never signed (no key pinned for it here). */
+export function signingCutoffAttestation(
+  db: Database.Database,
+  nodeId: string,
+  provider: EventKeyProvider = new FileEventKeyProvider(databasePath(db)),
+): SigningCutoff | undefined {
+  const pinned = db.prepare("SELECT public_key, first_signed_seq FROM node_keys WHERE node_id = ?").get(nodeId) as { public_key: string; first_signed_seq: number } | undefined;
+  if (!pinned) return undefined;
+  const keys = provider.keyPair(nodeId);
+  if (keys.publicKey.export({ type: "spki", format: "der" }).toString("base64") !== pinned.public_key) return undefined;
+  const signature = sign(null, signingCutoffBytes(nodeId, pinned.first_signed_seq), keys.privateKey).toString("base64");
+  return { node: nodeId, first_signed_seq: pinned.first_signed_seq, signature };
+}
+
+/** True when `value` is a well-formed signing cutoff for `nodeId` whose signature verifies against `publicKey` (base64 SPKI DER). */
+export function verifySigningCutoff(publicKey: string, nodeId: string, value: unknown): value is SigningCutoff {
+  if (value === null || typeof value !== "object") return false;
+  const { node, first_signed_seq: seq, signature } = value as Record<string, unknown>;
+  if (node !== nodeId || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 || typeof signature !== "string") return false;
+  try {
+    const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), type: "spki", format: "der" });
+    return verify(null, signingCutoffBytes(nodeId, seq), key, Buffer.from(signature, "base64"));
+  } catch {
+    return false;
+  }
+}
+
 export function pinPublicKey(db: Database.Database, nodeId: string, publicKey: string, firstSignedSeq: number): void {
   const existing = db.prepare("SELECT public_key FROM node_keys WHERE node_id = ?").get(nodeId) as { public_key: string } | undefined;
   if (existing && existing.public_key !== publicKey) throw new Error(`Public key changed for node ${nodeId}`);

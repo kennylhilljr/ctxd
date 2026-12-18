@@ -159,7 +159,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     console.error(`ctxd node: note: events ${name} signs are refused while it is unbound (no key is pinned for it). ${oldFlowAdvice(db)}`);
   } else {
     if (opts.signing === false && !localNodeHasSigned(db)) console.error(signingOffWarning());
-    console.error(`ctxd node: note: ${name}'s events from before it signed are refused from it (#113). To pair with a node that has unsigned history, use the old flow instead. ${oldFlowAdvice(db)}`);
+    console.error(`ctxd node: note: ${name}'s own events from before it signed are accepted from it once it reports its signed cutoff on a pull (both nodes need this version); unsigned events it relays from other nodes are refused, so bind each node with unsigned history directly to receive that history (#113).`);
   }
   return 0;
 }

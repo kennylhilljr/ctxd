@@ -7,7 +7,7 @@ import { servePull, pullFromPeer, recordServedThrough, type PullRequest } from "
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import type { SealedPoolStore } from "../sealed/store.js";
 import { isFlagOn } from "../config/flags.js";
-import { FileEventKeyProvider } from "../security/event-signatures.js";
+import { FileEventKeyProvider, signingCutoffAttestation } from "../security/event-signatures.js";
 import { FileEncryptionKeyProvider } from "../sealed/encryptionKeys.js";
 import { fetchWrappedKey, requestKeyTransfer, type SignedPrekey } from "../sealed/keyTransfer.js";
 import { CtxdError } from "../core/errors.js";
@@ -101,6 +101,9 @@ async function handleRequest(
     const authenticatedNode = auth.remoteNodeId ?? "";
     const response = servePull(db, auth.peerRole, { node: authenticatedNode, vector: body.vector, limit: body.limit }, sealedKeys, sealedStore);
     recordServedThrough(db, auth.peerId, response.through);
+    // This node's own signed signature cutoff, so a peer that binds it accepts its unsigned events from before it signed (#113).
+    const signing = signingCutoffAttestation(db, nodeId);
+    if (signing) response.signing = signing;
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(response));
     return;
   }
