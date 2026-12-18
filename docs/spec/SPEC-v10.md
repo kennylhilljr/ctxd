@@ -46,7 +46,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 10.2 to 10.7 | Tailscale exposure, detectors, review rules, access evaluation, sealed pools (and key transfer), traversal | [LLD: Security and access](../lld/LLD-security-access-v1.md) |
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md) |
 | 12 | Operations, mirror and import, native skill sync | [LLD: Operations](../lld/LLD-operations-v4.md); procedures in [runbooks](../runbooks/) |
-| 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v1.md) |
+| 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v2.md) |
 | 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v2.md) |
 | 15, 16 | Repository layout, open issues | This document |
 | 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v1.md) |

@@ -239,6 +239,8 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(storedToken(f.db, "node-b")).toBeNull();
     expect(errors.join("\n")).toMatch(/node-b.*removed from the database.*ctxd node add-peer/s);
     expect(errors.join("\n")).not.toContain(TOKEN);
+    // A stale merge once restored the pre-#78 wording, which claimed the token was kept (#139).
+    expect(errors.join("\n")).not.toMatch(/stays in the database/);
   });
 });
 
@@ -261,6 +263,8 @@ describe("a SQLite failure during the migration is surfaced, not only logged (#1
     const logged = stderr.mock.calls.map((c) => String(c[0])).join("\n");
     expect(logged).toContain("database or disk is full");
     expect(logged).toContain("ctxd doctor");
+    // #78: a raw value is never used as a token, so the message says so alongside the #111 pointer.
+    expect(logged).toContain("a raw token left in the database is never used");
     expect(logged).not.toContain(TOKEN);
     expect(storedToken(f.db, "node-b")).toBe(TOKEN);
 

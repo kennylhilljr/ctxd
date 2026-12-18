@@ -213,6 +213,13 @@ export function checkSyncRejections(db: Database.Database): DoctorCheck {
   };
 }
 
+/** Peers added without --node-id/--public-key (#69): nothing ties their unsigned events to them. */
+export function checkPeerBinding(db: Database.Database): DoctorCheck {
+  const unbound = unboundPeers(db);
+  if (unbound.length === 0) return { name: "peer binding", ok: true, detail: "every peer is key-bound" };
+  return { name: "peer binding", ok: false, detail: unboundPeerWarning(unbound) };
+}
+
 /**
  * Outgoing peer tokens still stored raw in the database (#111): an earlier version wrote them so,
  * and the startup migration that moves them into the keychain can fail on a SQLite error and only

@@ -297,3 +297,22 @@ describe("checkSyncRejections (#74)", () => {
     db.close();
   });
 });
+
+describe("runDoctor keeps every check (#139)", () => {
+  // A stale branch squash-merged over main once deleted the "peer binding" check (#126) while adding
+  // "peer tokens at rest" (#111). Running the whole doctor guards the list, not only each function.
+  it("reports peer binding (#69) and peer tokens at rest (#111) in one run", async () => {
+    // Imported here so the declarations above keep the line numbers the test plan links to.
+    const { runDoctor } = await import("../../src/cli/doctor.js");
+    const dataDir = tmpDataDir();
+    const db = freshDb(dataDir);
+    const config = configSchema.parse({ node: { name: "n", role: "home" } });
+    const execFile = (() => "FileVault is On.\n") as unknown as typeof import("node:child_process").execFileSync;
+    const checks = await runDoctor(db, config, { configPath: join(dataDir, "config.toml"), dataDir, home: tmpDataDir(), execFile });
+    const names = checks.map((c) => c.name);
+    expect(names).toContain("peer binding");
+    expect(names).toContain("peer tokens at rest");
+    expect(checks.find((c) => c.name === "peer binding")).toMatchObject({ ok: true, detail: "every peer is key-bound" });
+    db.close();
+  });
+});
