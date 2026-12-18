@@ -246,6 +246,11 @@ describe("held writes and access requests (PA-14)", () => {
     expect(result.discarded).toEqual([b.ref]);
     expect(request(n, b.request).state).toBe("denied");
     expect(entriesIn(n, `_hold.${AGENT}`).map((e) => [e.title, e.status])).toEqual([["One", "proposed"], ["Two", "deleted"]]);
+    // The earlier denial is folded into the later one, so its held entry keeps its requested scope.
+    expect(n.db.prepare("SELECT COUNT(*) AS n FROM access_requests WHERE state = 'denied'").get()).toEqual({ n: 1 });
+    expect(JSON.parse(request(n, b.request).held_entries)).toEqual([a.ref, b.ref]);
+    expect(request(n, b.request).attempts).toBe(2);
+    expect(showHold(n.db, AGENT).items.map((i) => [i.ref, i.requested_scope])).toEqual([[a.ref, "private-a"]]);
   });
 
   it("refuses to decide a request twice", () => {
@@ -277,6 +282,13 @@ describe("ctxd hold promote, discard and adopt (PA-13)", () => {
     expectCode(() => promoteHeld(ctx(n, n.humanId), a.ref, `_hold.${AGENT}`), "VALIDATION");
     expectCode(() => promoteHeld(ctx(n, n.humanId), a.ref, "_system"), "VALIDATION");
     expect(promoteHeld(ctx(n, n.humanId), a.ref, "notes", true).status).toBe("active");
+  });
+
+  it("promote keeps an entry already approved in the holding scope active", () => {
+    const n = makeNode();
+    const a = holdWrite(n, "Approved in place");
+    resolveEntry(ctx(n, n.humanId), a.ref);
+    expect(promoteHeld(ctx(n, n.humanId), a.ref, "notes").status).toBe("active");
   });
 
   it("promote refuses an entry that is not in a holding scope", () => {
@@ -416,17 +428,31 @@ describe("hold replication (PA-13)", () => {
     expect(entriesIn(roaming, "notes").map((e) => e.title)).toEqual(["Held note"]);
   });
 
+  it("a node with a holding scope from before 10.5.1 (random id) skips a peer's scope_create for the same name instead of failing", () => {
+    const [a, b] = twoNodes("home");
+    const legacyId = newId();
+    b.db.prepare("INSERT INTO scopes (scope_id, name, kind, owner, replication, vendor_policy, created_at) VALUES (?, ?, 'hold', ?, 'home', 'any', ?)").run(legacyId, `_hold.${AGENT}`, b.agentId, now());
+    holdWrite(a, "Held on A");
+    const res = servePull(a.db, "home", { node: b.nodeId, vector: {}, limit: 500 });
+    const acl = res.events.filter((e) => "op" in e && e.op === "acl");
+    expect(acl).toHaveLength(1);
+    for (const event of acl) expect(() => applyEvent(b.db, event as never)).not.toThrow();
+    expect(b.db.prepare("SELECT scope_id FROM scopes WHERE name = ?").all(`_hold.${AGENT}`)).toEqual([{ scope_id: legacyId }]);
+  });
+
   type Op =
     | { kind: "hold"; title: string }
     | { kind: "promote"; node: 0 | 1; pick: number; approve: boolean }
     | { kind: "discard"; node: 0 | 1; pick: number }
-    | { kind: "sync"; from: 0 | 1 };
+    | { kind: "sync"; from: 0 | 1 }
+    | { kind: "decide"; decision: "allow" | "grant" | "pool" | "deny"; discard: boolean };
 
   const opArb: fc.Arbitrary<Op> = fc.oneof(
     fc.record({ kind: fc.constant("hold" as const), title: fc.constantFrom("Alpha", "Beta", "Gamma") }),
     fc.record({ kind: fc.constant("promote" as const), node: fc.constantFrom(0 as const, 1 as const), pick: fc.nat(5), approve: fc.boolean() }),
     fc.record({ kind: fc.constant("discard" as const), node: fc.constantFrom(0 as const, 1 as const), pick: fc.nat(5) }),
     fc.record({ kind: fc.constant("sync" as const), from: fc.constantFrom(0 as const, 1 as const) }),
+    fc.record({ kind: fc.constant("decide" as const), decision: fc.constantFrom("allow" as const, "grant" as const, "pool" as const, "deny" as const), discard: fc.boolean() }),
   );
 
   it("two home nodes promoting and discarding held entries while partitioned converge once healed", () => {
@@ -436,11 +462,21 @@ describe("hold replication (PA-13)", () => {
         const vectors = new Map<string, Record<string, number>>();
         for (const op of ops) {
           if (op.kind === "hold") {
-            holdWrite(nodes[0], op.title);
+            // Held, or direct once a grant or pool decision let the agent in.
+            writeEntry(ctx(nodes[0], nodes[0].agentId), { scope: "private-a", kind: "note", title: op.title, body: `${op.title} body.`, request_id: newId() } as never);
             continue;
           }
           if (op.kind === "sync") {
             pull(nodes[op.from], nodes[1 - op.from] as Node, vectors);
+            continue;
+          }
+          if (op.kind === "decide") {
+            // Requests open on the node the agent wrote to (node 0); the decision's events replicate.
+            const open = nodes[0].db.prepare("SELECT request_id FROM access_requests WHERE state = 'open'").get() as { request_id: string } | undefined;
+            if (open) {
+              const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+              decideAccessRequest(ctx(nodes[0], nodes[0].humanId), open.request_id, op.decision, { expiresAt, discard: op.discard });
+            }
             continue;
           }
           const n = nodes[op.node];

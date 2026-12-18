@@ -798,6 +798,11 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
       // A scope name is a path segment in the Markdown mirror and part of every ref, so reject
       // one outside SCOPE_RE (issue 68) before the HLC guard records anything.
       if (!isValidScopeName(p.name)) throw new CtxdError("VALIDATION", `materialize: invalid scope name in scope_create for ${e.entryId}`);
+      // A holding scope created before LLD security and access v2 (10.5.1) has a random id and
+      // never replicated, so this node may already hold the name under another id. That local
+      // scope stays as it is and this create is a no-op here (scopes.name is UNIQUE): the peer's
+      // held entries for the new id then wait unapplied, as every held entry did before 10.5.1.
+      if (p.kind === "hold" && db.prepare("SELECT 1 FROM scopes WHERE name = ? AND scope_id != ?").get(p.name, e.entryId)) return;
       // Deterministic, name-derived scope_id (core/ids.ts) means two nodes creating the same
       // name while partitioned already agree on the id, so there is nothing to guard about
       // *which* create wins; the declared fields (replication, vendor_policy) still need one,
@@ -866,16 +871,33 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
     // row itself is local metadata opened by the write path, so on a node that never saw the
     // request this is a no-op; replaying it (rebuild) is a no-op too, since only an open row
     // changes. UNIQUE (client_id, scope_id, state) allows one closed row per outcome, so an older
-    // request already closed the same way gives way to this one; the log keeps both decisions.
+    // request already closed the same way is folded into this one (its held entries, attempts and
+    // first attempt kept, so `ctxd hold show` still knows where those entries were headed).
     case "access_request_decide": {
       if (!ACCESS_REQUEST_STATES.has(p.state)) throw new CtxdError("VALIDATION", `materialize: invalid access request state ${JSON.stringify(p.state)}`);
       if (!aclGuardPasses(db, `access_request:${p.request_id}`, e.hlc)) return;
-      const row = db.prepare("SELECT client_id, scope_id FROM access_requests WHERE request_id = ? AND state = 'open'").get(p.request_id) as
-        | { client_id: string; scope_id: string }
-        | undefined;
+      type RequestRow = { request_id: string; client_id: string; scope_id: string; held_entries: string; attempts: number; first_at: string };
+      const columns = "request_id, client_id, scope_id, held_entries, attempts, first_at";
+      const row = db.prepare(`SELECT ${columns} FROM access_requests WHERE request_id = ? AND state = 'open'`).get(p.request_id) as RequestRow | undefined;
       if (!row) return;
-      db.prepare("DELETE FROM access_requests WHERE client_id = ? AND scope_id = ? AND state = ? AND request_id != ?").run(row.client_id, row.scope_id, p.state, p.request_id);
-      db.prepare("UPDATE access_requests SET state = ?, decided_at = ? WHERE request_id = ?").run(p.state, createdAt, p.request_id);
+      const older = db
+        .prepare(`SELECT ${columns} FROM access_requests WHERE client_id = ? AND scope_id = ? AND state = ? AND request_id != ?`)
+        .get(row.client_id, row.scope_id, p.state, p.request_id) as RequestRow | undefined;
+      let { held_entries: held, attempts, first_at: firstAt } = row;
+      if (older) {
+        held = JSON.stringify([...new Set([...(JSON.parse(older.held_entries) as string[]), ...(JSON.parse(row.held_entries) as string[])])]);
+        attempts += older.attempts;
+        if (older.first_at < firstAt) firstAt = older.first_at;
+        db.prepare("DELETE FROM access_requests WHERE request_id = ?").run(older.request_id);
+      }
+      db.prepare("UPDATE access_requests SET state = ?, decided_at = ?, held_entries = ?, attempts = ?, first_at = ? WHERE request_id = ?").run(
+        p.state,
+        createdAt,
+        held,
+        attempts,
+        firstAt,
+        p.request_id,
+      );
       return;
     }
     default:

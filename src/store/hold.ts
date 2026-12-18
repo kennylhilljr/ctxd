@@ -239,8 +239,8 @@ function setHeldStatus(ctx: WriteContext, allocSeq: () => number, held: HeldRow,
 
 /**
  * Copies one held entry into `target` and archives the original. Runs inside the caller's
- * transaction. The copy is `active` when approved now (or already approved in the holding scope
- * and moved by adopt), `proposed` otherwise; its origin names the held entry.
+ * transaction. The copy is `active` when approved now or already approved in the holding scope
+ * (`ctxd review --approve`), `proposed` otherwise; its origin names the held entry.
  */
 function moveHeld(ctx: WriteContext, allocSeq: () => number, held: HeldRow & { holdingName: string }, target: { id: string; name: string }, approve: boolean): Moved {
   const { db } = ctx;
@@ -250,7 +250,8 @@ function moveHeld(ctx: WriteContext, allocSeq: () => number, held: HeldRow & { h
   const heldRef = formatRef(held.holdingName, held.entry_id);
   const entryId = newId();
   const eventId = newId();
-  const status = approve ? "active" : "proposed";
+  const approved = approve || held.status === "active";
+  const status = approved ? "active" : "proposed";
   appendAndApply(ctx, allocSeq, {
     scopeId: target.id,
     entryId,
@@ -266,7 +267,7 @@ function moveHeld(ctx: WriteContext, allocSeq: () => number, held: HeldRow & { h
       summary: held.summary,
       tags: JSON.parse(held.tags) as string[],
       status,
-      approved: approve,
+      approved,
       significance: held.significance,
       confirmed_by_user: held.confirmed_by_user === 1,
       supersedes: null,
@@ -287,20 +288,19 @@ function moveHeld(ctx: WriteContext, allocSeq: () => number, held: HeldRow & { h
 /** `ctxd hold promote <ref> --to <scope> [--approve]` (PA-13). */
 export function promoteHeld(ctx: WriteContext, ref: string, to: string, approve = false): Moved {
   requireHuman(ctx.db, ctx.clientId, "Hold actions");
-  const held = loadHeld(ctx.db, ref);
   const target = targetScope(ctx.db, to);
-  return ctx.db.transaction(() => moveHeld(ctx, seqAllocator(ctx.db, ctx.nodeId), held, target, approve))();
+  return ctx.db.transaction(() => moveHeld(ctx, seqAllocator(ctx.db, ctx.nodeId), loadHeld(ctx.db, ref), target, approve))();
 }
 
 /** `ctxd hold discard <ref>` (PA-13). */
 export function discardHeld(ctx: WriteContext, ref: string): { ref: string } {
   requireHuman(ctx.db, ctx.clientId, "Hold actions");
-  const held = loadHeld(ctx.db, ref);
-  ctx.db.transaction(() => {
+  return ctx.db.transaction(() => {
+    const held = loadHeld(ctx.db, ref);
     setHeldStatus(ctx, seqAllocator(ctx.db, ctx.nodeId), held, "deleted");
     syncSignalsForScope(ctx.db, held.scope_id);
+    return { ref: formatRef(held.holdingName, held.entry_id) };
   })();
-  return { ref: formatRef(held.holdingName, held.entry_id) };
 }
 
 function findPool(db: Database.Database, name: string): string {
