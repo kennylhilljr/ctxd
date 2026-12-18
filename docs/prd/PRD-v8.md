@@ -6,7 +6,7 @@
 | **Owner** | Kenny Hill |
 | **Date** | 2026-10-20 |
 | **Supersedes** | [PRD v7](PRD-v7.md) |
-| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v2.md), [Replication](components/PRD-replication-v8.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md) |
+| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v8.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md) |
 | **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v10](../spec/SPEC-v10.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v1](../test/test-plan-v1.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
 ## Changes in v8
@@ -128,7 +128,7 @@ This parent PRD sets the product's goals, scope and cross-cutting requirements. 
 | [Hooks and agent lifecycle](components/PRD-hooks-v6.md) | **When agents read and write**: read moments R1 to R8, write moments W1 to W8 (including automatic journal entries), the Stop-hook nudge, per-client behavior, crash sweep, scope resolution, bypass, path guard, status line | FR-7, FR-8, FR-9, FR-27, FR-28 | HK- | 3, 8.1, 8.3, 9 | [Hooks](../lld/LLD-hooks-v1.md) |
 | [Claims and write intent](components/PRD-claims-v4.md) | Task claims, write intent, overlap policy, drift audit, stale-claim takeover, claim liveness | FR-17, FR-23 to FR-26 | CL- | 4, 7.4, 7.5, 8.2 | [Claims](../lld/LLD-claims-v1.md) |
 | [Trust and safety](components/PRD-trust-safety-v5.md) | Sanitization, capture filters, bypass, path guard, provenance, review queue and remembered approvals, tokens, vendor policy, network exposure, data at rest | FR-11, FR-12, FR-18, FR-21 | TS- | 6, 6.1, 9.9, 10 | [Write path](../lld/LLD-write-path-v1.md), [Security and access](../lld/LLD-security-access-v1.md) |
-| [Context hygiene](components/PRD-context-hygiene-v2.md) | Cleaning bad context: flag, quarantine and revert by source, scope rollback, purge, review-by dates, tidy | FR-37 to FR-41 | CH- | 4, 7.6, 8.2, 11, 13 | [Context hygiene](../lld/LLD-context-hygiene-v1.md) |
+| [Context hygiene](components/PRD-context-hygiene-v3.md) | Cleaning bad context: flag, quarantine and revert by source, scope rollback, purge, review-by dates, tidy | FR-37 to FR-41 | CH- | 4, 7.6, 8.2, 11, 13 | [Context hygiene](../lld/LLD-context-hygiene-v1.md) |
 | [Replication and offline work](components/PRD-replication-v8.md) | Per-machine replicas, scope replication, sync over Tailscale, per-part conflicts, idempotent retries, hub migration | FR-4, FR-13 to FR-15 | RP- | 4, 5, 7, 12 | [Replication](../lld/LLD-replication-v6.md) |
 | [Briefs and search](components/PRD-briefs-search-v5.md) | Detail tiers, brief contents and caps (including open signals, the skill catalog and journal highlights), lessons, interrupted-work wording, search scope and filters, tool footprint, agent ergonomics, semantic search | FR-2, FR-5, FR-6, FR-20, FR-56 | BS- | 8.2, 8.5, 11 | [Briefs and search](../lld/LLD-briefs-search-v1.md), [MCP tools contract](../contracts/mcp-tools-v1.md) |
 | [Filesystem view](components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing for agents and me, the editable Markdown mirror, import | FR-19, FR-43 to FR-45 | FS- | 4.2, 8.2, 12.1, 13 | [Data model](../lld/LLD-data-model-v1.md) 4.2, [Operations](../lld/LLD-operations-v2.md) 12.1 |
@@ -162,7 +162,7 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
   - **Any agent or I can flag an entry**, which pulls it from briefs at once.
   - **I can quarantine everything a misbehaving agent or session wrote**, then revert it or release it.
   - **I can roll a project back to a point in time.**
-  - **I can purge content for real** when it must not survive anywhere ([Context hygiene](components/PRD-context-hygiene-v2.md)).
+  - **I can purge content for real** when it must not survive anywhere ([Context hygiene](components/PRD-context-hygiene-v3.md)).
 
 ### 6.4 At a glance: memory, journal, skills and browsing
 
@@ -211,11 +211,11 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | FR-34 | Global `_me` readable by every agent; optional `_me.<pool>` profiles | P0 | [Pools](components/PRD-pools-access-v4.md) |
 | FR-35 | Each session assumes exactly one persona through a persona token, chosen from local bindings or `CTXD_POOL`; enforced on every call | P0 | [Pools](components/PRD-pools-access-v4.md) |
 | FR-36 | Temporary, expiring grants | P1 | [Pools](components/PRD-pools-access-v4.md) |
-| FR-37 | Flag entries as wrong, stale, duplicate or unsafe, by any agent or me; flagged entries leave briefs immediately | P0 | [Hygiene](components/PRD-context-hygiene-v2.md) |
-| FR-38 | Quarantine by agent, session, time window and scope; revert or release, entirely or per entry | P1 | [Hygiene](components/PRD-context-hygiene-v2.md) |
-| FR-39 | Scope rollback to a point in time | P1 | [Hygiene](components/PRD-context-hygiene-v2.md) |
-| FR-40 | Purge: real erasure on every machine, including history and indexes, leaving an audited stub | P0 | [Hygiene](components/PRD-context-hygiene-v2.md) |
-| FR-41 | Review-by dates and `ctxd tidy` | P1 | [Hygiene](components/PRD-context-hygiene-v2.md) |
+| FR-37 | Flag entries as wrong, stale, duplicate or unsafe, by any agent or me; flagged entries leave briefs immediately | P0 | [Hygiene](components/PRD-context-hygiene-v3.md) |
+| FR-38 | Quarantine by agent, session, time window and scope; revert or release, entirely or per entry | P1 | [Hygiene](components/PRD-context-hygiene-v3.md) |
+| FR-39 | Scope rollback to a point in time | P1 | [Hygiene](components/PRD-context-hygiene-v3.md) |
+| FR-40 | Purge: real erasure on every machine, including history and indexes, leaving an audited stub | P0 | [Hygiene](components/PRD-context-hygiene-v3.md) |
+| FR-41 | Review-by dates and `ctxd tidy` | P1 | [Hygiene](components/PRD-context-hygiene-v3.md) |
 | FR-42 | Sealed pools: separate encrypted file, Touch ID protected key, attached only for that persona, replicated only to enrolled machines | P1 | [Pools](components/PRD-pools-access-v4.md) |
 | FR-43 | Stable `ctxd://` paths for entries and folders, with generated folder summaries, filtered by persona | P0 | [Filesystem view](components/PRD-filesystem-view-v3.md) |
 | FR-44 | Paths accepted by `context_get` and `context_search`; CLI `ls`, `tree`, `read`, `grep`, `open` | P1 | [Filesystem view](components/PRD-filesystem-view-v3.md) |
@@ -289,7 +289,7 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | Sessions killed without an end hook leave claims and records dangling | Crash sweep at the next session start ([Hooks](components/PRD-hooks-v6.md) 7.1) |
 | Briefs grow past what clients show inline | SessionStart cap of about 9,500 characters, enforced by test |
 | Lessons encode a wrong habit that every agent then follows | Lessons are proposed by default, advisory only, and attributed |
-| Bad context spreads before anyone notices | Any agent can flag; flags leave briefs at once; quarantine and revert by source ([Context hygiene](components/PRD-context-hygiene-v2.md)) |
+| Bad context spreads before anyone notices | Any agent can flag; flags leave briefs at once; quarantine and revert by source ([Context hygiene](components/PRD-context-hygiene-v3.md)) |
 | An over-trusted agent reads or writes everything | Persona pools with default deny; one persona per session via persona tokens; holding scopes and human-approved access requests ([Persona pools and access](components/PRD-pools-access-v4.md)) |
 | Agents with shell access read ctxd's files directly | Path guard; client sandboxes; sealed pools for the most sensitive context |
 | Real project names leak into the public record | No names in repositories: local bindings only; invented examples in all docs and tests |
@@ -326,7 +326,7 @@ If capturing from phone chat apps proves important, add a minimal cloud inbox, n
 | Q10 | Minimum supported client versions (Codex SessionEnd needs rust-v0.145.0; sources-used cards need a recent Claude Code). |
 | Q11 | Should ctxd ever use a local model to write summaries or extract lessons automatically (M6), or stay curated only? |
 | Q12 | Initial pool layout (which personas, which scopes in each, which agents where). The example in [Persona pools and access](components/PRD-pools-access-v4.md) section 4 is a starting point. |
-| Q13 | Should repeated redaction rejections or flags from one agent quarantine it automatically ([Context hygiene](components/PRD-context-hygiene-v2.md) HQ2-2)? |
+| Q13 | Should repeated redaction rejections or flags from one agent quarantine it automatically ([Context hygiene](components/PRD-context-hygiene-v3.md) HQ2-2)? |
 | Q14 | One Markdown mirror tree, or one per persona ([Filesystem view](components/PRD-filesystem-view-v3.md) FQ-1)? |
 | Q15 | Journal retention: keep routine entries forever, or roll old ones into monthly digests ([Memory and journal](components/PRD-memory-journal-v2.md) MQ-2)? |
 | Q16 | Allow skill supporting files (references, scripts) later, and under what review ([Skills](components/PRD-skills-v3.md) SQ-1)? |

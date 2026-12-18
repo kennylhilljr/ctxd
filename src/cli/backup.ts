@@ -12,13 +12,13 @@
  * it replaces, matching `install-hooks`' own "back up the original first" rule.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import Database from "better-sqlite3";
 import { resolveConfigPath, resolveDataDir } from "./common.js";
-import { loadConfig } from "../config/config.js";
+import { loadConfig, type CtxdConfig } from "../config/config.js";
 import { resolveFlags, requireFlag, isFlagOn } from "../config/flags.js";
 import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { run as runBackupSchedule } from "./backup-schedule.js";
@@ -52,6 +52,15 @@ export interface BackupResult {
   pruned: string[];
 }
 
+/** Deletes a backup's `.sealed-*.age` and `.node-key.age` companions; returns their file names. */
+function removeCompanions(dir: string, stamp: string, names: string[]): string[] {
+  const removed = names.filter(
+    (name) => (name.startsWith(`${stamp}.sealed-`) && name.endsWith(".age")) || name === `${stamp}.node-key.age`,
+  );
+  for (const name of removed) unlinkSync(join(dir, name));
+  return removed;
+}
+
 /** Deletes everything but the `keep` most recent `*.db.age` files in `dir`; returns what it removed. */
 function pruneBackups(dir: string, keep: number): string[] {
   const files = readdirSync(dir)
@@ -63,14 +72,65 @@ function pruneBackups(dir: string, keep: number): string[] {
   const all = readdirSync(dir);
   for (const f of removed) {
     unlinkSync(join(dir, f));
-    const stamp = f.slice(0, -BACKUP_SUFFIX.length);
-    for (const companion of all.filter((name) => name.startsWith(`${stamp}.sealed-`) && name.endsWith(".age"))) {
-      unlinkSync(join(dir, companion));
-    }
-    const nodeKey = join(dir, `${stamp}.node-key.age`);
-    if (existsSync(nodeKey)) unlinkSync(nodeKey);
+    removeCompanions(dir, f.slice(0, -BACKUP_SUFFIX.length), all);
   }
   return removed;
+}
+
+/** A backup file ctxd wrote: the main `.db.age`, a wrapped sealed pool file, or the node key. Group 1 is its stamp. */
+const BACKUP_FILE = /^(ctxd-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.(?:db|sealed-.+|node-key)\.age$/;
+
+/** `runBackup`'s plaintext `VACUUM INTO` file, left behind only if a run was killed before cleanup. */
+const STALE_TEMP = /^\.tmp-[0-9a-f]+\.db$/;
+/** A temp file younger than this may belong to a backup running right now (the scheduled one), so it is kept. */
+const STALE_TEMP_MS = 60 * 60 * 1000;
+
+/**
+ * Every backup file in `dir` except the set stamped `keepStamp` (a `backupFilename` without its
+ * suffix): main files and companions of any other stamp, older or (after a clock change, or from
+ * another node sharing `copy_to`) newer, plus plaintext temp files over an hour old. Only names ctxd itself
+ * writes match, so a shared `copy_to` folder's other files are never listed. A missing `dir`
+ * lists nothing.
+ */
+export function listOtherBackups(dir: string, keepStamp: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => {
+      const m = BACKUP_FILE.exec(name);
+      if (m) return m[1] !== keepStamp;
+      return STALE_TEMP.test(name) && Date.now() - statSync(join(dir, name)).mtimeMs > STALE_TEMP_MS;
+    })
+    .sort()
+    .map((name) => join(dir, name));
+}
+
+/** The stamp of a path `runBackup` returned: its file name without `.db.age`. */
+export function backupStamp(path: string): string {
+  return basename(path, BACKUP_SUFFIX);
+}
+
+/** Where backups go for this config: the local directory, plus `copy_to` while `backups.copy` is on. */
+export function backupDirs(dataDir: string, copyTo: string | undefined): string[] {
+  return copyTo ? [backupsDir(dataDir), copyTo] : [backupsDir(dataDir)];
+}
+
+export interface BackupSettings {
+  ageRecipient: string;
+  copyTo?: string;
+}
+
+/**
+ * The settings `ctxd backup` runs with, or an error naming what is missing: the `backups` flag
+ * must be on and `[backup] age_recipient` set. `copyTo` is set only while `backups.copy` is on.
+ */
+export function resolveBackupSettings(config: CtxdConfig, copyToOverride?: string): BackupSettings {
+  const flags = resolveFlags(config);
+  requireFlag(flags, "backups");
+  if (!config.backup.age_recipient) {
+    throw new Error('No backup recipient configured. Set [backup] age_recipient in config.toml (your "age" public key) before running "ctxd backup".');
+  }
+  const copyTo = isFlagOn(flags, "backups.copy") ? copyToOverride ?? (config.backup.copy_to || undefined) : undefined;
+  return { ageRecipient: config.backup.age_recipient, copyTo };
 }
 
 export function runBackup(db: Database.Database, opts: BackupOptions): BackupResult {
@@ -251,9 +311,9 @@ export function runBackupCommand(argv: string[]): number {
   });
   const configPath = resolveConfigPath({ configPath: values.config });
   const config = loadConfig(configPath);
-  const flags = resolveFlags(config);
+  let settings: BackupSettings;
   try {
-    requireFlag(flags, "backups");
+    settings = resolveBackupSettings(config, values["copy-to"]);
   } catch (err) {
     console.error(`ctxd backup: ${err instanceof Error ? err.message : String(err)}`);
     return 1;
@@ -262,8 +322,7 @@ export function runBackupCommand(argv: string[]): number {
   const db = openDatabase(join(dataDir, "ctxd.db"));
   try {
     migratePeerOutgoingTokensQuietly(db, "ctxd backup", dataDir);
-    const copyTo = isFlagOn(flags, "backups.copy") ? values["copy-to"] ?? (config.backup.copy_to || undefined) : undefined;
-    const result = runBackup(db, { dataDir, ageRecipient: config.backup.age_recipient, copyTo });
+    const result = runBackup(db, { dataDir, ...settings });
     console.log(`ctxd backup: wrote ${result.path}${result.copiedTo ? `, copied to ${result.copiedTo}` : ""}.`);
     if (result.pruned.length > 0) console.log(`ctxd backup: pruned ${result.pruned.length} older backup(s).`);
     return 0;
