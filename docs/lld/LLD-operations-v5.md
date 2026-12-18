@@ -20,7 +20,7 @@ Section numbers are the Spec's own (for example 9.1), unchanged from Spec v9, so
 - **Logs:** `~/Library/Logs/ctxd/`.
 - **One launchd helper for all three agents** (`src/cli/launchd.ts`, W11). ctxd installs three
   agents: the keepalive server above, the daily backup below, and the mobile inbox's interval pull
-  ([LLD: Mobile inbox](LLD-mobile-inbox-v1.md) 17.6). They differ only in what they launch and in
+  ([LLD: Mobile inbox](LLD-mobile-inbox-v2.md) 17.6). They differ only in what they launch and in
   one scheduling key (`RunAtLoad` plus `KeepAlive`, `StartCalendarInterval`, or `StartInterval`),
   so plist generation, the `plutil` lint, the `launchctl` calls and the `launchctl list` status
   parsing live in one place. Two behaviors all three had wrong while each carried its own copy:
