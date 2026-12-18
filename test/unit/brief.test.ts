@@ -139,7 +139,8 @@ describe("assembleBrief (SPEC v6 section 11.1)", () => {
   });
 
   // BS-AC-1: a normal brief for a scope with a handoff and open claims carries both, within the
-  // normal budget (9,500 characters), even when every other section is filled to its own cap.
+  // normal budget (9,500 characters), alongside long status, convention, decision and pinned brief
+  // entries competing for the same budget.
   it("includes the latest handoff and the open claims within the normal budget (BS-AC-1)", () => {
     const f = setup();
     const w = writeCtx(f, f.humanId);

@@ -257,14 +257,15 @@ describe("ctxd journal (CLI)", () => {
     const agentId = addAgent(f, "claude-code", "anthropic");
     const notesId = (f.db.prepare("SELECT scope_id FROM scopes WHERE name = 'notes'").get() as { scope_id: string }).scope_id;
     const repo = mkdtempSync(join(tmpdir(), "ctxd-memory-journal-repo-"));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
     const commit = (subject: string, file: string) => {
       writeFileSync(join(repo, file), subject);
       git("add", file);
-      git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", subject, "-q");
+      git("commit", "-m", subject, "-q");
     };
     git("init", "-q");
-    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial commit", "-q");
+    git("commit", "--allow-empty", "-m", "initial commit", "-q");
 
     const hookCtx = (sessionRef: string): HookContext => ({
       db: f.db,
@@ -315,9 +316,19 @@ describe("ctxd journal (CLI)", () => {
     expect(lines[1]).toContain("sync-property-tests");
     expect(lines[2]).toContain("flaky-retry-test");
     expect(lines[3]).toContain("Client: claude-code");
-    // The two entry types are the hooks' own: a commit entry points at its commit, a session summary does not.
-    const commitLinks = f.db.prepare("SELECT COUNT(*) AS n FROM relations WHERE type = 'points_to' AND target LIKE 'commit:%'").get() as { n: number };
-    expect(commitLinks.n).toBe(3);
+    // The two entry types are the hooks' own: each commit line's entry points at its commit, a session summary's does not.
+    const dayEntries = f.db
+      .prepare(
+        `SELECT e.title, (SELECT COUNT(*) FROM relations r WHERE r.entry_id = e.entry_id AND r.type = 'points_to' AND r.target LIKE 'commit:%') AS commits
+         FROM entries e WHERE e.kind = 'journal' AND e.summary IN ('Client: claude-code', 'sync-property-tests', 'flaky-retry-test') ORDER BY e.created_hlc`,
+      )
+      .all() as { title: string; commits: number }[];
+    expect(dayEntries.slice(1, 5)).toEqual([
+      { title: "Session ended: claude-code", commits: 0 },
+      { title: "Add the sync property tests", commits: 1 },
+      { title: "Fix the flaky retry test", commits: 1 },
+      { title: "Session ended: claude-code", commits: 0 },
+    ]);
   });
 
   it("includes the last millisecond of the day and excludes the first millisecond of the next (day boundary)", () => {
