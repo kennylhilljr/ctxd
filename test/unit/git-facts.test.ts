@@ -31,8 +31,9 @@ describe("gitChangedFiles (the checkpoint's working-tree changes, SPEC 7.5.4)", 
     expect(gitChangedFiles(dir).sort()).toEqual(["my notes.md", "src/a.ts", "src/new/b.ts", "src/renamed.ts"]);
   });
 
-  it("is empty for a clean tree and outside git", () => {
+  it("is empty for a clean tree, and null (unknown, not clean) when git fails", () => {
     expect(gitChangedFiles(repo())).toEqual([]);
-    expect(gitChangedFiles(mkdtempSync(join(tmpdir(), "ctxd-nogit-")))).toEqual([]);
+    expect(gitChangedFiles(mkdtempSync(join(tmpdir(), "ctxd-nogit-")))).toBeNull();
+    expect(gitChangedFiles(join(tmpdir(), "ctxd-missing-dir-does-not-exist"))).toBeNull();
   });
 });

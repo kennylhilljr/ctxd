@@ -357,12 +357,12 @@ function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: L
   for (const ref of refs) {
     if (!ref || !ref.startsWith(holderPrefix)) continue;
     const checkpoint = readCheckpoint(dataDir, ref);
-    if (!checkpoint || checkpoint.head === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
+    if (!checkpoint || checkpoint.head === null || checkpoint.changedFiles === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
     if (!latest || Date.parse(checkpoint.at) > Date.parse(latest.at)) latest = checkpoint;
   }
   if (!latest) return undefined;
   const files: string[] = [];
-  for (const file of latest.changedFiles) {
+  for (const file of latest.changedFiles ?? []) {
     try {
       files.push(normalizeChangedPath(file));
     } catch {

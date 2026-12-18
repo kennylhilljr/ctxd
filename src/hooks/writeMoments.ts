@@ -193,7 +193,7 @@ export function performSessionEnd(params: SessionEndParams): void {
     durationMinutes !== null ? `Duration: ${durationMinutes} min` : null,
     branch ? `Branch: ${branch}` : null,
     head ? `HEAD: ${head}` : null,
-    `Changed files: ${changedFiles.length}`,
+    `Changed files: ${changedFiles?.length ?? "unknown"}`,
     handoffSummary ? `Latest handoff: ${handoffSummary}` : null,
   ].filter((l): l is string => l !== null);
 
@@ -212,7 +212,7 @@ export function performSessionEnd(params: SessionEndParams): void {
   }
 
   if (isFlagOn(params.flags, "claims.mechanical_release")) {
-    releaseCommittedLeases(params, head, changedFiles.length === 0);
+    releaseCommittedLeases(params, head, changedFiles !== null && changedFiles.length === 0);
   }
 }
 

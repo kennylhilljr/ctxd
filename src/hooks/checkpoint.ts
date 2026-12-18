@@ -10,7 +10,8 @@ export interface Checkpoint {
   at: string;
   branch: string | null;
   head: string | null;
-  changedFiles: string[];
+  /** Null when `git status` failed: no working-tree facts, so release ignores this checkpoint. */
+  changedFiles: string[] | null;
   lastAssistantMessageExcerpt: string | null;
 }
 
@@ -38,7 +39,7 @@ export function readCheckpoint(dataDir: string, sessionRef: string): Checkpoint 
       at: value.at,
       branch: typeof value.branch === "string" ? value.branch : null,
       head: typeof value.head === "string" ? value.head : null,
-      changedFiles: value.changedFiles.filter((f): f is string => typeof f === "string"),
+      changedFiles: value.changedFiles.filter((f: unknown): f is string => typeof f === "string"),
       lastAssistantMessageExcerpt: typeof value.lastAssistantMessageExcerpt === "string" ? value.lastAssistantMessageExcerpt : null,
     };
   } catch {

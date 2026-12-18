@@ -426,12 +426,18 @@ describe("release unions the holder session's latest checkpoint with commit poin
     expect(release(f, third, dataDir, "agent-a:s3").changed_files).toBeNull();
   });
 
-  it("treats a checkpoint with no git facts (head null) as no checkpoint", () => {
+  it("treats a checkpoint with no git facts (head or changedFiles null) as no checkpoint", () => {
     const f = setup();
     const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
     const taskId = claimAs(f, "agent-a:s1");
     writeCheckpointFile(dataDir, "agent-a:s1", [], undefined, null);
     expect(release(f, taskId, dataDir).changed_files).toBeNull();
+
+    // A checkpoint whose git status failed records changedFiles: null; it is no checkpoint either.
+    mkdirSync(join(dataDir, "sessions"), { recursive: true });
+    writeFileSync(join(dataDir, "sessions", "agent-a-s1.checkpoint.json"), JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), branch: "main", head: "abc123", changedFiles: null, lastAssistantMessageExcerpt: null }));
+    const second = claimAs(f, "agent-a:s1");
+    expect(release(f, second, dataDir).changed_files).toBeNull();
   });
 
   it("with no checkpoint, behavior is unchanged (unknown changed_files)", () => {
