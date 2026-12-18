@@ -103,7 +103,7 @@ describe("gatherStatus", () => {
     db.close();
   });
 
-  it("warns about an active unbound peer, not a bound or revoked one (#136, RP-20, LLD replication 7.7)", async () => {
+  it("warns about an active unbound peer, not a bound or revoked one (#136, LLD replication 7.7)", async () => {
     const db = freshDb();
     const addPeer = (name: string, bound: boolean, revoked = false) =>
       db.prepare(

@@ -38,7 +38,7 @@ export interface StatusInfo {
   peerCount: number;
   /** Replicated events refused by pulls and kept in sync_rejections for retry (#74). Omitted counts as 0. */
   syncRejected?: number;
-  /** Active peers that are not key-bound (LLD replication 7.7, RP-20). Omitted counts as none. */
+  /** Active peers that are not key-bound (LLD replication 7.7, #136). Omitted counts as none. */
   unboundPeers?: string[];
   /** New Markdown mirror files the mirror could not import, kept in mirror_skips (#72). Omitted counts as 0. */
   mirrorSkipped?: number;

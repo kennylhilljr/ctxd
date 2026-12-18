@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### `ctxd status` warns about an unbound peer ([#136](https://github.com/kennylhilljr/ctxd/issues/136))
 
-`ctxd status` now prints a `warning:` line naming every active peer that is not key-bound, with the same text as `ctxd sync` and a pointer to `ctxd doctor`. Before, `ctxd node add-peer`, `ctxd sync`, `ctxd server` startup and `ctxd doctor` reported an unbound peer but `ctxd status` did not. Bound and revoked peers are not listed, and the one-line `ctxd statusline` is unchanged. Design: [LLD: Replication v6](docs/lld/LLD-replication-v6.md) 7.7.
+`ctxd status` now prints a `warning:` line naming every active peer that is not key-bound, with the same text as `ctxd sync` and a pointer to `ctxd doctor`. Before, `ctxd node add-peer`, `ctxd sync`, `ctxd server` startup and `ctxd doctor` reported an unbound peer but `ctxd status` did not. Bound and revoked peers are not listed, and the one-line `ctxd statusline` is unchanged. Design: [LLD: Replication v7](docs/lld/LLD-replication-v7.md) 7.7.
 
 ### A paired peer delivers its own older unsigned history ([#113](https://github.com/kennylhilljr/ctxd/issues/113))
 
