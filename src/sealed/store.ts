@@ -41,7 +41,10 @@ export class SqlCipherDatabaseProvider implements SealedDatabaseProvider {
       db.pragma(`key = "x'${key.toString("hex")}'"`);
       // The first read is where a wrong key (or a plaintext file) shows up.
       try { db.pragma("user_version", { simple: true }); }
-      catch { throw new Error(`sealed database could not be decrypted (wrong key or not a sealed database): ${path}`); }
+      catch (err) {
+        if ((err as { code?: unknown }).code !== "SQLITE_NOTADB") throw err;
+        throw new Error(`sealed database could not be decrypted (wrong key or not a sealed database): ${path}`, { cause: err });
+      }
       loadVecExtension(db);
       if (create && (db.pragma("user_version", { simple: true }) as number) === 0) {
         db.exec(SCHEMA_SQL);
