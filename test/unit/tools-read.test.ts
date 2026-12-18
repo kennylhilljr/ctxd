@@ -10,6 +10,7 @@ import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import type { RequestContext } from "../../src/server/context.js";
 import { contextSearch } from "../../src/tools/search.js";
 import { contextGet } from "../../src/tools/get.js";
+import { findRefs, formatRef } from "../../src/model/refs.js";
 
 function freshDb(): Database.Database {
   const path = join(mkdtempSync(join(tmpdir(), "ctxd-tools-read-")), "ctxd.db");
@@ -289,6 +290,63 @@ describe("contextGet (SPEC v6 section 4.2)", () => {
     }) as { entries: { related?: { ref: string }[] }[] };
     expect(result.entries[0]!.related).toBeDefined();
     expect(result.entries[0]!.related![0]!.ref).toBe(original.ref);
+  });
+
+  // KM-AC-2 (the cited-entry clause): a reference found in a commit message resolves to that entry.
+  // The superseded-to-replacement clause (`superseded_by`, LLD Data model 4) is not built yet; see the test plan's KM-AC-2 row.
+  it("KM-AC-2: a reference cited in a commit message resolves to that entry", () => {
+    const f = setup();
+    const decision = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "decision",
+      title: "Use SQLite",
+      body: "Body.",
+      request_id: newId(),
+    } as never);
+    if ("held" in decision) throw new Error("unexpected hold");
+
+    const commitMessage = `Add the storage layer\n\nImplements ${decision.ref}.`;
+    const cited = findRefs(commitMessage).map((r) => formatRef(r.scope, r.id));
+    expect(cited).toEqual([decision.ref]);
+
+    const result = contextGet(requestCtx(f, f.humanId, "human", "human"), { ids: cited, related: false, max_tokens: 4000 }) as {
+      entries: { id: string; ref: string; title: string }[];
+    };
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]).toMatchObject({ id: decision.id, ref: decision.ref, title: "Use SQLite" });
+  });
+
+  // KM-AC-6: a title change keeps the entry's path, and the original path still resolves to it.
+  it("KM-AC-6: a renamed entry keeps its path, and a lookup by that path returns it", () => {
+    const f = setup();
+    const created = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "fact",
+      title: "Original title",
+      body: "Body.",
+      request_id: newId(),
+    } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    const ctx = requestCtx(f, f.humanId, "human", "human");
+    const before = contextGet(ctx, { ids: [created.ref], related: false, max_tokens: 4000 }) as { entries: { path: string }[] };
+    const path = before.entries[0]!.path;
+    expect(path).toMatch(/^ctxd:\/\/notes\/facts\/original-title-[a-z0-9]{6}\.md$/);
+
+    const renamed = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "fact",
+      title: "A completely different title",
+      id: created.id,
+      expected_rev: created.rev,
+      request_id: newId(),
+    } as never);
+    if ("held" in renamed) throw new Error("unexpected hold");
+
+    const byPath = contextGet(ctx, { ids: [path], related: false, max_tokens: 4000 }) as {
+      entries: { id: string; path: string; title: string }[];
+    };
+    expect(byPath.entries).toHaveLength(1);
+    expect(byPath.entries[0]).toMatchObject({ id: created.id, path, title: "A completely different title" });
   });
 
   it("truncates by dropping entries once max_tokens is exceeded, and sets the hint", () => {
