@@ -340,8 +340,10 @@ function commitPointerChangedFiles(db: Database.Database, lease: LeaseRow): stri
  * failing the release.
  *
  * Together with the commit pointers since the claim, this is the change set relative to
- * `base_head`, except that a file already dirty when the claim was taken is still listed: no
- * working-tree baseline is recorded at claim time.
+ * `base_head`, with two known limits: a file already dirty when the claim was taken is still
+ * listed (no working-tree baseline is recorded at claim time), and the checkpoint is as of the
+ * last PreCompact or Stop, so edits made after it are missed until the next one. Callers that
+ * know better pass `changed_files` explicitly.
  */
 function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: LeaseRow, session: string | undefined): string[] | undefined {
   const holderPrefix = `${loadClientName(db, lease.holder)}:`;

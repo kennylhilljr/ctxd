@@ -418,6 +418,12 @@ describe("release unions the holder session's latest checkpoint with commit poin
     recordSession(f, "agent-a:s2", f.agentAId);
     const second = claimAs(f, "agent-a:s1");
     expect(release(f, second, dataDir, "agent-a:s2").drift).toEqual(["src/outside.ts"]);
+
+    // A sessions row under another client does not count, even with the holder's name prefix.
+    writeCheckpointFile(dataDir, "agent-a:s3", ["src/outside.ts"]);
+    recordSession(f, "agent-a:s3", f.agentBId);
+    const third = claimAs(f, "agent-a:s1");
+    expect(release(f, third, dataDir, "agent-a:s3").changed_files).toBeNull();
   });
 
   it("treats a checkpoint with no git facts (head null) as no checkpoint", () => {
