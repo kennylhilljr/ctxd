@@ -270,7 +270,7 @@ describe("unbound peers are reported (#69)", () => {
     addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: b.nodeId, publicKey: b.publicKey, keychain: fakeKeychain() }, a.configPath);
     expect(checkPeerBinding(a.db)).toMatchObject({ ok: true });
     addPeer(a.db, "node-c", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath);
-    expect(checkPeerBinding(a.db)).toMatchObject({ ok: false, detail: expect.stringContaining("node-c") });
+    expect(checkPeerBinding(a.db)).toMatchObject({ ok: false, warning: true, detail: expect.stringContaining("node-c") });
     a.db.prepare("UPDATE peers SET revoked_at = '2026-01-01T00:00:00Z' WHERE name = 'node-c'").run();
     expect(checkPeerBinding(a.db)).toMatchObject({ ok: true });
   });
