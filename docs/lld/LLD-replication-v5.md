@@ -6,7 +6,7 @@
 | **Date** | 2026-12-17 |
 | **Layer** | L4 low-level design |
 | **Parent** | [Spec v10](../spec/SPEC-v10.md) section 7 |
-| **Implements** | [Replication and offline work](../prd/components/PRD-replication-v7.md) (RP-1 to RP-18); signed events from [Trust and safety](../prd/components/PRD-trust-safety-v5.md) |
+| **Implements** | [Replication and offline work](../prd/components/PRD-replication-v7.md) (RP-1 to RP-18); signed events from [Trust and safety](../prd/components/PRD-trust-safety-v5.md); FF-AC-5 from [Feature flags](../prd/components/PRD-feature-flags-v3.md) |
 | **Owner** | A (agent-generated) by persona `component-designer`; human review at Gate 3 for contracts, persisted schema and access paths |
 | **Code** | `src/sync/`, `src/store/materialize.ts` |
 | **Moved from** | Spec v9 sections 7.1 to 7.4 and 7.7 |

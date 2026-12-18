@@ -6,7 +6,7 @@
 | **Date** | 2026-12-17 |
 | **Layer** | L4 low-level design |
 | **Parent** | [Spec v10](../spec/SPEC-v10.md) section 3 |
-| **Implements** | [Feature flags](../prd/components/PRD-feature-flags-v2.md) (FF-1 to FF-7); [Trust and safety](../prd/components/PRD-trust-safety-v5.md) (capture filters) |
+| **Implements** | [Feature flags](../prd/components/PRD-feature-flags-v3.md) (FF-1 to FF-8); [Trust and safety](../prd/components/PRD-trust-safety-v5.md) (capture filters) |
 | **Owner** | A (agent-generated) by persona `component-designer`; human review at Gate 3 for contracts, persisted schema and access paths |
 | **Code** | `src/config/` |
 | **Moved from** | Spec v9 section 3 (configuration examples and keys) and 3.1 |

@@ -6,8 +6,8 @@
 | **Date** | 2026-12-17 |
 | **Supersedes** | [v2](PRD-feature-flags-v2.md) |
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
-| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v3.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Replication](PRD-replication-v6.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v2.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md) |
-| **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 3.1, 9.1 (R7) and 13 (`features`); detail in [LLD: Configuration](../../lld/LLD-configuration-v3.md) |
+| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Replication](PRD-replication-v7.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md) |
+| **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 3.1, 7.7 (signing on a node that has signed), 9.1 (R7) and 13 (`features`); detail in [LLD: Configuration](../../lld/LLD-configuration-v3.md) and [LLD: Replication](../../lld/LLD-replication-v5.md) 7.7 |
 | **Acceptance tests** | [Test plan v2](../../test/test-plan-v2.md), FF section |
 | **Parent requirements elaborated** | FR-57; NFR-11 |
 
@@ -61,7 +61,7 @@ ctxd runs inside my daily work: hooks fire in every Claude Code and Codex sessio
 | `statusline` | on | M4 | `ctxd statusline` prints nothing |
 | `importance` | on | M5 | Briefs and search fall back to the Spec v6 ranking without importance |
 | `semantic_search` | off | M5 | Full-text search only |
-| `semantic_search.compute` | off | M5 | This machine never computes embeddings itself; it still serves hybrid search over vectors that arrive through sync ([Replication v5](PRD-replication-v6.md) section 3, [ADR 0004](../../adr/0004-embeddings-replicate.md)) |
+| `semantic_search.compute` | off | M5 | This machine never computes embeddings itself; it still serves hybrid search over vectors that arrive through sync ([Replication v5](PRD-replication-v7.md) section 3, [ADR 0004](../../adr/0004-embeddings-replicate.md)) |
 | `digest` | on | M5 | No weekly digests from this machine |
 | `skills.native_sync` | off | M5 | Skills are not written into client skill folders, and nothing already synced is changed |
 | `mirror` | off | M6 | The Markdown mirror is neither written nor watched |
