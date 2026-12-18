@@ -1,10 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { interactiveCommand, KeychainValueError, readSecret, storeSecret, type KeychainOptions } from "../../src/access/keychain.js";
+import { execFileSync } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { interactiveCommand, KeychainValueError, readSecret, securityInvocation, storeSecret, type KeychainOptions } from "../../src/access/keychain.js";
 
 /**
  * A secret written to the keychain goes to `security -i` on stdin, never on the command line,
  * where `ps` shows it to every process of the same user (#137).
  */
+
+// The real security(1) is never run: execFileSync is replaced, so the wiring around it is checked
+// without touching any keychain.
+vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
+afterEach(() => vi.mocked(execFileSync).mockReset());
 
 const SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -59,5 +65,30 @@ describe("storing a keychain secret (#137)", () => {
       `"add-generic-password" "-a" "acct" "-s" "ctxd" "-U" "-w" "a \\"b\\" \\\\c $d 'e'"\n`,
     );
     expect(interactiveCommand(["add-generic-password"], SECRET).split("\n")).toHaveLength(2);
+  });
+
+  it("runs security -i with the secret only on stdin, and other calls with their arguments and empty stdin", () => {
+    const add = securityInvocation(["add-generic-password", "-a", "acct", "-s", "ctxd", "-U"], SECRET);
+    expect(add.argv).toEqual(["-i"]);
+    expect(add.input).toBe(interactiveCommand(["add-generic-password", "-a", "acct", "-s", "ctxd", "-U"], SECRET));
+    expect(securityInvocation(["find-generic-password", "-a", "acct", "-s", "ctxd", "-w"])).toEqual({ argv: ["find-generic-password", "-a", "acct", "-s", "ctxd", "-w"], input: "" });
+  });
+
+  it("hands security(1) the secret on stdin and never in its arguments, end to end (regression)", () => {
+    const stored = new Map<string, string>();
+    vi.mocked(execFileSync).mockImplementation(((file: string, argv: readonly string[], options: { input?: string }) => {
+      expect(file).toBe("/usr/bin/security");
+      if (argv[0] === "-i") {
+        expect(options.input).toContain(SECRET);
+        stored.set("item", SECRET);
+        return "";
+      }
+      expect(argv[0]).toBe("find-generic-password");
+      return `${stored.get("item")}\n`;
+    }) as unknown as typeof execFileSync);
+    storeSecret("ctxd", "peer-outgoing/p1/x", SECRET);
+    const calls = vi.mocked(execFileSync).mock.calls;
+    expect(calls.map((c) => c[1])).toEqual([["-i"], ["find-generic-password", "-a", "peer-outgoing/p1/x", "-s", "ctxd", "-w"]]);
+    for (const call of calls) expect(JSON.stringify(call[1])).not.toContain(SECRET);
   });
 });

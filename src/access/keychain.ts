@@ -55,16 +55,20 @@ const TEST_EXEC = Symbol.for("ctxd.testKeychainExec");
 function runSecurity(args: readonly string[], secret?: string): string {
   const testExec = (globalThis as Record<symbol, unknown>)[TEST_EXEC];
   if (typeof testExec === "function") return (testExec as (a: readonly string[], s?: string) => string)(args, secret);
-  if (secret !== undefined) {
-    // Interactive mode reads its command from stdin even when a terminal is attached; plain
-    // `-w` with no value would prompt on /dev/tty instead.
-    const input = interactiveCommand(args, secret);
-    return execFileSync("/usr/bin/security", ["-i"], { encoding: "utf8", input, stdio: ["pipe", "pipe", "ignore"] });
-  }
+  const { argv, input } = securityInvocation(args, secret);
   // stderr is suppressed: a "not found" result is an expected, already-handled outcome (readSecret
   // and deleteSecret both catch it), and letting the system security(1) binary print its own
   // diagnostic straight to this process's stderr would look like an unhandled error to the user.
-  return execFileSync("/usr/bin/security", args as string[], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return execFileSync("/usr/bin/security", argv, { encoding: "utf8", input, stdio: ["pipe", "pipe", "ignore"] });
+}
+
+/**
+ * The arguments and stdin for one security(1) call. A secret goes only into stdin, as an
+ * interactive (`-i`) command: interactive mode reads stdin even when a terminal is attached,
+ * whereas `-w` with no value would prompt on /dev/tty instead.
+ */
+export function securityInvocation(args: readonly string[], secret?: string): { argv: string[]; input: string } {
+  return secret === undefined ? { argv: [...args], input: "" } : { argv: ["-i"], input: interactiveCommand(args, secret) };
 }
 
 export function storeSecret(service: string, account: string, secret: string, opts: KeychainOptions = {}): void {
