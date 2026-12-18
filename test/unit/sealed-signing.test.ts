@@ -9,12 +9,13 @@ import { configSchema } from "../../src/config/config.js";
 import { run as features } from "../../src/cli/features.js";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
-import { FileEventKeyProvider } from "../../src/security/event-signatures.js";
+import { FileEventKeyProvider, pinPublicKey, signingCutoffAttestation, verifyEventSignature, verifySigningCutoff } from "../../src/security/event-signatures.js";
 import { TestKeyProvider } from "../../src/sealed/key-provider.js";
 import { SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
 import { openDatabase } from "../../src/store/db.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { writeEntry } from "../../src/store/write.js";
+import { toWireEvent, type EventRow, type WireEvent } from "../../src/sync/apply.js";
 
 /**
  * This node's signing pin is held by the main database, also for writes into a sealed pool (#134,
@@ -238,5 +239,51 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
       expect(pinOf(f.db, f.nodeId)).toBeUndefined();
       expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT 1 FROM events WHERE signature IS NOT NULL").get())).toBeUndefined();
     });
+  });
+});
+
+/**
+ * A peer that pinned this node's main key verifies the node's sealed writes, and the cutoff the node
+ * serves on `/v1/pull` covers a first signed event written into a sealed pool (#141, LLD Replication
+ * v8 7.7). Before #134 a sealed write signed with a key file beside the sealed database and pinned it
+ * there only, so a bound peer refused it ("Public key changed") and the served cutoff missed it.
+ */
+describe("a peer that pinned this node's main key, for sealed writes (#141, TS-12, Spec 7.7)", () => {
+  const lastEvent = (db: Database.Database, nodeId: string) => toWireEvent(db.prepare("SELECT * FROM events WHERE origin_node = ? ORDER BY origin_seq DESC LIMIT 1").get(nodeId) as EventRow);
+  const verifyOn = (peer: Database.Database, event: WireEvent) => verifyEventSignature(peer, { ...event, schemaVersion: event.schemaVersion ?? 1 });
+  /** A peer bound to the node by its main key, as `ctxd node add-peer --node-id --public-key` pins it. */
+  const boundPeer = (nodeId: string, publicKey: string, firstSignedSeq = 0) => {
+    const peer = openDatabase(":memory:", { create: true });
+    pinPublicKey(peer, nodeId, publicKey, firstSignedSeq);
+    return peer;
+  };
+
+  it("a signed sealed write verifies on a peer that pinned the node's main key, before and after an unsealed one", () => {
+    const f = fixture();
+    const peer = boundPeer(f.nodeId, rootKey(f.root, f.nodeId));
+    f.write("private-a", on());
+    const sealedFirst = f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId));
+    expect(sealedFirst.publicKey).toBe(rootKey(f.root, f.nodeId));
+    expect(() => verifyOn(peer, sealedFirst)).not.toThrow();
+    f.write("sample-app", undefined);
+    expect(() => verifyOn(peer, lastEvent(f.db, f.nodeId))).not.toThrow();
+    f.write("private-a", undefined);
+    expect(() => verifyOn(peer, f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId)))).not.toThrow();
+  });
+
+  it("the served cutoff is the sealed event's seq when the first signed event is sealed, and a bound peer accepts the unsigned history below it", () => {
+    const f = fixture();
+    f.write("sample-app", off());
+    f.write("sample-app", off());
+    const unsigned = (f.db.prepare("SELECT * FROM events WHERE origin_node = ? ORDER BY origin_seq").all(f.nodeId) as EventRow[]).map(toWireEvent);
+    f.write("private-a", on());
+    const sealed = f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId));
+    const cutoff = signingCutoffAttestation(f.db, f.nodeId);
+    expect(cutoff?.first_signed_seq).toBe(sealed.originSeq);
+    expect(cutoff!.first_signed_seq).toBeGreaterThan(Math.max(...unsigned.map((e) => e.originSeq)));
+    expect(verifySigningCutoff(rootKey(f.root, f.nodeId), f.nodeId, cutoff)).toBe(true);
+    const peer = boundPeer(f.nodeId, rootKey(f.root, f.nodeId), cutoff!.first_signed_seq);
+    for (const event of unsigned) expect(() => verifyOn(peer, event)).not.toThrow();
+    expect(() => verifyOn(peer, sealed)).not.toThrow();
   });
 });
