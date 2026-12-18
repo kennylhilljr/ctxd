@@ -349,9 +349,9 @@ describe("M2 slice 9: session_ref, base_head, holder_session_state, commits_sinc
 });
 
 describe("release unions the holder session's latest checkpoint with commit pointers (SPEC 7.5.4, #160)", () => {
-  function writeCheckpointFile(dataDir: string, sessionRef: string, changedFiles: string[], at = new Date(Date.now() + 1000).toISOString()): void {
+  function writeCheckpointFile(dataDir: string, sessionRef: string, changedFiles: string[], at = new Date(Date.now() + 1000).toISOString(), head: string | null = "abc123"): void {
     mkdirSync(join(dataDir, "sessions"), { recursive: true });
-    const checkpoint = { at, branch: "main", head: "abc123", changedFiles, lastAssistantMessageExcerpt: null };
+    const checkpoint = { at, branch: "main", head, changedFiles, lastAssistantMessageExcerpt: null };
     writeFileSync(join(dataDir, "sessions", `${sessionRef.replace(":", "-")}.checkpoint.json`), JSON.stringify(checkpoint));
   }
 
@@ -361,6 +361,12 @@ describe("release unions the holder session's latest checkpoint with commit poin
       claim({ scope: "sample-app", action: "claim", title: "Task", paths, session }),
     ) as { lease: { task_id: string } };
     return claimed.lease.task_id;
+  }
+
+  function recordSession(f: Fixture, sessionRef: string, clientId: string): void {
+    f.db
+      .prepare("INSERT INTO sessions (session_ref, client_id, scope_id, state, started_at, last_seen_hlc, head) VALUES (?, ?, 'scope-1', 'active', ?, ?, 'abc123')")
+      .run(sessionRef, clientId, now(), now());
   }
 
   function release(f: Fixture, taskId: string, dataDir: string | undefined, session?: string): { changed_files: string[] | null; drift: string[] | null } {
@@ -402,6 +408,26 @@ describe("release unions the holder session's latest checkpoint with commit poin
     expect(released.drift).toEqual(["docs/c.md", "src/b.ts"]);
   });
 
+  it("reads the releasing call's session only when sessions records it for the holder in this scope", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    writeCheckpointFile(dataDir, "agent-a:s2", ["src/outside.ts"]);
+    const first = claimAs(f, "agent-a:s1");
+    expect(release(f, first, dataDir, "agent-a:s2").changed_files).toBeNull();
+
+    recordSession(f, "agent-a:s2", f.agentAId);
+    const second = claimAs(f, "agent-a:s1");
+    expect(release(f, second, dataDir, "agent-a:s2").drift).toEqual(["src/outside.ts"]);
+  });
+
+  it("treats a checkpoint with no git facts (head null) as no checkpoint", () => {
+    const f = setup();
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
+    const taskId = claimAs(f, "agent-a:s1");
+    writeCheckpointFile(dataDir, "agent-a:s1", [], undefined, null);
+    expect(release(f, taskId, dataDir).changed_files).toBeNull();
+  });
+
   it("with no checkpoint, behavior is unchanged (unknown changed_files)", () => {
     const f = setup();
     const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
@@ -425,11 +451,13 @@ describe("release unions the holder session's latest checkpoint with commit poin
     const f = setup();
     const dataDir = mkdtempSync(join(tmpdir(), "ctxd-claim-data-"));
     writeCheckpointFile(dataDir, "agent-b:s9", ["src/outside.ts"]);
+    recordSession(f, "agent-b:s9", f.agentAId);
     const taskId = claimAs(f, undefined);
     expect(release(f, taskId, dataDir, "agent-b:s9").changed_files).toBeNull();
 
     // "agent-a:../sessions/agent-a-s1" would resolve back into the sessions directory; it is refused.
     writeCheckpointFile(dataDir, "agent-a:s1", ["src/outside.ts"]);
+    recordSession(f, "agent-a:../sessions/agent-a-s1", f.agentAId);
     const second = claimAs(f, undefined);
     expect(release(f, second, dataDir, "agent-a:../sessions/agent-a-s1").changed_files).toBeNull();
   });

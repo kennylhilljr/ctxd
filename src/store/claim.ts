@@ -332,19 +332,30 @@ function commitPointerChangedFiles(db: Database.Database, lease: LeaseRow): stri
 
 /**
  * Working-tree files from the latest checkpoint (PreCompact or Stop, src/hooks/checkpoint.ts)
- * written since the claim by one of the holder's sessions: the lease's recorded `session_ref`
- * and the releasing call's `session`, each only if it names a session of the holder's client.
- * Undefined when no such checkpoint exists; [] when one exists with a clean tree. Paths that fail
- * 7.5.1 normalization are dropped rather than failing the release.
+ * written since the claim by one of the holder's sessions: the lease's recorded `session_ref`,
+ * and the releasing call's `session` when `sessions` records it for the holder in this scope.
+ * Either must name a session of the holder's client. Undefined when no such checkpoint exists,
+ * or when it holds no git facts (written outside git or when git failed: `head` is null); []
+ * when one exists with a clean tree. Paths that fail 7.5.1 normalization are dropped rather than
+ * failing the release.
+ *
+ * Together with the commit pointers since the claim, this is the change set relative to
+ * `base_head`, except that a file already dirty when the claim was taken is still listed: no
+ * working-tree baseline is recorded at claim time.
  */
 function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: LeaseRow, session: string | undefined): string[] | undefined {
   const holderPrefix = `${loadClientName(db, lease.holder)}:`;
   const claimedAtMs = decodeHlc(lease.claim_hlc).physical;
   let latest: Checkpoint | undefined;
-  for (const ref of new Set([lease.session_ref, session])) {
+  const refs = [lease.session_ref];
+  if (session && session !== lease.session_ref) {
+    const known = db.prepare("SELECT 1 FROM sessions WHERE session_ref = ? AND client_id = ? AND scope_id = ?").get(session, lease.holder, lease.scope_id);
+    if (known) refs.push(session);
+  }
+  for (const ref of refs) {
     if (!ref || !ref.startsWith(holderPrefix)) continue;
     const checkpoint = readCheckpoint(dataDir, ref);
-    if (!checkpoint || Date.parse(checkpoint.at) < claimedAtMs) continue;
+    if (!checkpoint || checkpoint.head === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
     if (!latest || Date.parse(checkpoint.at) > Date.parse(latest.at)) latest = checkpoint;
   }
   if (!latest) return undefined;
