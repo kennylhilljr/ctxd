@@ -3,7 +3,7 @@ import { accessLevel, atLeast, type ClientInfo } from "../access/level.js";
 import { makeRev, newId } from "../core/ids.js";
 import { nowIso } from "../core/time.js";
 import { decodeHlc } from "../core/hlc.js";
-import { readCheckpoint, type Checkpoint } from "../hooks/checkpoint.js";
+import { readCheckpoint } from "../hooks/checkpoint.js";
 import { CtxdError } from "../core/errors.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { IntentError, computeDrift, normalizeChangedPath, normalizeIntent, type OverlapPair } from "../claims/intent.js";
@@ -348,7 +348,7 @@ function commitPointerChangedFiles(db: Database.Database, lease: LeaseRow): stri
 function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: LeaseRow, session: string | undefined): string[] | undefined {
   const holderPrefix = `${loadClientName(db, lease.holder)}:`;
   const claimedAtMs = decodeHlc(lease.claim_hlc).physical;
-  let latest: Checkpoint | undefined;
+  let latest: ReturnType<typeof readCheckpoint>;
   const refs = [lease.session_ref];
   if (session && session !== lease.session_ref) {
     const known = db.prepare("SELECT 1 FROM sessions WHERE session_ref = ? AND client_id = ? AND scope_id = ?").get(session, lease.holder, lease.scope_id);
@@ -357,12 +357,12 @@ function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: L
   for (const ref of refs) {
     if (!ref || !ref.startsWith(holderPrefix)) continue;
     const checkpoint = readCheckpoint(dataDir, ref);
-    if (!checkpoint || checkpoint.head === null || checkpoint.changedFiles === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
+    if (!checkpoint || checkpoint.head === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
     if (!latest || Date.parse(checkpoint.at) > Date.parse(latest.at)) latest = checkpoint;
   }
   if (!latest) return undefined;
   const files: string[] = [];
-  for (const file of latest.changedFiles ?? []) {
+  for (const file of latest.changedFiles) {
     try {
       files.push(normalizeChangedPath(file));
     } catch {

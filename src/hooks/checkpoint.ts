@@ -27,9 +27,10 @@ export function checkpointPath(dataDir: string, sessionRef: string): string {
 /**
  * A session's checkpoint, or undefined when there is none, it is unreadable, or its shape is
  * wrong. Never throws. A session ref that could name a path outside the sessions directory is
- * treated as having no checkpoint, since release may be handed an agent-supplied `session`.
+ * treated as having no checkpoint, since release may be handed an agent-supplied `session`. So is
+ * one with `changedFiles: null` (git status failed when it was written).
  */
-export function readCheckpoint(dataDir: string, sessionRef: string): Checkpoint | undefined {
+export function readCheckpoint(dataDir: string, sessionRef: string): (Checkpoint & { changedFiles: string[] }) | undefined {
   if (!sessionRef || /[/\\\0]/.test(sessionRef) || sessionRef.startsWith(".")) return undefined;
   try {
     const value = readStateFile<Partial<Checkpoint>>(checkpointPath(dataDir, sessionRef));
