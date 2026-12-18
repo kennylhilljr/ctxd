@@ -137,7 +137,7 @@ describe("ctxd inbox set-token keeps the hub token only in the Keychain (MI-AC-1
     expect(await run(["pull", ...f.args])).toBe(0);
     expect(output.join("\n")).toContain("ctxd inbox pull: 0 fetched");
 
-    expect(bearers.length).toBeGreaterThanOrEqual(2);
+    expect(bearers).toHaveLength(2);
     for (const bearer of bearers) expect(bearer).toBe(`Bearer ${TOKEN}`);
     expect(output.join("\n")).not.toContain(TOKEN);
     for (const file of filesUnder(f.root)) expect(file.bytes, `${file.path} contains the hub token`).not.toContain(TOKEN);
