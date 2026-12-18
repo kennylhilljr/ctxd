@@ -193,6 +193,9 @@ describe("mobile inbox Worker: capture bounds (MI-5, MI-AC-3)", () => {
     for (let i = 0; i < 10; i++) expect((await capture(entry({ title: `n${i}` }))).status).toBe(201);
     expect((await capture()).status).toBe(429);
     expect(pendingRows()).toBe(10);
+
+    vi.setSystemTime(new Date("2026-12-01T12:01:30.000Z")); // the next minute's bucket starts empty
+    expect((await capture()).status).toBe(201);
   });
 
   it("refuses new captures once 500 entries are queued", async () => {
