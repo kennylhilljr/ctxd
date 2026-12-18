@@ -1,13 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
-import { encodeHlc } from "../../src/core/hlc.js";
+import { encodeHlc, HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { crashSweep, sweepLeftoverTickets } from "../../src/hooks/crashSweep.js";
 import { upsertSession } from "../../src/hooks/sessions.js";
+import { handleClaim } from "../../src/store/claim.js";
 import type { SessionEndTicket } from "../../src/hooks/writeMoments.js";
 import "../../src/hooks/handlers.js"; // registers HOOK_HANDLERS["session-start"]
 import { dispatchWithDb } from "../../src/cli/hook.js";
@@ -205,6 +207,70 @@ describe("the registered session-start handler (via dispatchWithDb)", () => {
     const row = f.db.prepare("SELECT state, ended_by FROM sessions WHERE session_ref = ?").get("claude-code:crashed-4") as { state: string; ended_by: string | null };
     expect(row.state).toBe("ended");
     expect(row.ended_by).toBe("sweep");
+  });
+});
+
+describe("HK-AC-5: the next SessionStart finalizes a killed session once and releases its claim when the work is committed", () => {
+  function git(repo: string, ...args: string[]): string {
+    return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  }
+
+  /** A session killed without SessionEnd: it claimed a task at `HEAD`, recorded its repository as cwd, then went silent 45 minutes ago. */
+  function killedSessionWithClaim(f: Fixture & { scopeId: string }, sessionRef: string): { repo: string; taskId: string } {
+    const repo = mkdtempSync(join(tmpdir(), "ctxd-crash-sweep-repo-"));
+    git(repo, "init", "-q");
+    git(repo, "commit", "--allow-empty", "-m", "initial commit", "-q");
+    upsertSession(f.db, { sessionRef, clientId: f.clientId, scopeId: f.scopeId, event: "session-start", nodeId: f.nodeId, clearRecovery: true, cwd: repo, head: git(repo, "rev-parse", "HEAD") });
+    const claim = handleClaim(
+      { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.clientId },
+      { scope: "notes", action: "claim", title: "Task", ttl_minutes: 120, session: sessionRef } as never,
+    ) as { lease: { task_id: string } };
+    f.db.prepare("UPDATE sessions SET last_seen_hlc = ? WHERE session_ref = ?").run(staleHlc(f.nodeId, 45), sessionRef);
+    return { repo, taskId: claim.lease.task_id };
+  }
+
+  async function startNextSession(f: Fixture, sessionId: string): Promise<void> {
+    await dispatchWithDb(f.db, "session-start", CLAUDE_CODE_ADAPTER, "claude-code", undefined, "/tmp", { session_id: sessionId, cwd: "/tmp", source: "startup" }, {}, "", undefined);
+  }
+
+  function leaseState(f: Fixture, taskId: string): string {
+    return (f.db.prepare("SELECT state FROM leases WHERE task_id = ?").get(taskId) as { state: string }).state;
+  }
+
+  function sessionEndJournalCount(f: Fixture & { scopeId: string }): number {
+    return (f.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE scope_id = ? AND kind = 'journal' AND title = 'Session ended: claude-code'").get(f.scopeId) as { n: number }).n;
+  }
+
+  it("releases the killed session's claim when its work is committed and the tree is clean, and finalizes it only once", async () => {
+    const f = setupWithScope();
+    const { repo, taskId } = killedSessionWithClaim(f, "claude-code:killed-1");
+    git(repo, "commit", "--allow-empty", "-m", "the claimed work", "-q");
+    expect(leaseState(f, taskId)).toBe("active");
+
+    await startNextSession(f, "next-1");
+
+    expect(leaseState(f, taskId)).toBe("released");
+    const row = f.db.prepare("SELECT state, ended_by FROM sessions WHERE session_ref = ?").get("claude-code:killed-1") as { state: string; ended_by: string | null };
+    expect(row).toEqual({ state: "ended", ended_by: "sweep" });
+    expect(sessionEndJournalCount(f)).toBe(1);
+
+    // A later SessionStart sweeps again: the killed session is not finalized a second time.
+    await startNextSession(f, "next-2");
+    expect(sessionEndJournalCount(f)).toBe(1);
+    expect(leaseState(f, taskId)).toBe("released");
+  });
+
+  it("keeps the claim active when the killed session left uncommitted work, but still finalizes the session", async () => {
+    const f = setupWithScope();
+    const { repo, taskId } = killedSessionWithClaim(f, "claude-code:killed-2");
+    git(repo, "commit", "--allow-empty", "-m", "part of the work", "-q");
+    writeFileSync(join(repo, "unfinished.txt"), "uncommitted");
+
+    await startNextSession(f, "next-3");
+
+    expect(leaseState(f, taskId)).toBe("active");
+    const row = f.db.prepare("SELECT state, ended_by FROM sessions WHERE session_ref = ?").get("claude-code:killed-2") as { state: string; ended_by: string | null };
+    expect(row).toEqual({ state: "ended", ended_by: "sweep" });
   });
 });
 

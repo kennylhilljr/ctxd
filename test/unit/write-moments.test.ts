@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
@@ -17,6 +17,8 @@ import {
   type SessionEndTicket,
 } from "../../src/hooks/writeMoments.js";
 import { handleClaim } from "../../src/store/claim.js";
+import { printJournal } from "../../src/cli/journal.js";
+import { localDate } from "../../src/core/dates.js";
 import type { HookContext } from "../../src/cli/hook.js";
 import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
 
@@ -348,6 +350,42 @@ describe("postToolUseHandler (W4)", () => {
     postToolUseHandler(ctx);
     const after = f.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE scope_id = ? AND kind = 'journal'").get(f.scopeId) as { n: number };
     expect(after.n).toBe(1);
+  });
+});
+
+describe("HK-AC-8: the journal day view after three commits and two ended sessions", () => {
+  it("shows five auto entries for the day", () => {
+    const f = setup();
+    const repo = initGitRepo();
+    const commitAndJournal = (subject: string | null): void => {
+      if (subject) execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", subject, "-q"], { cwd: repo });
+      postToolUseHandler(baseCtx(f, { event: "post-tool-use", scope: "notes", input: { cwd: repo, tool_name: "Bash", tool_input: { command: "git commit -m 'work'" } } }));
+    };
+    commitAndJournal(null); // the repository's first commit, "initial commit"
+    commitAndJournal("second commit");
+    commitAndJournal("third commit");
+    for (const sessionRef of ["claude-code:day-1", "claude-code:day-2"]) {
+      initSession(f, sessionRef);
+      performSessionEnd(sessionEndParams(f, { sessionRef, cwd: repo }));
+    }
+
+    const journal = f.db
+      .prepare("SELECT title, summary, tags FROM entries WHERE scope_id = ? AND kind = 'journal' ORDER BY created_hlc ASC")
+      .all(f.scopeId) as { title: string; summary: string; tags: string }[];
+    expect(journal.map((e) => e.title)).toEqual(["initial commit", "second commit", "third commit", "Session ended: claude-code", "Session ended: claude-code"]);
+    for (const row of journal) expect(JSON.parse(row.tags)).toContain("auto");
+
+    const { year, month, day } = localDate(Date.now());
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+    try {
+      expect(printJournal(f.db, "notes", `${year}-${month}-${day}`, undefined)).toBe(0);
+    } finally {
+      log.mockRestore();
+    }
+    // The day view prints one line per entry, ending with its summary: exactly the five auto entries, in order.
+    expect(lines).toHaveLength(5);
+    lines.forEach((line, i) => expect(line.endsWith(`  notes  ${journal[i]!.summary}`)).toBe(true));
   });
 });
 

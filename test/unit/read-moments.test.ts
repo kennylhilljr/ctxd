@@ -7,6 +7,7 @@ import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
+import { handleClaim } from "../../src/store/claim.js";
 import { sessionStartBrief, subagentStartBrief } from "../../src/hooks/readMoments.js";
 import "../../src/hooks/handlers.js"; // registers HOOK_HANDLERS["session-start"]/["subagent-start"] for the dispatchWithDb tests below
 import { dispatchWithDb, type HookContext } from "../../src/cli/hook.js";
@@ -188,6 +189,40 @@ describe("wired end to end via dispatchWithDb", () => {
     );
 
     expect(result?.text).toContain("On track.");
+  });
+
+  it("HK-AC-1: the session-start brief carries status, the latest handoff and open claims together, with no user action", async () => {
+    const f = setup();
+    writeStatus(f, "Release candidate is green.");
+    writeEntry(writeCtxOf(f), {
+      scope: "notes",
+      kind: "handoff",
+      title: "Handoff",
+      summary: "Next: wire the export flag.",
+      body: "Next: wire the export flag.",
+      request_id: newId(),
+    } as never);
+    handleClaim(writeCtxOf(f), { scope: "notes", action: "claim", title: "Rework the importer", ttl_minutes: 120 } as never);
+
+    const result = await dispatchWithDb(
+      f.db,
+      "session-start",
+      CLAUDE_CODE_ADAPTER,
+      "claude-code",
+      undefined,
+      "/scratch/sample-app",
+      { session_id: "s-hk-ac-1", cwd: "/scratch/sample-app", source: "startup" },
+      { "/scratch/sample-app": "notes" },
+      "/scratch/ctxd-data",
+      undefined,
+    );
+
+    const text = result?.text ?? "";
+    expect(text).toContain("Release candidate is green.");
+    expect(text).toContain("Latest handoff:");
+    expect(text).toContain("Next: wire the export flag.");
+    expect(text).toContain("Open claims / ready tasks:");
+    expect(text).toContain("claimed by claude-code: Rework the importer");
   });
 
   it("subagent-start resolves scope the same way and returns a micro brief", async () => {

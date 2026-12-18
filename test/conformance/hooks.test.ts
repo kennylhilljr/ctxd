@@ -1,10 +1,12 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { parse, stringify } from "smol-toml";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADAPTERS, CTXD_HOOK_EVENTS } from "../../src/hooks/adapters.js";
-import { FIXTURES } from "./fixtures.js";
+import { FIXTURES, type ConformanceFixture } from "./fixtures.js";
 
 /**
  * Conformance runner (SPEC v6 section 9.7): drives the real `ctxd hook` CLI (via `tsx`, so it
@@ -105,6 +107,18 @@ describe("conformance: feature flags (PRD-feature-flags-v1), against the real ct
     expect(result.stdout).toBe("");
   });
 
+  it("FF-AC-1: CTXD_FEATURE_HOOKS=0: every event of every client exits 0 with no output and no ctxd call, and no configuration file is edited", async () => {
+    const configBefore = readFileSync(configPath, "utf8");
+    const results = await replayEveryEvent("ff-ac-1", { config: configPath, dataDir }, { env: { CTXD_FEATURE_HOOKS: "0" }, probe: true });
+    for (const r of results) {
+      expect(r.status, r.label).toBe(0);
+      expect(r.stdout, r.label).toBe("");
+      expect(r.stderr, r.label).toBe("");
+      expect(r.storeCalls, `${r.label} used ctxd's store`).toBe(0);
+    }
+    expect(readFileSync(configPath, "utf8")).toBe(configBefore);
+  }, 60_000);
+
   it("CTXD_FEATURE_HOOKS_PATH_GUARD=0: a guarded-path tool call is no longer blocked", () => {
     const result = runHook(
       "pre-tool-use",
@@ -127,4 +141,247 @@ describe("conformance: feature flags (PRD-feature-flags-v1), against the real ct
     const parsed = JSON.parse(result.stdout) as { decision: string };
     expect(parsed.decision).toBe("block");
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Replaying every hook event through the real CLI (HK-AC-3, HK-AC-7, TS-AC-9, FF-AC-1).
+//
+// Each replay is one session per client, as a client drives it: SessionStart first, then every
+// other event under the same session id. `ctxd hook` reaches ctxd only through its store, so "no
+// ctxd call" is asserted with test/fixtures/store-probe.mjs, preloaded into the hook process: it
+// records every use of a SQLite database. The control test shows the probe sees every event's call
+// when the hook is not bypassed.
+// ---------------------------------------------------------------------------------------------
+
+const TSX = join(REPO_ROOT, "node_modules", ".bin", "tsx");
+const CLI = join(REPO_ROOT, "src", "cli", "index.ts");
+const REPLAY_CONCURRENCY = 4;
+const STORE_PROBE = pathToFileURL(join(REPO_ROOT, "test", "fixtures", "store-probe.mjs")).href;
+const HOOK_TIMING = pathToFileURL(join(REPO_ROOT, "test", "fixtures", "hook-timing.mjs")).href;
+
+/** One fixture per client and event, SessionStart first: the replays are about every event, not every variant. */
+const SESSION_EVENTS: ConformanceFixture[] = FIXTURES.filter((f, i, all) => all.findIndex((g) => g.client === f.client && g.event === f.event) === i).sort(
+  (a, b) => Number(b.event === "session-start") - Number(a.event === "session-start"),
+);
+
+interface Replay {
+  label: string;
+  stdout: string;
+  stderr: string;
+  status: number;
+  ms: number;
+  /** Store uses the probe recorded; -1 when the replay ran without the probe. */
+  storeCalls: number;
+  /** With `timing`: milliseconds from the hook starting to read its input until it exited; -1 without it, or when it never read its input. */
+  workMs: number;
+}
+
+interface Install {
+  config: string;
+  dataDir: string;
+}
+
+/** Spawns the CLI by absolute path, so the hook's own process cwd can be any directory (bypass patterns match the process cwd). */
+function spawnCli(args: string[], stdin: string, env: Record<string, string>, cwd: string): Promise<{ stdout: string; stderr: string; status: number; ms: number }> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const proc = spawn(TSX, [CLI, ...args], { cwd, env: { ...process.env, CTXD_BYPASS: "", ...env } });
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
+    proc.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+    const timer = setTimeout(() => proc.kill("SIGKILL"), 20_000);
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr, status: code ?? -1, ms: Date.now() - started });
+    });
+    proc.stdin.end(stdin);
+  });
+}
+
+/**
+ * Replays SESSION_EVENTS as one session per client (`<prefix>-<client>`). SessionStart runs first;
+ * the other events then run REPLAY_CONCURRENCY at a time, or one at a time with `sequential` (for timing
+ * assertions). `probe` preloads the store probe; `timing` preloads the hook timer.
+ */
+async function replayEveryEvent(
+  prefix: string,
+  install: Install,
+  opts: { env?: Record<string, string>; cwd?: string; sequential?: boolean; probe?: boolean; timing?: boolean } = {},
+): Promise<Replay[]> {
+  const probeDir = mkdtempSync(join(tmpdir(), `ctxd-store-probe-${prefix}-`));
+  const one = async (fixture: ConformanceFixture, i: number): Promise<Replay> => {
+    const stdin = JSON.stringify({ ...fixture.stdin, session_id: `${prefix}-${fixture.client}` }).replaceAll("GUARDED_DATA_DIR", install.dataDir);
+    const args = ["hook", fixture.event, "--client", fixture.client, "--config", install.config, "--data-dir", install.dataDir];
+    const probeLog = join(probeDir, `${i}.log`);
+    const timingFile = join(probeDir, `${i}.ms`);
+    const env: Record<string, string> = { ...opts.env };
+    const preloads: string[] = [];
+    if (opts.probe) {
+      env.CTXD_TEST_STORE_PROBE = probeLog;
+      preloads.push(`--import ${STORE_PROBE}`);
+    }
+    if (opts.timing) {
+      env.CTXD_TEST_HOOK_TIMING = timingFile;
+      preloads.push(`--import ${HOOK_TIMING}`);
+    }
+    if (preloads.length) env.NODE_OPTIONS = [process.env.NODE_OPTIONS ?? "", ...preloads].join(" ").trim();
+    const result = await spawnCli(args, stdin, env, opts.cwd ?? REPO_ROOT);
+    const storeCalls = !opts.probe ? -1 : existsSync(probeLog) ? readFileSync(probeLog, "utf8").split("\n").filter((l) => l.length > 0).length : 0;
+    const workMs = opts.timing && existsSync(timingFile) ? Number(readFileSync(timingFile, "utf8")) : -1;
+    return { label: `${fixture.client} ${fixture.event}`, ...result, storeCalls, workMs };
+  };
+  const indexed = SESSION_EVENTS.map((fixture, i) => ({ fixture, i }));
+  const starts = indexed.filter(({ fixture }) => fixture.event === "session-start");
+  const rest = indexed.filter(({ fixture }) => fixture.event !== "session-start");
+  if (opts.sequential) {
+    const results: Replay[] = [];
+    for (const { fixture, i } of [...starts, ...rest]) results.push(await one(fixture, i));
+    return results;
+  }
+  const first = await Promise.all(starts.map(({ fixture, i }) => one(fixture, i)));
+  // A few at a time: sixteen tsx startups at once would starve the other conformance files, which run in parallel with this one.
+  const later: Replay[] = [];
+  for (let at = 0; at < rest.length; at += REPLAY_CONCURRENCY) {
+    later.push(...(await Promise.all(rest.slice(at, at + REPLAY_CONCURRENCY).map(({ fixture, i }) => one(fixture, i)))));
+  }
+  return [...first, ...later];
+}
+
+describe("HK-AC-7, TS-AC-9: a bypassed session makes no ctxd call, through the real ctxd hook CLI", () => {
+  it("control: the same replay without bypass uses the store on every event, so the probe sees a call", async () => {
+    const results = await replayEveryEvent("bypass-control", { config: configPath, dataDir }, { probe: true });
+    expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) {
+      expect(r.status, r.label).toBe(0);
+      expect(r.storeCalls, r.label).toBeGreaterThan(0);
+    }
+  }, 60_000);
+
+  it("CTXD_BYPASS=1: every event of every client exits 0 with no output and makes no ctxd call", async () => {
+    const results = await replayEveryEvent("bypass-env", { config: configPath, dataDir }, { env: { CTXD_BYPASS: "1" }, probe: true });
+    expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) {
+      expect(r.status, r.label).toBe(0);
+      expect(r.stdout, r.label).toBe("");
+      expect(r.storeCalls, `${r.label} used ctxd's store`).toBe(0);
+    }
+  }, 60_000);
+
+  it("a working directory matching hooks.bypass_patterns: every event of every client exits 0 with no output and makes no ctxd call", async () => {
+    const bypassed = realpathSync(mkdtempSync(join(tmpdir(), "ctxd-bypassed-")));
+    const cwd = join(bypassed, "sample-app");
+    mkdirSync(cwd);
+    const config = parse(readFileSync(configPath, "utf8")) as { hooks: { bypass_patterns: string[] } };
+    config.hooks.bypass_patterns = [`${bypassed}/**`];
+    const bypassConfig = join(bypassed, "ctxd.toml");
+    writeFileSync(bypassConfig, stringify(config));
+
+    const results = await replayEveryEvent("bypass-pattern", { config: bypassConfig, dataDir }, { cwd, probe: true });
+    expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) {
+      expect(r.status, r.label).toBe(0);
+      expect(r.stdout, r.label).toBe("");
+      expect(r.storeCalls, `${r.label} used ctxd's store`).toBe(0);
+    }
+  }, 60_000);
+});
+
+describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits 0 within its deadline", () => {
+  // No other test file uses 1850x.
+  const MCP_PORT = 18501;
+  const SYNC_PORT = 18502;
+  let install: Install;
+  let server: ChildProcess | undefined;
+
+  const ctl = (args: string[]): { stdout: string; stderr: string; status: number } => run([...args, "--config", install.config, "--data-dir", install.dataDir]);
+
+  /** An event's deadline (LLD Hooks 9.1, 9.7): 80% of the adapter's own timeout, and never more than 1 second for SessionStart and Stop. */
+  function deadlineMs(r: Replay): number {
+    const [client, event] = r.label.split(" ") as [string, string];
+    const limit = ADAPTERS[client]!.limits.defaultTimeoutMs;
+    return event === "session-start" || event === "stop" ? Math.min(1000, Math.round(limit * 0.8)) : Math.round(limit * 0.8);
+  }
+
+  /** Timed by test/fixtures/hook-timing.mjs from reading the hook input to exit, so tsx's startup on a loaded runner does not count. */
+  function expectExitZeroInTime(results: Replay[]): void {
+    expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) {
+      expect(r.status, `${r.label}; stderr: ${r.stderr}`).toBe(0);
+      expect(r.workMs, `${r.label} never read its input`).toBeGreaterThanOrEqual(0);
+      expect(r.workMs, `${r.label} ran ${r.workMs}ms`).toBeLessThanOrEqual(deadlineMs(r));
+    }
+  }
+
+  async function healthy(): Promise<boolean> {
+    try {
+      return (await fetch(`http://127.0.0.1:${MCP_PORT}/healthz`)).ok;
+    } catch {
+      return false;
+    }
+  }
+
+  beforeAll(async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "ctxd-conformance-stop-"));
+    install = { config: join(scratch, "config", "ctxd.toml"), dataDir: join(scratch, "data") };
+    expect(ctl(["init"]).status).toBe(0);
+    const config = parse(readFileSync(install.config, "utf8")) as Record<string, Record<string, unknown>>;
+    config.mcp!.listen = `127.0.0.1:${MCP_PORT}`;
+    config.sync!.listen = `127.0.0.1:${SYNC_PORT}`;
+    config.scope_map = { "/scratch/sample-app": "sample-app" };
+    writeFileSync(install.config, stringify(config));
+    expect(ctl(["scope", "add", "sample-app"]).status).toBe(0);
+    for (const [client, vendor] of [["claude-code", "anthropic"], ["codex", "openai"]] as const) {
+      expect(ctl(["client", "add", client, "--vendor", vendor]).status).toBe(0);
+      expect(ctl(["grant", client, "sample-app", "--level", "write", "--for", "1d"]).status).toBe(0);
+    }
+
+    server = spawn(TSX, [CLI, "server", "--config", install.config, "--data-dir", install.dataDir], { cwd: REPO_ROOT, env: { ...process.env, CTXD_BYPASS: "" } });
+    const deadline = Date.now() + 15_000;
+    while (!(await healthy())) {
+      if (server.exitCode !== null || Date.now() > deadline) throw new Error("ctxd server did not start");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }, 60_000);
+
+  afterAll(async () => {
+    // SIGTERM, not SIGKILL: tsx relays it to the server process it started, so the port is freed.
+    if (!server || server.exitCode !== null) return;
+    const exited = new Promise((resolve) => server!.once("exit", resolve));
+    server.kill("SIGTERM");
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  });
+
+  it("the server is stopped after SessionStart: the rest of the session's events exit 0 within their deadlines", async () => {
+    const start = await spawnCli(
+      ["hook", "session-start", "--client", "claude-code", "--config", install.config, "--data-dir", install.dataDir],
+      JSON.stringify({ session_id: "stop-1-claude-code", cwd: "/scratch/sample-app", source: "startup" }),
+      {},
+      REPO_ROOT,
+    );
+    expect(start.status).toBe(0);
+    expect(start.stdout).not.toContain("not bound"); // a session in a bound scope, not the unbound fallback
+
+    const exited = new Promise((resolve) => server!.once("exit", resolve));
+    server!.kill("SIGTERM");
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+    expect(await healthy()).toBe(false);
+
+    // `ctxd hook` reads the store directly rather than through the server (LLD drift filed
+    // separately), so with the server gone each event still does its normal work.
+    expectExitZeroInTime(await replayEveryEvent("stop-1", install, { sequential: true, timing: true }));
+  }, 120_000);
+
+  it("the store becomes unreachable mid-session: every event exits 0 within its deadline, printing at most one line", async () => {
+    // The unreachable case a hook can actually hit, since it reaches ctxd through the store.
+    renameSync(join(install.dataDir, "ctxd.db"), join(install.dataDir, "ctxd.db.away"));
+    writeFileSync(join(install.dataDir, "ctxd.db"), "not a database");
+    try {
+      const results = await replayEveryEvent("stop-1", install, { sequential: true, timing: true });
+      expectExitZeroInTime(results);
+      for (const r of results) expect(r.stdout.split("\n").filter((l) => l.length > 0).length, `${r.label} printed: ${r.stdout}`).toBeLessThanOrEqual(1);
+    } finally {
+      renameSync(join(install.dataDir, "ctxd.db.away"), join(install.dataDir, "ctxd.db"));
+    }
+  }, 120_000);
 });
