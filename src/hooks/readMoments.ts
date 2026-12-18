@@ -28,6 +28,8 @@ import { resolveAssumedPools } from "../store/snapshot.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
+import { isFlagOn } from "../config/flags.js";
+import { kindsForRefs, recordSources, refsForEntryIds } from "./sourcesCard.js";
 
 /** SPEC v6 9.1's stated SessionStart fallback text, used for any failure building the brief. */
 const UNAVAILABLE_NOTICE = "ctxd unavailable; proceeding without shared context.";
@@ -61,17 +63,33 @@ function composeBriefText(result: { brief: string; notices: string[] }): string 
   return [result.notices.join(" "), result.brief].filter((s) => s.length > 0).join("\n\n");
 }
 
-/** R1 to R4: a brief sized by SessionStart variant, truncated to the configured character budget. */
-export function sessionStartBrief(ctx: HookContext): HookResult {
+/**
+ * R1 to R4: a brief sized by SessionStart variant, truncated to the configured character budget.
+ * `briefedOut` receives the ids of the entries the brief included, for the sources-used card.
+ */
+export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): HookResult {
   if (!ctx.scope) return ctx.scopeNotice ? { text: ctx.scopeNotice } : undefined;
   const size: BriefInput["size"] = sessionStartVariant(ctx) === "startup" ? "normal" : "micro";
   const maxChars = ctx.config?.hooks.session_start_max_chars ?? ctx.adapter.limits.sessionStartMaxChars ?? 9500;
   try {
-    const result = assembleBrief(requestContextOf(ctx), { scope: ctx.scope, size }) as { brief: string; notices: string[] };
+    const result = assembleBrief(requestContextOf(ctx), { scope: ctx.scope, size }, briefedOut) as { brief: string; notices: string[] };
     return { text: truncate(composeBriefText(result), maxChars) };
   } catch {
     return { text: UNAVAILABLE_NOTICE };
   }
+}
+
+/** SessionStart with the sources-used card (HK-20): the brief, then its entries recorded toward the first answer's card when `hooks.sources_card` is on. */
+export async function sessionStartBriefWithSources(ctx: HookContext): Promise<HookResult> {
+  if (!isFlagOn(ctx.flags, "hooks.sources_card")) return sessionStartBrief(ctx);
+  const briefed: string[] = [];
+  const result = sessionStartBrief(ctx, briefed);
+  try {
+    await recordSources(ctx.dataDir, ctx.sessionRef, refsForEntryIds(ctx.db, briefed));
+  } catch {
+    // a failed kind lookup only costs the card; the brief is unaffected
+  }
+  return result;
 }
 
 /** R5: a micro brief so a spawned subagent follows the same conventions; skips silently on failure (its own stated fallback, unlike R1's notice). */
@@ -101,6 +119,7 @@ export async function promptSearchHandler(ctx: HookContext): Promise<HookResult>
   try {
     const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 200, include_proposed: false });
     if (result.results.length === 0) return undefined;
+    if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, result.results.map((r) => r.ref)));
     return { text: result.results.map((r) => `${r.ref} ${r.title}`).join("\n") };
   } catch {
     return undefined;

@@ -33,7 +33,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | Sections | Topic | Detail in |
 |---|---|---|
 | 1, 2 | Architecture, stack | This document |
-| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v1.md) (3.3 scope resolution and bypass) |
+| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v2.md) (3.3 scope resolution and bypass) |
 | 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v1.md) |
 | 6, 6.1 | Write path, sanitization pipeline | [LLD: Write path](../lld/LLD-write-path-v1.md) |
 | 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v6.md) |
@@ -41,7 +41,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 7.6 | Cleanup operations: flag, quarantine, revert, rollback, purge, tidy | [LLD: Context hygiene](../lld/LLD-context-hygiene-v1.md) |
 | 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v2.md) |
 | 8.2, 8.5 | Tools, error codes, aliases, error envelope, metering | [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
-| 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v1.md) |
+| 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v2.md) |
 | 10.1 | Threat model | This document |
 | 10.2 to 10.7 | Tailscale exposure, detectors, review rules, access evaluation, sealed pools (and key transfer), traversal | [LLD: Security and access](../lld/LLD-security-access-v1.md) |
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md) |
@@ -61,7 +61,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v1.md), [LLD: MCP server](../lld/LLD-mcp-server-v2.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v2.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v1.md) |
-| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v6.md) | 3.3 (scope resolution), 8.1, 8.3, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v1.md), [LLD: MCP server](../lld/LLD-mcp-server-v2.md) |
+| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v6.md) | 3.3 (scope resolution), 8.1, 8.3, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v2.md), [LLD: MCP server](../lld/LLD-mcp-server-v2.md) |
 | [Claims and write intent](../prd/components/PRD-claims-v4.md) | 4 (`leases`, `claim_overlaps`, `sessions`), 7.4, 7.5, 8.2 (`context_claim`) | [LLD: Claims](../lld/LLD-claims-v1.md) |
 | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v1.md), [LLD: Operations](../lld/LLD-operations-v4.md), [LLD: Replication](../lld/LLD-replication-v6.md) |
 | [Replication and offline work](../prd/components/PRD-replication-v8.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v6.md), [LLD: Data model](../lld/LLD-data-model-v1.md) |
@@ -69,7 +69,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v5.md) |
 | [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v5.md) |
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md), [LLD: Data model](../lld/LLD-data-model-v1.md) |
-| [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md), [Contract: CLI reference](../contracts/cli-reference-v2.md) |
+| [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md), [Contract: CLI reference](../contracts/cli-reference-v3.md) |
 
 Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v3.md).
 
@@ -127,7 +127,7 @@ Items marked **(verify)** depend on third-party behavior that must be confirmed 
 | `~/Library/Application Support/ctxd/mirror/` | Optional editable Markdown mirror (12.1); never inside a repository |
 | `~/Library/Logs/ctxd/` | Logs |
 
-Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v1.md).
+Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v2.md).
 
 ## 4. Data model
 
@@ -157,7 +157,7 @@ Seven terse tools under a fixed token budget (NFR-4), served by one server per n
 
 ## 9. Hooks
 
-One `ctxd hook <event>` entry point serves every client through frozen per-client adapters with a conformance kit; hooks never break a session (exit 0 except an intentional Stop block) and detach slow work. Detail: [LLD: Hooks](../lld/LLD-hooks-v1.md) sections 9.1 to 9.11.
+One `ctxd hook <event>` entry point serves every client through frozen per-client adapters with a conformance kit; hooks never break a session (exit 0 except an intentional Stop block) and detach slow work. Detail: [LLD: Hooks](../lld/LLD-hooks-v2.md) sections 9.1 to 9.11.
 
 ## 10. Security
 
@@ -193,7 +193,7 @@ One launchd service per node, startup integrity checks, nightly encrypted backup
 
 ## 13. CLI reference
 
-Detail: [Contract: CLI reference](../contracts/cli-reference-v2.md).
+Detail: [Contract: CLI reference](../contracts/cli-reference-v3.md).
 
 ## 14. Testing
 
@@ -273,7 +273,7 @@ ctxd/
 5. Whether `task` should defer to Beads (PRD Q6).
 6. Whether to support braces and character classes in write-intent globs after real use shows a need (7.5.1).
 7. ~~Mechanical claim release for Codex without SessionEnd~~ Resolved in v3: Codex has SessionEnd from rust-v0.145.0; older versions rely on the crash sweep (9.10).
-8. Verify the Claude Code plugin display-module API for the sources-used card (9.11) and its minimum version.
+8. ~~Verify the Claude Code plugin display-module API for the sources-used card (9.11) and its minimum version.~~ Resolved: Claude Code mods (a `turn.complete` hook returning `{ text }`), from v2.1.287 in the terminal and v2.1.286 in the Desktop app; the card is built behind `hooks.sources_card`, off by default ([LLD: Hooks](../lld/LLD-hooks-v2.md) 9.11).
 9. Confirm Codex default and maximum hook timeouts at the pinned version (9.7 limits).
 10. Whether pools should nest (PRD-pools-access PQ-1); v4 keeps them flat.
 11. Whether repeated rejections or flags should open a quarantine automatically (PRD-context-hygiene HQ2-2).

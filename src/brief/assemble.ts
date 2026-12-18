@@ -75,7 +75,12 @@ function byImportanceReviewLast(db: Database.Database, rows: EntryRow[], now: nu
     .map(({ row, reviewDue }) => ({ row, reviewDue }));
 }
 
-export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
+/**
+ * `briefedOut`, when given, receives the id of every entry the brief included (the same list
+ * `bumpBriefed` counts), for the hook layer's sources-used card (HK-20); callers that don't pass
+ * it get exactly the output they always did.
+ */
+export function assembleBrief(ctx: RequestContext, input: BriefInput, briefedOut?: string[]): unknown {
   const { db } = ctx;
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
@@ -340,6 +345,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
   }
 
   for (const id of briefed) bumpBriefed(db, id);
+  briefedOut?.push(...briefed);
   return {
     scope: input.scope,
     as_of: new Date(now).toISOString(),

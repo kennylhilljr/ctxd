@@ -39,6 +39,7 @@ import { run as runServiceCommand } from "./service.js";
 import { runBackupCommand, runRestoreCommand } from "./backup.js";
 import { run as runDoctorCommand } from "./doctor.js";
 import { runStatus, runStatusline } from "./status.js";
+import { runSourcesCardCommand } from "./sources-card.js";
 import { run as runWorkerCommand } from "./worker.js";
 import { run as runTidyCommand } from "./tidy.js";
 import { run as runDigestCommand } from "./digest.js";
@@ -92,6 +93,7 @@ const COMMAND_RUNNERS: Record<string, (argv: string[]) => number | Promise<numbe
   doctor: runDoctorCommand,
   status: runStatus,
   statusline: runStatusline,
+  "sources-card": runSourcesCardCommand,
   worker: runWorkerCommand,
   tidy: runTidyCommand,
   digest: runDigestCommand,
@@ -131,6 +133,7 @@ const COMMANDS: Record<string, { milestone: string; summary: string }> = {
   show: { milestone: "M1", summary: "Show an entry, optionally as of a time" },
   status: { milestone: "M4", summary: "Health, scope, claims and sync" },
   statusline: { milestone: "M4", summary: "One-line status for the Claude Code status line" },
+  "sources-card": { milestone: "M4", summary: "One-line sources-used card for a session turn (hooks.sources_card)" },
   worker: { milestone: "M4", summary: "Internal: detached hook work" },
   mcp: { milestone: "M1", summary: "Stdio MCP launcher: picks the persona, proxies with its token" },
   persona: { milestone: "M1", summary: "Issue, rotate, revoke or prefer persona tokens" },

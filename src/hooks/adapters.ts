@@ -39,6 +39,8 @@ export interface HookAdapter {
     stopHookActive?: string;
     toolName?: string;
     toolInput?: string;
+    /** The tool's result on PostToolUse, read only for the sources-used card (HK-20). */
+    toolResponse?: string;
   };
   limits: {
     defaultTimeoutMs: number;
@@ -72,6 +74,7 @@ export const CLAUDE_CODE_ADAPTER: HookAdapter = {
     stopHookActive: "stop_hook_active",
     toolName: "tool_name",
     toolInput: "tool_input",
+    toolResponse: "tool_response",
     prompt: "prompt",
   },
   limits: {
