@@ -140,6 +140,7 @@ describe("runInboxPull", () => {
 
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
     expect(await transport.status()).toEqual({ pending: 0 });
   });
 
@@ -150,8 +151,8 @@ describe("runInboxPull", () => {
     transport.seed("evt-1", capture({ body: "x".repeat(16 * 1024 + 1) }));
 
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
-    expect(outcome.rejected).toBe(1);
-    expect(outcome.applied).toBe(0);
+    expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
   });
 
   // MI-AC-3
