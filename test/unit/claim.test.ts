@@ -166,6 +166,41 @@ describe("handleClaim (SPEC v6 section 7.5)", () => {
     expect(count).toBe(0);
   });
 
+  // CL-AC-3: the human client's take_over wins in a strict scope; an agent's take_over does not.
+  it("grants the human client's take_over despite an overlap under strict, and still refuses an agent's take_over (CL-AC-3)", () => {
+    const f = setup("strict");
+    handleClaim(wctx(f, f.agentAId, ["pool-dev"]), claim({ scope: "sample-app", action: "claim", title: "Task A", paths: ["src/foo/*.ts"] }));
+    // An unclaimed task B, so the refused claim below creates no task entry of its own.
+    const taskB = writeEntry(wctx(f, f.agentBId, ["pool-dev"]), { scope: "sample-app", kind: "task", title: "Task B", body: "Task B", request_id: newId() } as never) as { id: string };
+    const leaseCount = (): number => (f.db.prepare("SELECT COUNT(*) AS n FROM leases").get() as { n: number }).n;
+    const eventCount = (): number => (f.db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
+    const leasesBefore = leaseCount();
+    const eventsBefore = eventCount();
+
+    try {
+      handleClaim(
+        wctx(f, f.agentBId, ["pool-dev"]),
+        claim({ scope: "sample-app", action: "claim", task_id: taskB.id, paths: ["src/foo/bar.ts"], take_over: true }),
+      );
+      expect.fail("expected CLAIM_OVERLAP");
+    } catch (err) {
+      expect(err).toBeInstanceOf(CtxdError);
+      expect((err as CtxdError).code).toBe("CLAIM_OVERLAP");
+    }
+    expect(leaseCount()).toBe(leasesBefore);
+    expect(eventCount()).toBe(eventsBefore);
+
+    const result = handleClaim(
+      wctx(f, f.humanId),
+      claim({ scope: "sample-app", action: "claim", title: "Task H", paths: ["src/foo/bar.ts"], take_over: true }),
+    ) as { lease: { holder: string; state: string }; overlaps: { holder: string }[] };
+    expect(result.lease.holder).toBe("human");
+    expect(result.lease.state).toBe("active");
+    expect(result.overlaps).toHaveLength(1);
+    expect(result.overlaps[0]!.holder).toBe("agent-a");
+    expect(leaseCount()).toBe(leasesBefore + 1);
+  });
+
   it("reports distinct literal paths as never overlapping, even under strict", () => {
     const f = setup("strict");
     handleClaim(wctx(f, f.agentAId, ["pool-dev"]), claim({ scope: "sample-app", action: "claim", title: "Task A", paths: ["src/a.ts"] }));
