@@ -2,7 +2,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
 import { openDatabase } from "../../src/store/db.js";
+import { SqlCipherDatabaseProvider } from "../../src/sealed/store.js";
 import { backupFilename, backupsDir, runBackup, runRestore } from "../../src/cli/backup.js";
 
 /**
@@ -170,6 +172,30 @@ describe("runRestore", () => {
     const result = runRestore({ file: backup.path, identity: "unused", dataDir: targetDir });
     expect(result.sealedRestored).toEqual([join(targetDir, "sealed", "pool-id.db")]);
     expect(readFileSync(result.sealedRestored[0]!)).toEqual(ciphertext);
+  });
+
+  // PA-AC-13, #144: a real SQLCipher file, not a byte fixture. The backup carries it as ciphertext
+  // (the fake age copies bytes through), and the restored copy opens with the pool key alone.
+  it("backs up and restores a real sealed database as ciphertext that reopens with its key", () => {
+    const sourceDir = tmpDataDir();
+    const key = randomBytes(32);
+    const sealed = new SqlCipherDatabaseProvider().open(join(sourceDir, "sealed", "pool-id.db"), key, true);
+    sealed.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES ('s1', 'private-a', '2026-01-01T00:00:00.000Z')").run();
+    sealed.close();
+    const db = openDatabase(realDbPath(sourceDir));
+    const backup = runBackup(db, { dataDir: sourceDir, ageRecipient: "age1testrecipient" });
+    db.close();
+
+    const companion = readFileSync(backup.sealedPaths[0]!);
+    expect(companion).toEqual(readFileSync(join(sourceDir, "sealed", "pool-id.db")));
+    expect(companion.subarray(0, 16).toString("latin1")).not.toBe("SQLite format 3\0");
+    expect(companion.includes(Buffer.from("private-a"))).toBe(false);
+
+    const targetDir = tmpDataDir();
+    const result = runRestore({ file: backup.path, identity: "unused", dataDir: targetDir });
+    const restored = new SqlCipherDatabaseProvider().open(result.sealedRestored[0]!, key, false);
+    expect(restored.prepare("SELECT name FROM scopes").all()).toEqual([{ name: "private-a" }]);
+    restored.close();
   });
 
   it("refuses to overwrite a healthy existing database without --force", () => {

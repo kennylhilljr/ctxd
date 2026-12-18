@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,7 +8,8 @@ import { makeRev, newId } from "../../src/core/ids.js";
 import { FileEventKeyProvider, pinPublicKey, signingCutoffAttestation } from "../../src/security/event-signatures.js";
 import { decryptSealed, encryptSealed } from "../../src/sealed/crypto.js";
 import { TestKeyProvider } from "../../src/sealed/key-provider.js";
-import { createSealedPurgeReplay, SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
+import { createSealedPurgeReplay, SealedPoolStore } from "../../src/sealed/store.js";
+import { sealedProviders, type SealedProviderCase } from "./sealed-providers.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry } from "../../src/store/write.js";
 import { purgeEntry } from "../../src/store/purge.js";
@@ -18,7 +19,7 @@ import { pullFromPeer, servePull } from "../../src/sync/pull.js";
 const scratch: string[] = [];
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function fixture() {
+function fixture(provider: SealedProviderCase) {
   const root = mkdtempSync(join(tmpdir(), "ctxd-sealed-")); scratch.push(root);
   const db = openDatabase(join(root, "ctxd.db"), { create: true });
   const nodeId = newId(); const clientId = newId(); const scopeId = newId(); const poolId = newId();
@@ -29,19 +30,37 @@ function fixture() {
   db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES (?, ?, 'write')").run(poolId, scopeId);
   writeEntry({ db, clock: new HlcClock(nodeId), nodeId, clientId }, { scope: "private-a", kind: "note", title: "Sealed note", body: "Sensitive body", request_id: newId() } as never);
   const keys = new TestKeyProvider();
-  const store = new SealedPoolStore(db, root, keys, new TestDatabaseProvider(), 1);
-  return { root, db, nodeId, humanId: clientId, poolId, keys, store };
+  const store = new SealedPoolStore(db, root, keys, provider.make(), 1);
+  return { root, db, nodeId, humanId: clientId, poolId, keys, store, provider };
 }
 
-describe("sealed pools (Spec v9 section 10.6)", () => {
+describe("sealed envelopes (Spec v9 section 10.6)", () => {
+  it("round trips XChaCha20-Poly1305 envelopes and authenticates event ids", () => {
+    const key = Buffer.alloc(32, 7);
+    const envelope = encryptSealed(Buffer.from("payload"), key, "event-a");
+    expect(decryptSealed(envelope, key, "event-a").toString()).toBe("payload");
+    expect(() => decryptSealed(envelope, key, "event-b")).toThrow();
+  });
+
+  it("round trips arbitrary replicated payloads", () => {
+    fc.assert(fc.property(fc.uint8Array({ maxLength: 4096 }), fc.string(), (bytes, eventId) => {
+      const key = Buffer.alloc(32, 11);
+      const envelope = encryptSealed(Buffer.from(bytes), key, eventId);
+      expect(decryptSealed(envelope, key, eventId)).toEqual(Buffer.from(bytes));
+    }), { numRuns: 100 });
+  });
+});
+
+// Every test below runs over both the unencrypted test provider and the production SQLCipher one (#144).
+describe.each(sealedProviders)("sealed pools (Spec v9 section 10.6), $name provider", (provider) => {
   it("refuses to enroll a node for a pool that is not sealed", () => {
-    const f = fixture(); // the fixture's pool defaults to 'shared' storage; store.seal() is never called
+    const f = fixture(provider); // the fixture's pool defaults to 'shared' storage; store.seal() is never called
     expect(() => f.store.enroll(f.poolId, "node-b", Buffer.alloc(32, 1))).toThrow(/not sealed/);
     expect(f.db.prepare("SELECT 1 FROM pool_enrollments WHERE pool_id = ? AND node_id = 'node-b'").get(f.poolId)).toBeUndefined();
   });
 
   it("enroll (W2) installs the received key and records the enrollment, once the pool is actually sealed", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const sealedFile = f.store.seal(f.poolId, f.nodeId);
     // store.seal() moves the data but, same as the live CLI's own "seal" case, leaves the
     // pools.storage/sealed_file columns to the acl event that normally follows; set them
@@ -56,7 +75,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("the recipient unlocks the sealed pool only after enroll, once the sealed file has also arrived (W2 exit criterion)", () => {
-    const source = fixture();
+    const source = fixture(provider);
     const sealedFile = source.store.seal(source.poolId, source.nodeId);
     source.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(sealedFile, source.poolId);
 
@@ -72,7 +91,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
     copyFileSync(join(source.root, sealedFile), join(recipientRoot, sealedFile));
 
     const recipientKeys = new TestKeyProvider();
-    const recipientStore = new SealedPoolStore(recipientDb, recipientRoot, recipientKeys, new TestDatabaseProvider(), 1);
+    const recipientStore = new SealedPoolStore(recipientDb, recipientRoot, recipientKeys, provider.make(), 1);
 
     expect(() => recipientStore.unlock(source.poolId)).toThrow(); // the sealed file arrived, but there is still no key
 
@@ -80,23 +99,8 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
     expect(() => recipientStore.unlock(source.poolId)).not.toThrow();
     recipientStore.lock(source.poolId);
   });
-  it("round trips XChaCha20-Poly1305 envelopes and authenticates event ids", () => {
-    const key = Buffer.alloc(32, 7);
-    const envelope = encryptSealed(Buffer.from("payload"), key, "event-a");
-    expect(decryptSealed(envelope, key, "event-a").toString()).toBe("payload");
-    expect(() => decryptSealed(envelope, key, "event-b")).toThrow();
-  });
-
-  it("round trips arbitrary replicated payloads", () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 4096 }), fc.string(), (bytes, eventId) => {
-      const key = Buffer.alloc(32, 11);
-      const envelope = encryptSealed(Buffer.from(bytes), key, eventId);
-      expect(decryptSealed(envelope, key, eventId)).toEqual(Buffer.from(bytes));
-    }), { numRuns: 100 });
-  });
-
   it("routes each unlocked request to the sealed database without copying plaintext into main", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     f.db.prepare("INSERT INTO pool_enrollments (pool_id, node_id, enrolled_at) VALUES (?, ?, ?)").run(f.poolId, f.nodeId, new Date().toISOString());
@@ -115,7 +119,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("allocates one origin sequence across shared and sealed databases", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(newId(), new Date().toISOString());
@@ -129,7 +133,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("replays queued purges inside the sealed store and removes the queue only after success", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     const entryId = f.store.withPool(f.poolId, (db) => (db.prepare("SELECT entry_id FROM entries").get() as { entry_id: string }).entry_id);
@@ -142,7 +146,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
 
     f.store.close();
     const replayingStore = new SealedPoolStore(
-      f.db, f.root, f.keys, new TestDatabaseProvider(), 1, createSealedPurgeReplay(f.nodeId, f.humanId),
+      f.db, f.root, f.keys, provider.make(), 1, createSealedPurgeReplay(f.nodeId, f.humanId),
     );
     replayingStore.unlock(f.poolId);
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM sealed_purge_queue").get()).toEqual({ n: 0 });
@@ -152,7 +156,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("does not keep a refused sealed event for an entry already purged in its pool (#74)", async () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     const create = f.store.withPool(f.poolId, (db) => toWireEvent(db.prepare("SELECT * FROM events ORDER BY origin_seq LIMIT 1").get() as EventRow));
@@ -170,7 +174,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("keeps a refused sealed event whose pool can't be opened yet, instead of aborting the pull (#74)", async () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     const create = f.store.withPool(f.poolId, (db) => toWireEvent(db.prepare("SELECT * FROM events ORDER BY origin_seq LIMIT 1").get() as EventRow));
@@ -187,9 +191,79 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
     expect(f.db.prepare("SELECT entry_id, raw FROM sync_rejections").all()).toEqual([{ entry_id: create.entryId, raw: JSON.stringify(item) }]);
   });
 
+  /** A second node holding `snapshot` (the sealed file as it was at seal time), the pool key and the source's signing pin, as W2 enrollment plus normal sync leave it. */
+  function recipientOf(source: ReturnType<typeof fixture>, sealedFile: string, snapshot: Buffer) {
+    const root = mkdtempSync(join(tmpdir(), "ctxd-sealed-recipient-")); scratch.push(root);
+    const db = openDatabase(join(root, "ctxd.db"), { create: true });
+    db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES ('node-b', 'node-b', 'home', ?)").run(new Date().toISOString());
+    db.prepare("INSERT INTO pools (pool_id, name, storage, sealed_file, created_at) VALUES (?, 'pool-private', 'sealed', ?, ?)").run(source.poolId, sealedFile, new Date().toISOString());
+    const pin = source.db.prepare("SELECT public_key, first_signed_seq FROM node_keys WHERE node_id = ?").get(source.nodeId) as { public_key: string; first_signed_seq: number } | undefined;
+    if (pin) pinPublicKey(db, source.nodeId, pin.public_key, pin.first_signed_seq); // only when the source signs (signed_events)
+    mkdirSync(join(root, "sealed"), { recursive: true });
+    writeFileSync(join(root, sealedFile), snapshot);
+    const keys = new TestKeyProvider();
+    const store = new SealedPoolStore(db, root, keys, provider.make(), 1);
+    store.enroll(source.poolId, "node-b", source.keys.get(source.poolId));
+    const peerId = newId();
+    db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES (?, 'node-a', 'http://127.0.0.1:1', 'home', ?, 'token', ?)").run(peerId, newId(), new Date().toISOString());
+    const deliver = (events: unknown[]) => pullFromPeer(db, "node-b", { peerId, name: "node-a", url: "http://127.0.0.1:1", outgoingToken: "token" },
+      (async () => new Response(JSON.stringify({ events, through: {}, more: false }), { status: 200 })) as typeof fetch, keys, store);
+    return { db, store, deliver };
+  }
+
+  /** Writes `n` more sealed entries on `source` and returns them as encrypted wire items. */
+  function sealedWrites(source: ReturnType<typeof fixture>, n: number) {
+    const seen = new Set(source.store.withPool(source.poolId, (db) => (db.prepare("SELECT event_id FROM events").all() as { event_id: string }[]).map((r) => r.event_id)));
+    for (let i = 0; i < n; i++) {
+      source.store.withPool(source.poolId, (db) => writeEntry({ db, clock: new HlcClock(source.nodeId), nodeId: source.nodeId, clientId: source.humanId },
+        { scope: "private-a", kind: "note", title: `Later ${i}`, body: `Body ${i}`, request_id: newId() } as never));
+    }
+    const rows = source.store.withPool(source.poolId, (db) => db.prepare("SELECT * FROM events ORDER BY origin_seq").all() as EventRow[]).filter((row) => !seen.has(row.event_id));
+    return rows.map((row) => {
+      const wire = toWireEvent(row);
+      return { sealed: true, pool_id: source.poolId, event_id: wire.eventId, envelope: encryptSealed(Buffer.from(JSON.stringify(wire)), source.keys.get(source.poolId), wire.eventId) };
+    });
+  }
+
+  const poolState = (store: SealedPoolStore, poolId: string) =>
+    store.withPool(poolId, (db) => db.prepare("SELECT entry_id, content_rev, title, body FROM entries ORDER BY entry_id").all());
+
+  it("applies a sealed event delivered twice only once", async () => {
+    const source = fixture(provider);
+    const sealedFile = source.store.seal(source.poolId, source.nodeId);
+    source.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(sealedFile, source.poolId);
+    const snapshot = readFileSync(join(source.root, sealedFile));
+    const [item] = sealedWrites(source, 1);
+    const recipient = recipientOf(source, sealedFile, snapshot);
+    const events = () => recipient.store.withPool(source.poolId, (db) => db.prepare("SELECT COUNT(*) AS n FROM events").get());
+    const before = events() as { n: number };
+
+    await expect(recipient.deliver([item, item])).resolves.toMatchObject({ rejected: 0 });
+    await expect(recipient.deliver([item])).resolves.toMatchObject({ rejected: 0 });
+    expect(events()).toEqual({ n: before.n + 1 });
+    expect(poolState(recipient.store, source.poolId)).toEqual(poolState(source.store, source.poolId));
+    expect(recipient.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+  });
+
+  it("converges on the source's state whatever order sealed events arrive in", async () => {
+    const source = fixture(provider);
+    const sealedFile = source.store.seal(source.poolId, source.nodeId);
+    source.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(sealedFile, source.poolId);
+    const snapshot = readFileSync(join(source.root, sealedFile));
+    const items = sealedWrites(source, 4);
+    await fc.assert(fc.asyncProperty(fc.shuffledSubarray(items, { minLength: items.length }), async (order) => {
+      const recipient = recipientOf(source, sealedFile, snapshot);
+      for (const item of order) await recipient.deliver([item]);
+      expect(recipient.db.prepare("SELECT COUNT(*) AS n FROM sync_rejections").get()).toEqual({ n: 0 });
+      expect(poolState(recipient.store, source.poolId)).toEqual(poolState(source.store, source.poolId));
+      recipient.store.close();
+      recipient.db.close();
+    }), { numRuns: 8 });
+  });
+
   // RP-AC-12 (#113): a sealed pool keeps its own copy of node_keys, so the bound peer's adopted cutoff is carried into it.
   it("accepts a key-bound peer's own unsigned sealed history below its signed cutoff", async () => {
-    const f = fixture();
+    const f = fixture(provider);
     // The hub's key is pinned (as add-peer does) before the pool is sealed, so the pool's copy holds cutoff 0.
     const hubId = newId();
     const hubKeys = new FileEventKeyProvider(":memory:").keyPair(hubId);
@@ -227,7 +301,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("rejects unlock when the key provider is locked", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     f.keys.remove(f.poolId);
@@ -235,7 +309,7 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
   });
 
   it("serves sealed events only to enrolled nodes and encrypts them in transit", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
@@ -256,9 +330,9 @@ describe("sealed pools (Spec v9 section 10.6)", () => {
  * write that used a newly added column failed inside the encrypted file. W10 made that concrete by
  * adding `entries.origin` at schema 23.
  */
-describe("sealed pools are migrated, not frozen at the schema they were created with (W10 review)", () => {
+describe.each(sealedProviders)("sealed pools are migrated, not frozen at the schema they were created with (W10 review), $name provider", (provider) => {
   it("accepts an entry written into a sealed file created at schema 22", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const relative = f.store.seal(f.poolId, f.nodeId);
     f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
     f.store.lock(f.poolId);
@@ -266,7 +340,7 @@ describe("sealed pools are migrated, not frozen at the schema they were created 
     // Roll the sealed file back to look like one sealed before schema 23, the same way
     // test/unit/db.test.ts simulates an older main database.
     const sealedPath = join(f.root, relative);
-    const old = openDatabase(sealedPath, { create: false });
+    const old = provider.rawOpen(sealedPath, f.keys.get(f.poolId));
     old.exec("ALTER TABLE entries DROP COLUMN origin");
     old.pragma("user_version = 22");
     old.close();

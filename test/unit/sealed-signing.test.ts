@@ -11,7 +11,8 @@ import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { FileEventKeyProvider } from "../../src/security/event-signatures.js";
 import { TestKeyProvider } from "../../src/sealed/key-provider.js";
-import { SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
+import { SealedPoolStore } from "../../src/sealed/store.js";
+import { sealedProviders, type SealedProviderCase } from "./sealed-providers.js";
 import { openDatabase } from "../../src/store/db.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { writeEntry } from "../../src/store/write.js";
@@ -26,7 +27,7 @@ const scratch: string[] = [];
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
 beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); vi.spyOn(console, "error").mockImplementation(() => {}); });
 
-function fixture() {
+function fixture(provider: SealedProviderCase) {
   const root = mkdtempSync(join(tmpdir(), "ctxd-sealed-signing-")); scratch.push(root);
   const db = openDatabase(join(root, "ctxd.db"), { create: true });
   const nodeId = newId(); const clientId = newId(); const poolId = newId();
@@ -37,7 +38,7 @@ function fixture() {
   const sealedScope = (db.prepare("SELECT scope_id FROM scopes WHERE name = 'private-a'").get() as { scope_id: string }).scope_id;
   db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES (?, 'pool-private', ?)").run(poolId, now);
   db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES (?, ?, 'write')").run(poolId, sealedScope);
-  const databases = new TestDatabaseProvider();
+  const databases = provider.make();
   const keys = new TestKeyProvider();
   const store = new SealedPoolStore(db, root, keys, databases, 60);
   const sealedFile = store.seal(poolId, nodeId);
@@ -64,9 +65,10 @@ const rootKey = (root: string, nodeId: string) => new FileEventKeyProvider(join(
 const on = () => new Map([["signed_events", true]]);
 const off = () => new Map([["signed_events", false]]);
 
-describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)", () => {
+// Runs over both the unencrypted test provider and the production SQLCipher one (#144).
+describe.each(sealedProviders)("signing pin across sealed and main databases (#134, TS-12, Spec 7.7), $name provider", (provider) => {
   it("a first signed event in a sealed scope pins this node's key in the main database, with the root key file", () => {
-    const f = fixture();
+    const f = fixture(provider);
     f.write("private-a", on());
     const mainPin = pinOf(f.db, f.nodeId);
     expect(mainPin).toBeDefined();
@@ -78,7 +80,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
   });
 
   it("later unsealed and sealed writes keep signing with the flag off or absent, and both databases rebuild", () => {
-    const f = fixture();
+    const f = fixture(provider);
     f.write("private-a", on());
     f.write("sample-app", off());
     f.write("sample-app", undefined);
@@ -92,14 +94,14 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
   });
 
   it("a sealed signed write after an unsealed one uses the same key (no key-change refusal)", () => {
-    const f = fixture();
+    const f = fixture(provider);
     f.write("sample-app", on());
     expect(() => f.write("private-a", on())).not.toThrow();
     expect(f.store.withPool(f.poolId, (db) => pinOf(db, f.nodeId))).toEqual(pinOf(f.db, f.nodeId));
   });
 
   it("ctxd features set signed_events off refuses after a sealed-first signature, with the pool locked", () => {
-    const f = fixture();
+    const f = fixture(provider);
     f.write("private-a", on());
     f.store.close();
     f.db.close();
@@ -109,7 +111,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
   });
 
   it("a main pin for another key refuses the sealed write before the event is stored", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, other, new Date().toISOString());
     expect(() => f.write("private-a", on())).toThrow(/Public key changed/);
@@ -121,7 +123,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
   });
 
   it("a failure writing the main pin aborts the sealed write instead of leaving it unsigned", () => {
-    const f = fixture();
+    const f = fixture(provider);
     f.db.exec("CREATE TRIGGER refuse_pin BEFORE INSERT ON node_keys BEGIN SELECT RAISE(ABORT, 'pin refused'); END;");
     expect(() => f.write("private-a", on())).toThrow(/pin refused/);
     f.db.exec("DROP TRIGGER refuse_pin");
@@ -130,7 +132,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
   });
 
   it("matching pins with a different main key file: refused", () => {
-    const f = fixture();
+    const f = fixture(provider);
     const other = generateKeyPairSync("ed25519");
     const otherKey = other.publicKey.export({ type: "spki", format: "der" }).toString("base64");
     writeFileSync(join(f.root, "node.ed25519.pem"), other.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
@@ -145,7 +147,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
   });
 
   it("a main pin made by a sealed write that then rolls back is kept, so later writes stay signed", () => {
-    const f = fixture();
+    const f = fixture(provider);
     expect(() => f.store.forScope(
       (f.db.prepare("SELECT scope_id FROM scopes WHERE name = 'private-a'").get() as { scope_id: string }).scope_id,
       (db) => db.transaction(() => {
@@ -161,7 +163,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
 
   describe("a sealed-only pin written before #134 is reconciled when the pool is opened", () => {
     it("same key as the root key file: promoted to main", () => {
-      const f = fixture();
+      const f = fixture(provider);
       const sealed = f.rawSealed();
       sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 3)").run(f.nodeId, rootKey(f.root, f.nodeId), new Date().toISOString());
       sealed.close();
@@ -172,7 +174,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
     });
 
     it("same key as the main pin: the main cutoff is never lowered", () => {
-      const f = fixture();
+      const f = fixture(provider);
       const key = rootKey(f.root, f.nodeId);
       f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 7)").run(f.nodeId, key, new Date().toISOString());
       const sealed = f.rawSealed();
@@ -183,7 +185,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
     });
 
     it("unsigned main events after the sealed cutoff: the promoted cutoff starts after them, and main still rebuilds", () => {
-      const f = fixture();
+      const f = fixture(provider);
       f.write("sample-app", off());
       f.write("sample-app", off());
       const sealed = f.rawSealed();
@@ -198,7 +200,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
     });
 
     it("key file only beside the sealed database (the old location): adopted as the node's key file", () => {
-      const f = fixture();
+      const f = fixture(provider);
       const legacy = generateKeyPairSync("ed25519");
       writeFileSync(join(f.root, "sealed", "node.ed25519.pem"), legacy.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
       const legacyKey = legacy.publicKey.export({ type: "spki", format: "der" }).toString("base64");
@@ -214,7 +216,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
     });
 
     it("another key: refused, and neither pin is replaced", () => {
-      const f = fixture();
+      const f = fixture(provider);
       const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
       const sealed = f.rawSealed();
       sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 2)").run(f.nodeId, other, new Date().toISOString());
@@ -229,7 +231,7 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
     });
 
     it("a peer's pin in the sealed database is not promoted, and an unpinned node still writes unsigned", () => {
-      const f = fixture();
+      const f = fixture(provider);
       const sealed = f.rawSealed();
       sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES ('peer-node', 'key-1', ?, 0)").run(new Date().toISOString());
       sealed.close();
