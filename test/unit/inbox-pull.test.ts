@@ -129,6 +129,7 @@ describe("runInboxPull", () => {
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
     const rejection = f.db.prepare("SELECT code FROM rejections").get() as { code: string };
     expect(rejection.code).toBe("INBOX_SCOPE_EXCLUDED");
   });
@@ -142,6 +143,7 @@ describe("runInboxPull", () => {
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
     expect(await transport.status()).toEqual({ pending: 0 });
   });
 
@@ -154,6 +156,7 @@ describe("runInboxPull", () => {
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
   });
 
   // MI-AC-3
@@ -169,6 +172,7 @@ describe("runInboxPull", () => {
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
     const rejection = f.db.prepare("SELECT code FROM rejections").get() as { code: string };
     expect(rejection.code).toBe("INBOX_PAYLOAD_TOO_LARGE");
     expect(await transport.status()).toEqual({ pending: 0 });
@@ -186,6 +190,7 @@ describe("runInboxPull", () => {
     const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
     expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
     const rejection = f.db.prepare("SELECT code, detail FROM rejections").get() as { code: string; detail: string };
     expect(rejection).toEqual({ code: "INBOX_SCOPE_EXCLUDED", detail: "scope is local-only" });
   });

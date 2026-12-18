@@ -396,7 +396,6 @@ describe("skill visibility by persona and status", () => {
   interface VisFixture extends Fixture {
     sampleAppId: string;
     notesId: string;
-    profileId: string;
     codexId: string;
     cursorId: string;
   }
@@ -432,7 +431,7 @@ describe("skill visibility by persona and status", () => {
     };
     const codexId = addAgent("codex@laptop", ["pool-dev", "pool-notes"]);
     const cursorId = addAgent("cursor@laptop", ["pool-dev"]);
-    return { ...f, sampleAppId, notesId, profileId, codexId, cursorId };
+    return { ...f, sampleAppId, notesId, codexId, cursorId };
   }
 
   function reqCtx(f: VisFixture, clientId: string, clientName: string, assumedPools: string[]): RequestContext {
