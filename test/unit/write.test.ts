@@ -7,6 +7,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
+import { ME_SCOPE_ID } from "../../src/core/kinds.js";
 import { CtxdError } from "../../src/core/errors.js";
 import { openDatabase } from "../../src/store/db.js";
 import { rebuild } from "../../src/store/rebuild.js";
@@ -519,6 +520,83 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     expect("held" in result).toBe(false);
     if ("held" in result) return;
     expect(result.status).toBe("active");
+  });
+
+  // PA-AC-3: a propose-level write of a confirmed decision stays proposed, even where a review rule
+  // auto-accepts confirmed decisions.
+  it("stores a propose-level agent's decision as proposed even where a review rule auto-accepts decisions (PA-AC-3)", () => {
+    const f = setup();
+    const RULE = JSON.stringify([{ kind: "decision", confirmed_by_user: true, action: "auto-accept" }]);
+    f.db
+      .prepare(
+        "INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, review_policy, created_at) VALUES (?, '_me', 'me', 'all', 'any', ?, ?)",
+      )
+      .run(ME_SCOPE_ID, RULE, now());
+    const proposalsScopeId = newId();
+    f.db
+      .prepare("INSERT INTO scopes (scope_id, name, review_policy, created_at) VALUES (?, 'proposals', ?, ?)")
+      .run(proposalsScopeId, RULE, now());
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'propose')").run(proposalsScopeId);
+
+    // Control: with write access, the same rule auto-accepts the decision, so the rule is live.
+    f.db.prepare("UPDATE scopes SET review_policy = ? WHERE scope_id = ?").run(RULE, f.notesScopeId);
+    const control = writeEntry(ctxFor(f, f.agentId), {
+      scope: "notes",
+      kind: "decision",
+      title: "Use WAL mode",
+      body: "Auto-accepted under the rule.",
+      confirmed_by_user: true,
+      request_id: requestId(),
+    } as never);
+    if ("held" in control) throw new Error("unexpected hold");
+    expect(control.status).toBe("active");
+
+    for (const scope of ["_me", "proposals"]) {
+      const result = writeEntry(ctxFor(f, f.agentId), {
+        scope,
+        kind: "decision",
+        title: `Proposed in ${scope}`,
+        body: "Written at propose level.",
+        confirmed_by_user: true,
+        request_id: requestId(),
+      } as never);
+      expect("held" in result).toBe(false);
+      if ("held" in result) return;
+      expect(result.status).toBe("proposed");
+      const row = f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(result.id) as { status: string };
+      expect(row.status).toBe("proposed");
+    }
+  });
+
+  // PA-AC-12: repeated held writes reuse one access request and never touch the target scope.
+  it("keeps one access request across repeated held writes, counts each attempt and writes nothing to the target scope (PA-AC-12)", () => {
+    const f = setup();
+    const requests = new Set<string>();
+    for (const title of ["Held one", "Held two", "Held three"]) {
+      const result = writeEntry(ctxFor(f, f.agentId), {
+        scope: "private-a",
+        kind: "note",
+        title,
+        body: `${title} body.`,
+        request_id: requestId(),
+      } as never);
+      if (!("held" in result)) throw new Error("expected a held result");
+      requests.add(result.access_request);
+    }
+    expect(requests.size).toBe(1);
+
+    const count = f.db
+      .prepare("SELECT COUNT(*) AS n FROM access_requests WHERE client_id = ? AND scope_id = ?")
+      .get(f.agentId, f.privateAScopeId) as { n: number };
+    expect(count.n).toBe(1);
+    const request = f.db
+      .prepare("SELECT attempts, held_entries FROM access_requests WHERE client_id = ? AND scope_id = ?")
+      .get(f.agentId, f.privateAScopeId) as { attempts: number; held_entries: string };
+    expect(request.attempts).toBe(3);
+    expect(JSON.parse(request.held_entries)).toHaveLength(3);
+    const entries = f.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE scope_id = ?").get(f.privateAScopeId) as { n: number };
+    expect(entries.n).toBe(0);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE scope_id = ?").get(f.privateAScopeId)).toEqual({ n: 0 });
   });
 });
 

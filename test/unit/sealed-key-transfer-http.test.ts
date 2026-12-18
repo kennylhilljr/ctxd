@@ -193,4 +193,26 @@ describe("key transfer is bound to the authenticated peer", () => {
     const rows = db.prepare("SELECT COUNT(*) AS n FROM sealed_key_transfers WHERE requester_node_id = ?").get(requester.nodeId) as { n: number };
     expect(rows.n).toBe(1);
   });
+
+  // PA-AC-18
+  it("deletes every expired pending transfer, including another peer's, before counting the requester's (PA-AC-18)", async () => {
+    const { db, poolId, requester, other } = await sourceWithTwoPeers();
+    const otherIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await post("/v1/key-transfer/request", other.token, { poolId, requesterPrekey: other.prekey });
+      expect(res.status).toBe(200);
+      otherIds.push(((await res.json()) as { transferId: string }).transferId);
+    }
+    // Only the first two of other's transfers expire; the third stays live.
+    db.prepare("UPDATE sealed_key_transfers SET expires_at = ? WHERE transfer_id IN (?, ?)").run(new Date(Date.now() - 60_000).toISOString(), otherIds[0], otherIds[1]);
+
+    expect((await post("/v1/key-transfer/request", requester.token, { poolId, requesterPrekey: requester.prekey })).status).toBe(200);
+
+    const exists = db.prepare("SELECT status FROM sealed_key_transfers WHERE transfer_id = ?");
+    expect(exists.get(otherIds[0])).toBeUndefined();
+    expect(exists.get(otherIds[1])).toBeUndefined();
+    expect(exists.get(otherIds[2])).toEqual({ status: "pending" });
+    const rows = db.prepare("SELECT COUNT(*) AS n FROM sealed_key_transfers WHERE requester_node_id = ?").get(requester.nodeId) as { n: number };
+    expect(rows.n).toBe(1);
+  });
 });
