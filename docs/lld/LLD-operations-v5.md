@@ -6,7 +6,7 @@
 | **Date** | 2026-12-17 |
 | **Layer** | L4 low-level design |
 | **Parent** | [Spec v10](../spec/SPEC-v10.md) section 12 |
-| **Implements** | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) (backups, startup checks), [Replication](../prd/components/PRD-replication-v7.md) (hub migration), [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) (mirror and import, FS-6, FS-8 and FS-10), [Skills](../prd/components/PRD-skills-v3.md) (native sync) |
+| **Implements** | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) (backups, startup checks), [Replication](../prd/components/PRD-replication-v8.md) (hub migration), [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) (mirror and import, FS-6, FS-8 and FS-10), [Skills](../prd/components/PRD-skills-v3.md) (native sync) |
 | **Owner** | A (agent-generated) by persona `sre`; human review at Gate 3 for contracts, persisted schema and access paths |
 | **Code** | `src/cli/`, `src/fsview/`, `src/mirror/`, `src/skills/`, `deploy/` |
 | **Moved from** | Spec v9 section 12; Spec v10 draft W5.4 and W5.5 |
@@ -45,7 +45,7 @@ Section numbers are the Spec's own (for example 9.1), unchanged from Spec v9, so
   - review rules that are broader than allowed (should never occur);
   - peer reachability and last sync age: each peer's real age from `peers.last_synced_at` (a peer that never synced uses its `created_at`), failing past `sync.stale_hours` (default 24) (W3);
   - rejected replicated events: fails while `sync_rejections` holds any row, naming each peer, its count, the last rejection time and the latest reason (#74, replication 7.1);
-  - peer binding: warns (`WARN`) while any active peer is unbound, that is, added with `--insecure-unbound` and never bound to a node id and public key, naming each one; a revoked peer is ignored. It is a warning, not a failure, because an unbound peer keeps syncing ([LLD: Replication](LLD-replication-v7.md) 7.7; RP-20, approved in issue 110), and a deliberately unbound pair would otherwise keep `ctxd doctor` failing for good and hide real failures behind it (#69, #138);
+  - peer binding: warns (`WARN`) while any active peer is unbound, that is, has no node id and public key pinned (added with `--insecure-unbound`, or added before key binding was the default, and never bound since), naming each one; a revoked peer is ignored. It is a warning, not a failure, because an unbound peer keeps syncing ([LLD: Replication](LLD-replication-v7.md) 7.7; RP-20, approved in issue 110), and a deliberately unbound pair would otherwise keep `ctxd doctor` failing for good and hide real failures behind it (#69, #138);
   - skipped mirror files: fails while `mirror_skips` holds any row, naming up to ten paths with their error code, reason and last attempt (#72, 12.1);
   - outgoing peer tokens at rest: fails while any `peers.outgoing_token` (revoked peers included) holds a raw token rather than a `keychain:` reference, naming each peer but never the token. An earlier version stored the raw value; the migration that every `ctxd server`, `sync`, `node`, `pool enroll` and `backup` run starts with moves it into the keychain, but a SQLite failure there (a lock held past the busy timeout, a full disk, an I/O error) is only logged on stderr, so this check keeps it visible until a later run succeeds (#111);
   - FileVault status;

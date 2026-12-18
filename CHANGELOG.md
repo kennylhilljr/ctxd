@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### `ctxd doctor` warns, not fails, on an unbound peer ([#138](https://github.com/kennylhilljr/ctxd/issues/138))
 
-`ctxd doctor` checks now have a warning level: a check printed as `WARN` is shown but does not make doctor exit 1. The "peer binding" check uses it, so an active unbound peer (added with `--insecure-unbound`) prints `WARN peer binding: ...` instead of `FAIL`, as the RP-20 wording approved in [#110](https://github.com/kennylhilljr/ctxd/issues/110) requires: an unbound peer keeps syncing and is flagged as a warning. Before, a deliberately unbound pair kept `ctxd doctor` failing for good, which could hide real failures behind it. Every other check is unchanged. Design: [LLD: Operations v5](docs/lld/LLD-operations-v5.md) 12.
+`ctxd doctor` checks now have a warning level: a check printed as `WARN` is shown but does not make doctor exit 1. The "peer binding" check uses it, so an active unbound peer (one with no pinned node id and key, whether added with `--insecure-unbound` or before key binding was the default) prints `WARN peer binding: ...` instead of `FAIL`, as the RP-20 wording approved in [#110](https://github.com/kennylhilljr/ctxd/issues/110) requires: an unbound peer keeps syncing and is flagged as a warning. Before, a deliberately unbound pair kept `ctxd doctor` failing for good, which could hide real failures behind it. Every other check is unchanged. Design: [LLD: Operations v5](docs/lld/LLD-operations-v5.md) 12.
 
 ### `ctxd status` warns about an unbound peer ([#136](https://github.com/kennylhilljr/ctxd/issues/136))
 

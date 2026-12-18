@@ -6,7 +6,7 @@
  *
  * "Last sync age" (one of the spec's own bullets, under peer reachability): W3 closes this,
  * using `peers.last_synced_at` (already recorded per peer by a successful pull) rather than
- * `sync_state`, which never carried a timestamp. Warns past `sync.stale_hours` (default 24).
+ * `sync_state`, which never carried a timestamp. Fails past `sync.stale_hours` (default 24).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -175,7 +175,7 @@ export function checkSemanticSearch(config: CtxdConfig, dataDir: string): Doctor
   };
 }
 
-/** Age of the newest backup (W4), with a warning past `staleHours` (default 36). Informational, not failing, when `backups` is off. */
+/** Age of the newest backup (W4), failing past `staleHours` (default 36). Informational, not failing, when `backups` is off. */
 export function checkBackupAge(dataDir: string, config: CtxdConfig, staleHours = 36): DoctorCheck {
   if (!isFlagOn(resolveFlags(config), "backups")) return { name: "backup age", ok: true, detail: "backups is off" };
 

@@ -345,4 +345,32 @@ describe("doctor warnings do not fail the run (#138)", () => {
     expect(isDoctorFailure({ name: "bind addresses", ok: true, detail: "y" })).toBe(false);
     expect(formatDoctorCheck({ name: "bind addresses", ok: true, detail: "y" })).toBe("OK   bind addresses: y");
   });
+
+  it("keeps stale sync and stale backups as failures: only peer binding is a warning", async () => {
+    const { checkPeerBinding, formatDoctorCheck, isDoctorFailure } = await import("../../src/cli/doctor.js");
+    const dataDir = tmpDataDir();
+    const db = freshDb(dataDir);
+    const longAgo = new Date(Date.now() - 100 * 3600_000).toISOString();
+    db.prepare(
+      "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, last_synced_at) VALUES (?, 'old', 'https://old.example/sync', 'home', 'h', ?, ?)",
+    ).run(randomUUID(), longAgo, longAgo);
+    const okFetch = (async () => new Response("ok", { status: 200 })) as unknown as typeof fetch;
+    const stale = await checkPeers(db, okFetch, 24);
+    expect(stale.ok).toBe(false);
+    expect(isDoctorFailure(stale)).toBe(true);
+    expect(formatDoctorCheck(stale)).toMatch(/^FAIL /);
+
+    mkdirSync(join(dataDir, "backups"));
+    const backup = join(dataDir, "backups", "old.db.age");
+    writeFileSync(backup, "x");
+    utimesSync(backup, new Date(longAgo), new Date(longAgo));
+    const config = configSchema.parse({ node: { name: "n", role: "home" }, flags: { backups: true } });
+    const oldBackup = checkBackupAge(dataDir, config);
+    expect(oldBackup.ok).toBe(false);
+    expect(isDoctorFailure(oldBackup)).toBe(true);
+    expect(formatDoctorCheck(oldBackup)).toMatch(/^FAIL /);
+
+    expect(checkPeerBinding(db).warning).toBe(true);
+    db.close();
+  });
 });
