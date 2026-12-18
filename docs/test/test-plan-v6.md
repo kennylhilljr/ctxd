@@ -7,10 +7,10 @@
 | **Layer** | L4 verification: maps every acceptance criterion to the tests that verify it |
 | **Owner** | A (agent-generated) by persona `test-architect`; the owner reviews coverage, not each case, at Gate 3 |
 | **Inputs** | Acceptance criteria in the current component PRDs ([PRD v8](../prd/PRD-v8.md) section 6.1 lists them); tests in `test/unit/` and `test/conformance/` |
-| **Supersedes** | [v5](test-plan-v5.md). v6 marks CH-AC-4, FS-AC-3 and FS-AC-4 Covered by the M6 exit checks in `test/conformance/purge-mirror.test.ts` (#162), which run against real `ctxd` processes; every other row, status and count is carried over from v5 |
+| **Supersedes** | [v5](test-plan-v5.md). v6 marks CH-AC-4, FS-AC-3 and FS-AC-4 Covered by the M6 exit checks in `test/conformance/purge-mirror.test.ts` (#162), which run against real `ctxd` processes, and BS-AC-5 Covered now that the SessionStart brief drops whole sections lowest priority first (#166); every other row, status and count is carried over from v5 |
 | **Strategy** | [Spec v10](../spec/SPEC-v10.md) section 14 (test layers and tooling) |
 
-Every acceptance criterion in the component PRDs has an ID (`<prefix>-AC-n`). This plan maps each ID to the tests that verify it. It was first mapped at commit `9ffeea9` and updated as the W1 to W6 workstreams merged; each link is re-resolved by test title, so line numbers stay current. Counts: **117 criteria**; Covered: 67, Diverges: 1, Gap: 7, Partial: 42.
+Every acceptance criterion in the component PRDs has an ID (`<prefix>-AC-n`). This plan maps each ID to the tests that verify it. It was first mapped at commit `9ffeea9` and updated as the W1 to W6 workstreams merged; each link is re-resolved by test title, so line numbers stay current. Counts: **117 criteria**; Covered: 68, Diverges: 0, Gap: 7, Partial: 42.
 
 | Status | Meaning |
 |---|---|
@@ -26,7 +26,6 @@ Every acceptance criterion in the component PRDs has an ID (`<prefix>-AC-n`). Th
 
 | ID | Status | Criterion | Note |
 |---|---|---|---|
-| BS-AC-5 | Diverges | The SessionStart brief shall never exceed `session_start_max_chars`, and the header, notices and open signals shall survive the cut. | Code contradicts Spec 11.1: `src/hooks/readMoments.ts` cuts the text at the limit and appends a marker (up to 2 characters over, and it can cut open signals) instead of dropping sections lowest priority first. Raised for the owner; then fix the code and add the test. |
 | CL-AC-3 | Gap | When the human client claims with `take_over: true` in a `strict` scope, ctxd shall grant the claim despite the overlap. | No test exercises the human override. |
 | FF-AC-2 | Gap | When `sync` is switched back on after a period off, the node shall converge with its peers with no event lost. | No off-then-on test for the `sync` flag. |
 | FF-AC-4 | Gap | The `tools/list` payload shall be byte-for-byte identical with every flag off and with every flag on. | `toolDefinitions()` takes no flag input by design, but no test compares the two payloads. |
@@ -45,7 +44,7 @@ Criteria: [PRD-briefs-search-v5](../prd/components/PRD-briefs-search-v5.md).
 | BS-AC-2 | Partial | [`tools-read.test.ts:78`](../../test/unit/tools-read.test.ts#L78) finds a matching entry by full-text query, scoped to a readable scope<br>[`hybrid-search.test.ts:193`](../../test/unit/hybrid-search.test.ts#L193) ranks an entry matching on both FTS and vector above one matching on only the vector side | Top-3 rank is not asserted against a corpus. |
 | BS-AC-3 | Covered | [`tool-footprint.test.ts:8`](../../test/unit/tool-footprint.test.ts#L8) keeps the tools/list payload under about 1,500 tokens |  |
 | BS-AC-4 | Partial | [`brief.test.ts:122`](../../test/unit/brief.test.ts#L122) surfaces an open signal from a blocker journal entry (store/write.ts syncs signals on every write) | Only one size is exercised. |
-| BS-AC-5 | Diverges | None | Code contradicts Spec 11.1: `src/hooks/readMoments.ts` cuts the text at the limit and appends a marker (up to 2 characters over, and it can cut open signals) instead of dropping sections lowest priority first. Raised for the owner; then fix the code and add the test. |
+| BS-AC-5 | Covered | [`read-moments.test.ts:234`](../../test/unit/read-moments.test.ts#L234) normal size (startup): stays within the cap, keeps notices, open signals and status, drops the lowest sections whole<br>[`read-moments.test.ts:261`](../../test/unit/read-moments.test.ts#L261) micro size (resume): stays within the cap, keeps notices and open signals, drops the handoff before the status<br>[`read-moments.test.ts:278`](../../test/unit/read-moments.test.ts#L278) never exceeds the cap even when notices and open signals alone are longer<br>[`brief.test.ts:234`](../../test/unit/brief.test.ts#L234) returns the body as sections tagged with their priority, in priority order |  |
 | BS-AC-6 | Covered | [`coerce.test.ts:29`](../../test/unit/coerce.test.ts#L29) coerces only enum fields, reports what changed, and then validates<br>[`coerce.test.ts:47`](../../test/unit/coerce.test.ts#L47) handles array fields and per-tool action tables |  |
 
 ## CL: Claims and write intent

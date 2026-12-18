@@ -75,7 +75,35 @@ function byImportanceReviewLast(db: Database.Database, rows: EntryRow[], now: nu
     .map(({ row, reviewDue }) => ({ row, reviewDue }));
 }
 
+/** One rendered body section with its SPEC 11.1 priority (3 is open signals, 13 journal highlights). */
+export interface BriefSection {
+  priority: number;
+  text: string;
+  /** Entries shown in this section; their read_stats.briefed is bumped only if the section is kept. */
+  entryIds: string[];
+}
+
+/** Bump read_stats.briefed for every entry in the sections actually delivered (SPEC 11.1). */
+export function recordBriefed(db: Database.Database, sections: readonly BriefSection[]): void {
+  for (const s of sections) for (const id of s.entryIds) bumpBriefed(db, id);
+}
+
+/** context_brief's output: the SPEC 8.2 shape, with `brief` the body sections joined. */
 export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
+  const { notices, sections, ...header } = assembleBriefParts(ctx, input);
+  recordBriefed(ctx.db, sections);
+  return { ...header, brief: sections.map((s) => s.text).join("\n\n"), notices };
+}
+
+/**
+ * The brief with its body still split into prioritized sections, so a caller with a hard
+ * character cap (the SessionStart hook, SPEC 11.1) can drop whole sections instead of cutting text.
+ * Records nothing: the caller passes the sections it keeps to `recordBriefed`.
+ */
+export function assembleBriefParts(
+  ctx: RequestContext,
+  input: BriefInput,
+): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; sections: BriefSection[] } {
   const { db } = ctx;
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
@@ -96,12 +124,17 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
   const base = BASE_CHARS[input.size];
   const micro = input.size === "micro";
   const activeStatuses = input.size === "full" ? "('active','proposed')" : "('active')";
-  const briefed: string[] = [];
+  // Entry ids touched since the last section was pushed; each push takes them as its own.
+  let briefed: string[] = [];
   const touchBriefed = (id: string): void => {
     briefed.push(id);
   };
 
-  const sections: string[] = [];
+  const sections: BriefSection[] = [];
+  const push = (priority: number, text: string): void => {
+    sections.push({ priority, text, entryIds: briefed });
+    briefed = [];
+  };
 
   // 2. Notices (section 1, the header, is the scope/as_of/node/sync/session fields returned
   // alongside `brief`, per SPEC v6 8.2's context_brief output shape -- not text in the body).
@@ -146,7 +179,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
       return `${label} (${ageDays(hlcToMs(s.opened_hlc), now)}): ${s.summary}, ${ref}`;
     });
     const rest = openSignals.length - shown.length;
-    sections.push(["Open signals:", ...shown, ...(rest > 0 ? [`(+${rest} more)`] : [])].join("\n"));
+    push(3, ["Open signals:", ...shown, ...(rest > 0 ? [`(+${rest} more)`] : [])].join("\n"));
   }
 
   // 4. Latest status entries
@@ -160,7 +193,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     if (rows.length) {
       const lines = rows.map((r) => `- ${r.summary}${r.status === "proposed" ? " (proposed)" : ""}`);
       rows.forEach((r) => touchBriefed(r.entry_id));
-      sections.push(["Latest status:", ...fitLines(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`)].join("\n"));
+      push(4, ["Latest status:", ...fitLines(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`)].join("\n"));
     }
   }
 
@@ -179,7 +212,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     if (picked.length) {
       const lines = picked.map((r) => `- ${clientName(db, r.updated_by)}: ${r.summary}\n${r.body}`);
       picked.forEach((r) => touchBriefed(r.entry_id));
-      sections.push(["Latest handoff:", ...fitLines(lines, cap(base, micro ? 40 : 20))].join("\n"));
+      push(5, ["Latest handoff:", ...fitLines(lines, cap(base, micro ? 40 : 20))].join("\n"));
     }
   }
 
@@ -191,7 +224,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     if (row) {
       touchBriefed(row.entry_id);
       const text = `Pinned brief: ${row.title}\n${row.body}`;
-      sections.push(trimSection(text, cap(base, 20)));
+      push(6, trimSection(text, cap(base, 20)));
     }
   }
 
@@ -215,7 +248,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     ];
     tasks.forEach((t) => touchBriefed(t.entry_id));
     if (lines.length) {
-      sections.push(["Open claims / ready tasks:", ...fitLines(lines, cap(base, 10))].join("\n"));
+      push(7, ["Open claims / ready tasks:", ...fitLines(lines, cap(base, 10))].join("\n"));
     }
   }
 
@@ -228,7 +261,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
       ranked.forEach(({ row }) => touchBriefed(row.entry_id));
-      sections.push(["Active conventions:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`)].join("\n"));
+      push(8, ["Active conventions:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`)].join("\n"));
     }
   }
 
@@ -245,7 +278,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     if (picked.length) {
       const lines = picked.map((r) => `- ${r.title}: ${r.summary}`);
       picked.forEach((r) => touchBriefed(r.entry_id));
-      sections.push(["Recent decisions:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`)].join("\n"));
+      push(9, ["Recent decisions:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`)].join("\n"));
     }
   }
 
@@ -263,7 +296,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
       ranked.forEach(({ row }) => touchBriefed(row.entry_id));
-      sections.push(["From your preferences:", ...fitLines(lines, cap(base, micro ? 10 : 5))].join("\n"));
+      push(10, ["From your preferences:", ...fitLines(lines, cap(base, micro ? 10 : 5))].join("\n"));
     }
   }
 
@@ -274,11 +307,12 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
         `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${inList(workingIds)}) AND e.kind = 'skill' AND e.status IN ${activeStatuses}`,
       )
       .all(...workingIds) as EntryRow[];
+    const listed: string[] = [];
     const lines = rows
       .map((r) => {
         try {
           const parsed = parseSkill(r.title, r.body);
-          touchBriefed(r.entry_id);
+          listed.push(r.entry_id);
           return catalogLine(parsed, clientName(db, r.created_by));
         } catch {
           return null; // not a well-formed SKILL.md body: leave it out of the catalog rather than fail the brief
@@ -287,7 +321,10 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
       .filter((l): l is string => l !== null);
     if (lines.length) {
       const { text } = buildCatalog(lines, cap(base, 5));
-      if (text) sections.push(["Skills:", text].join("\n"));
+      if (text) {
+        listed.forEach(touchBriefed);
+        push(11, ["Skills:", text].join("\n"));
+      }
     }
   }
 
@@ -316,7 +353,7 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
       }
       if (lessonRows.length) {
         lessonRows.forEach((r) => touchBriefed(r.entry_id));
-        sections.push(["Relevant lessons:", ...lessonRows.map((r) => `- ${r.title}`)].join("\n"));
+        push(12, ["Relevant lessons:", ...lessonRows.map((r) => `- ${r.title}`)].join("\n"));
       }
     }
   }
@@ -335,11 +372,10 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     const picked = rows.slice(0, 3);
     if (picked.length) {
       picked.forEach((r) => touchBriefed(r.entry_id));
-      sections.push(["Journal highlights:", ...picked.map((r) => `- [${r.significance}] ${r.summary}`)].join("\n"));
+      push(13, ["Journal highlights:", ...picked.map((r) => `- [${r.significance}] ${r.summary}`)].join("\n"));
     }
   }
 
-  for (const id of briefed) bumpBriefed(db, id);
   return {
     scope: input.scope,
     as_of: new Date(now).toISOString(),
@@ -350,8 +386,8 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
     // The hook-driven session value (SPEC 9.3) has no path into RequestContext yet; see the
     // file-level comment above.
     session: null,
-    brief: sections.join("\n\n"),
     notices,
+    sections,
   };
 }
 

@@ -272,3 +272,91 @@ describe("regression: a pool-granted scope is reachable via the client's issued 
     expect(result?.text).not.toContain("ctxd unavailable");
   });
 });
+
+describe("BS-AC-5: the SessionStart brief drops low-priority sections to fit session_start_max_chars (SPEC 11.1)", () => {
+  const capCtx = (f: Fixture, source: string, maxChars: number): HookContext =>
+    baseCtx(f, { scope: "notes", input: { source }, config: { hooks: { session_start_max_chars: maxChars } } as never });
+
+  function write(f: Fixture, kind: string, title: string, body: string, extra: Record<string, unknown> = {}): string {
+    const created = writeEntry(writeCtxOf(f), { scope: "notes", kind, title, body, request_id: newId(), ...extra } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    // An agent's write of some kinds lands proposed (SPEC 10.4); these fixtures want it active.
+    f.db.prepare("UPDATE entries SET status = 'active' WHERE entry_id = ?").run(created.id);
+    return created.id;
+  }
+
+  /** An open signal (priority 3) and a proposed-count notice (priority 2), the parts that must survive any cut. */
+  function protectedParts(f: Fixture): void {
+    write(f, "journal", "Blocked on fixture", "Waiting on the fixture.", { significance: "blocker" });
+    write(f, "decision", "Pending call", "x");
+    f.db.prepare("UPDATE entries SET status = 'proposed' WHERE title = 'Pending call'").run();
+  }
+
+  const long = (word: string, n: number): string => Array.from({ length: n }, (_, i) => `${word}${i}`).join(" ");
+
+  it("normal size (startup): stays within the cap, keeps notices, open signals and status, drops the lowest sections whole", () => {
+    const f = setup();
+    protectedParts(f);
+    writeStatus(f, "On track.");
+    write(f, "brief", "Overview", long("pinned", 400)); // priority 6, oversized
+    write(f, "convention", "Style", long("convention", 300)); // priority 8, oversized
+    for (let i = 0; i < 5; i++) write(f, "decision", `Decision ${i}`, long(`decision${i}x`, 60)); // priority 9
+
+    const full = sessionStartBrief(capCtx(f, "startup", 1_000_000))!.text;
+    expect(full).toContain("Recent decisions:");
+    const protectedOnly = full.slice(0, full.indexOf("\n\nLatest status:"));
+    expect(protectedOnly).toContain("Open signals:");
+
+    for (const maxChars of [full.length - 1, Math.floor(full.length / 2), protectedOnly.length + 200]) {
+      const text = sessionStartBrief(capCtx(f, "startup", maxChars))!.text;
+      expect(text.length).toBeLessThanOrEqual(maxChars);
+      expect(text.startsWith(protectedOnly)).toBe(true); // notices and open signals intact
+      const fullChunks = full.split("\n\n");
+      for (const chunk of text.split("\n\n")) expect(fullChunks).toContain(chunk); // whole sections dropped, nothing cut mid-text
+      expect(text).not.toContain("Recent decisions:"); // the lowest priority goes first
+    }
+    const tight = sessionStartBrief(capCtx(f, "startup", protectedOnly.length + 200))!.text;
+    expect(tight).toContain("On track."); // priority 4 still fits
+    expect(tight).not.toContain("Pinned brief:");
+    expect(tight).not.toContain("Active conventions:");
+  });
+
+  it("micro size (resume): stays within the cap, keeps notices and open signals, drops the handoff before the status", () => {
+    const f = setup();
+    protectedParts(f);
+    writeStatus(f, "On track.");
+    write(f, "handoff", "Handoff", long("handoff", 300)); // priority 5, oversized
+
+    const full = sessionStartBrief(capCtx(f, "resume", 1_000_000))!.text;
+    expect(full).toContain("Latest handoff:");
+    const keep = full.slice(0, full.indexOf("\n\nLatest handoff:"));
+    expect(keep).toContain("On track.");
+
+    const text = sessionStartBrief(capCtx(f, "resume", keep.length + 10))!.text;
+    expect(text).toBe(keep);
+    expect(text).toContain("proposed entry awaiting review.");
+    expect(text).toContain("Open signals:");
+  });
+
+  it("never exceeds the cap even when notices and open signals alone are longer", () => {
+    const f = setup();
+    protectedParts(f);
+    for (const maxChars of [40, 2, 1]) {
+      const text = sessionStartBrief(capCtx(f, "startup", maxChars))!.text;
+      expect(text.length).toBeLessThanOrEqual(maxChars);
+    }
+  });
+
+  it("bumps read_stats.briefed only for entries in sections that were kept", () => {
+    const f = setup();
+    protectedParts(f);
+    const status = write(f, "status", "Status", "On track.");
+    const handoff = write(f, "handoff", "Handoff", long("handoff", 300));
+    const full = sessionStartBrief(capCtx(f, "resume", 1_000_000))!.text;
+    const keep = full.slice(0, full.indexOf("\n\nLatest handoff:"));
+    sessionStartBrief(capCtx(f, "resume", keep.length));
+    const briefed = (id: string) => (f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(id) as { briefed: number } | undefined)?.briefed ?? 0;
+    expect(briefed(status)).toBe(2);
+    expect(briefed(handoff)).toBe(1);
+  });
+});

@@ -8,7 +8,7 @@ import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import type { RequestContext } from "../../src/server/context.js";
-import { assembleBrief } from "../../src/brief/assemble.js";
+import { assembleBrief, assembleBriefParts } from "../../src/brief/assemble.js";
 import { formatRef } from "../../src/model/refs.js";
 import { CtxdError } from "../../src/core/errors.js";
 import { handleClaim } from "../../src/store/claim.js";
@@ -298,5 +298,32 @@ describe("assembleBrief's importance ranking (SPEC 11.3, M5): the importance fea
     const olderIdxOff = withoutImportance.brief.indexOf("Older, heavily linked convention");
     const newerIdxOff = withoutImportance.brief.indexOf("Newer, unlinked convention");
     expect(newerIdxOff).toBeLessThan(olderIdxOff); // importance off: pure recency, newer sorts first
+  });
+});
+
+describe("assembleBriefParts (SPEC 11.1 priorities, BS-AC-5)", () => {
+  it("returns the body as sections tagged with their priority, in priority order, matching assembleBrief's text", () => {
+    const f = setup();
+    const w = (kind: string, title: string, extra: Record<string, unknown> = {}) =>
+      writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind, title, body: `${title} body.`, request_id: newId(), ...extra } as never);
+    w("journal", "Blocked", { significance: "blocker" });
+    w("status", "Status");
+    w("handoff", "Handoff");
+    w("brief", "Overview");
+    w("convention", "Style");
+    w("decision", "Choice");
+
+    const parts = assembleBriefParts(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" });
+    expect(parts.sections.map((s) => s.priority)).toEqual([3, 4, 5, 6, 8, 9]);
+    const whole = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    expect(whole.brief).toBe(parts.sections.map((s) => s.text).join("\n\n"));
+  });
+
+  it("records nothing itself: read_stats.briefed is left to the caller", () => {
+    const f = setup();
+    const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "status", title: "S", body: "Body.", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    assembleBriefParts(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" });
+    expect(f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(created.id)).toBeUndefined();
   });
 });
