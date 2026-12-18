@@ -116,9 +116,9 @@ function decide(db: Database.Database, event: WireEvent): Decision {
       // and is resolved against the lineage's other continuation of the same parent (LLD Claims
       // v2 7.5.7), which needs that parent to have arrived: per-origin pull ordering does not
       // deliver a cross-origin parent first, so one not yet recorded defers, the same as a release.
-      if (event.parentRevs.length === 0) return "concurrent";
-      const parent = event.parentRevs.length === 1 ? event.parentRevs[0] : undefined;
-      return parent !== undefined && claimHlcEverRecorded(db, event.entryId, parent) ? "concurrent" : "missing-parent";
+      // Only a single named parent can be waited for; anything else keeps the earliest-claimant rule.
+      if (event.parentRevs.length !== 1) return "concurrent";
+      return claimHlcEverRecorded(db, event.entryId, event.parentRevs[0]!) ? "concurrent" : "missing-parent";
     }
     // A release whose target doesn't match the row's current claim_hlc: this is NOT necessarily
     // stale. The row may currently hold a losing claim that just hasn't been evicted yet, because

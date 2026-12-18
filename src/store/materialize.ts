@@ -291,7 +291,9 @@ function applyClaimConflict(db: Database.Database, e: ReplicatedEvent, earliestC
  */
 function winsLineageFork(db: Database.Database, taskId: string, headClaimEvent: string, parentHlc: string, incomingHlc: string): boolean {
   const claimByEvent = db.prepare("SELECT hlc, parent_revs FROM events WHERE event_id = ?");
-  const claimByHlc = db.prepare("SELECT event_id FROM events WHERE entry_id = ? AND part = 'claim' AND op = 'claim' AND hlc = ? AND materialized = 1");
+  // No `materialized` filter: every claim on the lineage was applied to become part of it, and
+  // `ctxd rebuild` replays rows still marked deferred before it clears that flag.
+  const claimByHlc = db.prepare("SELECT event_id FROM events WHERE entry_id = ? AND part = 'claim' AND op = 'claim' AND hlc = ?");
   const seen = new Set<string>();
   let eventId: string | undefined = headClaimEvent;
   while (eventId !== undefined && !seen.has(eventId)) {
