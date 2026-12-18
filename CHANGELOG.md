@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: M6 exit checks against real processes ([#162](https://github.com/kennylhilljr/ctxd/issues/162))
+
+`test/conformance/purge-mirror.test.ts` runs the two M6 exit checks the sandbox could not. Two real nodes paired with pinned keys: A writes, B pulls the signed entry, A purges it, B pulls again; `ctxd rebuild` on both re-verifies every signature and keeps the stub, and `context_search` over B's real MCP listener does not find the purged text. A `ctxd server` running with `mirror` on reconciles mirror edits: a stale-revision edit gets a `.conflict.md` copy and a `mirror_conflicts` row and changes nothing, a fresh edit applies, and a status edit is recorded as a human-client event. CH-AC-4, FS-AC-3 and FS-AC-4 are Covered in [Test plan v6](docs/test/test-plan-v6.md). Found on the way: the purge event's slug keeps words of the purged title ([#205](https://github.com/kennylhilljr/ctxd/issues/205)).
+
 ### Fix: `ctxd export` warns by category and asks before writing ([#165](https://github.com/kennylhilljr/ctxd/issues/165))
 
 `ctxd export` now checks each file it would write before writing any of them, and prints warnings by category with the refs of the entries in each: possible secret (the existing secret detectors) and private path (a home-directory path such as `/Users/<name>`, `/home/<name>`, `C:\Users\<name>` or this machine's own home). With any warning it asks for confirmation; `--yes` confirms without asking, and a run that cannot prompt (not a terminal) without `--yes` exits 1 and writes nothing. A clean export writes as before, and only the entries checked are written. Personal-data markers wait for TQ-3. [CLI reference v3](docs/contracts/cli-reference-v3.md) documents the flags, and [Test plan v5](docs/test/test-plan-v5.md) marks TS-AC-7 Covered.
