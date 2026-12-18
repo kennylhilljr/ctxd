@@ -10,7 +10,7 @@
 | **Owner** | A (agent-generated) by persona `sre`; human review at Gate 3 for contracts, persisted schema and access paths |
 | **Code** | `src/cli/`, `src/fsview/`, `src/mirror/`, `src/skills/`, `deploy/` |
 | **Moved from** | Spec v9 section 12; Spec v10 draft W5.4 and W5.5 |
-| **Supersedes** | [v4](LLD-operations-v4.md); v5 gives `ctxd doctor` a warning level (printed as `WARN`, not counted toward the exit code) and lists the peer binding check, which reports an active unbound peer as a warning, as RP-20 requires (#138, #110); v4 added a `ctxd doctor` check for raw outgoing peer tokens still stored in the database, which a failed startup migration leaves behind (#111) |
+| **Supersedes** | [v4](LLD-operations-v4.md); v5 gives `ctxd doctor` a warning level (printed as `WARN`, not counted toward the exit code) and lists the peer binding check, which reports an active unbound peer as a warning, as the owner-approved RP-20 wording in [issue 110](https://github.com/kennylhilljr/ctxd/issues/110) requires (#138); v4 added a `ctxd doctor` check for raw outgoing peer tokens still stored in the database, which a failed startup migration leaves behind (#111) |
 
 Section numbers are the Spec's own (for example 9.1), unchanged from Spec v9, so references in code comments, PRDs and AGENTS.md still resolve. Detail here is normative; [Spec v10](../spec/SPEC-v10.md) states the system-level design.
 
@@ -43,14 +43,14 @@ Section numbers are the Spec's own (for example 9.1), unchanged from Spec v9, so
   - token file permissions;
   - DB integrity (`PRAGMA quick_check`);
   - review rules that are broader than allowed (should never occur);
-  - peer reachability and last sync age: each peer's real age from `peers.last_synced_at` (a peer that never synced uses its `created_at`), with a warning past `sync.stale_hours` (default 24) (W3);
+  - peer reachability and last sync age: each peer's real age from `peers.last_synced_at` (a peer that never synced uses its `created_at`), failing past `sync.stale_hours` (default 24) (W3);
   - rejected replicated events: fails while `sync_rejections` holds any row, naming each peer, its count, the last rejection time and the latest reason (#74, replication 7.1);
-  - peer binding: warns (`WARN`) while any active peer is unbound, that is, added with `--insecure-unbound` and never bound to a node id and public key, naming each one; a revoked peer is ignored. It is a warning, not a failure, because an unbound peer keeps syncing (RP-20, [LLD: Replication](LLD-replication-v7.md) 7.7), and a deliberately unbound pair would otherwise keep `ctxd doctor` failing for good and hide real failures behind it (#69, #138);
+  - peer binding: warns (`WARN`) while any active peer is unbound, that is, added with `--insecure-unbound` and never bound to a node id and public key, naming each one; a revoked peer is ignored. It is a warning, not a failure, because an unbound peer keeps syncing ([LLD: Replication](LLD-replication-v7.md) 7.7; RP-20, approved in issue 110), and a deliberately unbound pair would otherwise keep `ctxd doctor` failing for good and hide real failures behind it (#69, #138);
   - skipped mirror files: fails while `mirror_skips` holds any row, naming up to ten paths with their error code, reason and last attempt (#72, 12.1);
   - outgoing peer tokens at rest: fails while any `peers.outgoing_token` (revoked peers included) holds a raw token rather than a `keychain:` reference, naming each peer but never the token. An earlier version stored the raw value; the migration that every `ctxd server`, `sync`, `node`, `pool enroll` and `backup` run starts with moves it into the keychain, but a SQLite failure there (a lock held past the busy timeout, a full disk, an I/O error) is only logged on stderr, so this check keeps it visible until a later run succeeds (#111);
   - FileVault status;
   - hook installation per client;
-  - backup age: the newest `*.db.age` file's modification time in `backups/`, warning past 36 hours; it fails when no backup exists yet, and is informational when `backups` is off (W4).
+  - backup age: the newest `*.db.age` file's modification time in `backups/`, failing past 36 hours or when no backup exists yet, and passing with a note when `backups` is off (W4).
 - **Startup integrity.** The server runs `PRAGMA quick_check` and a schema version check before listening. If the database is missing but backups or peers exist, or if it is unreadable or corrupt, the server refuses to start and points to `ctxd doctor` and `ctxd restore`. It never creates a fresh empty database over an existing path. `ctxd init` is the only command that creates one.
 - **Backups:** `ctxd backup schedule install|uninstall|status` installs a launchd agent that runs `ctxd backup` daily at `backup.schedule` (local `HH:MM`, default `03:15`) through `StartCalendarInterval`, not `RunAtLoad` or `KeepAlive`, through the shared launchd helper above; it respects the `backups` flag, and installing it on a real machine is the owner's step (W4). Each run is a nightly `VACUUM INTO` to a temporary file, then `age` encryption to `backups/`, keeping 14 copies, then an optional copy to `copy_to`. `ctxd restore <file>` is tested in CI.
 - **Air settings:**

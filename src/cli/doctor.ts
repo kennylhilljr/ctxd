@@ -229,7 +229,7 @@ export function checkSyncRejections(db: Database.Database): DoctorCheck {
 
 /**
  * Peers added without --node-id/--public-key (#69): nothing ties their unsigned events to them.
- * A warning, not a failure (RP-20, RP-AC-20, #138): an unbound peer keeps syncing, and a
+ * A warning, not a failure (RP-20 as approved in #110; #138): an unbound peer keeps syncing, and a
  * deliberately unbound legacy pair (`--insecure-unbound`) must not keep doctor failing for good,
  * which would hide real failures behind it.
  */

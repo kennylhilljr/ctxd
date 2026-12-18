@@ -318,9 +318,10 @@ describe("runDoctor keeps every check (#139)", () => {
 });
 
 describe("doctor warnings do not fail the run (#138)", () => {
-  // RP-20 / RP-AC-20: an active unbound peer keeps syncing and is reported as a warning in
-  // ctxd doctor, so a deliberately unbound pair must not keep doctor exiting 1.
-  it("RP-AC-20: prints an unbound peer as WARN and does not count it toward the exit code", async () => {
+  // RP-20 as approved by the owner in #110 (its criteria land with that issue's PRD change): an active
+  // unbound peer keeps syncing and is reported as a warning in ctxd doctor, so a deliberately unbound
+  // pair must not keep doctor exiting 1.
+  it("prints an unbound peer as WARN and does not count it toward the exit code", async () => {
     // Imported here so the declarations above keep the line numbers the test plan links to.
     const { checkPeerBinding, formatDoctorCheck, isDoctorFailure } = await import("../../src/cli/doctor.js");
     const dataDir = tmpDataDir();
