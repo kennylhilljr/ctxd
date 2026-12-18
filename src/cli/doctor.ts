@@ -28,6 +28,7 @@ import {
   isCodexHooksInstalled,
 } from "./install-hooks.js";
 import { backupsDir } from "./backup.js";
+import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 
 export interface DoctorCheck {
   name: string;
@@ -250,6 +251,7 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     await checkPeers(db, opts.fetchImpl, config.sync.stale_hours),
     checkPeerTokensAtRest(db),
     checkSyncRejections(db),
+    checkPeerBinding(db),
     checkMirrorSkips(db),
     checkFileVault(opts.execFile),
     checkHookInstallation(opts.home),

@@ -154,6 +154,7 @@ ctxd://
 - **No public endpoint, ever.** Listeners bind to `127.0.0.1`, and sync is exposed only to the tailnet with `tailscale serve`. Never `0.0.0.0`, never Funnel ([ADR 0003](docs/adr/0003-no-public-endpoint.md)).
 - **Secrets never land.** A sanitization pipeline strips `<private>` blocks and hidden or bidirectional characters, then rejects agent writes that look like secrets and redacts them from hook captures.
 - **Review before trust.** Agent-written decisions, conventions, preferences and skills stay proposed until you approve them; skills and preferences can never be approved automatically.
+- **Peers are paired by key.** `ctxd node add-peer` needs the other machine's node id and public key (run `ctxd node identity` there), and every event a paired peer delivers must carry a valid signature, so a peer cannot pass off forged events as another machine's. `--insecure-unbound` keeps the older unpaired mode for a peer you choose to trust; ctxd warns about each one. See the [changelog](CHANGELOG.md) for upgrading existing peers.
 - **Every write is attributed** to an agent, a session and a machine, with full history and prior values.
 - **Retrieved text is data, not instructions.** Agents are told so, and every entry carries a provenance line.
 - **Names stay local.** Repositories hold no ctxd files, and this repository uses only invented project and pool names.
@@ -201,6 +202,8 @@ npm install
 npm run typecheck
 npm test
 ```
+
+`npm test` also checks coverage against the floors in [vitest.config.ts](vitest.config.ts) (overall, plus `src/access`, `src/server` and `src/sync`) and fails if any metric drops below its floor. When coverage rises, raise the floor to the new level rounded down to a whole percent.
 
 Coding agents follow [AGENTS.md](AGENTS.md), including the Claude Code built-in skills every change goes through (`/run`, `/simplify`, `/verify`, `/code-review` and others) and the definition of done.
 

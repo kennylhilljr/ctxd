@@ -8,7 +8,8 @@ import { newId } from "../core/ids.js";
  * The token this node presents when pulling from a peer lives only in the macOS Keychain, the
  * same place persona token secrets live (SPEC v6 8.4). `peers.outgoing_token` holds a reference
  * (`keychain:<account>`), never the raw token, so the database file and every backup or export of
- * it carry no working peer credential. A restored database on another machine has the reference
+ * it carry no working peer credential. This fails closed (#78): if the keychain cannot take a
+ * token, the peer has none and is not synced, rather than keeping the raw token in the database. A restored database on another machine has the reference
  * but not the secret; pulling from that peer then fails until `ctxd node add-peer --token` runs.
  */
 
@@ -27,8 +28,22 @@ export function isKeychainRef(stored: string): boolean {
  */
 export function storePeerOutgoingToken(peerId: string, token: string, opts: KeychainOptions = {}): string {
   const account = `peer-outgoing/${peerId}/${newId()}`;
-  storeSecret(SERVICE, account, token, opts);
+  try {
+    storeSecret(SERVICE, account, token, opts);
+  } catch (err) {
+    throw new KeychainWriteError(err);
+  }
   return `${REF_PREFIX}${account}`;
+}
+
+/** The keychain refused a token; the message never contains the token itself. */
+export class KeychainWriteError extends Error {
+  constructor(cause: unknown) {
+    // execFileSync errors quote the command line, which carries the secret after -w; never surface it.
+    const status = (cause as { status?: unknown } | null)?.status;
+    super(typeof status === "number" ? `security exited with status ${status}` : "keychain unavailable");
+    this.name = "KeychainWriteError";
+  }
 }
 
 /**
@@ -49,12 +64,12 @@ export function commitPeerOutgoingToken(peerId: string, token: string, previous:
 
 /**
  * Resolves `peers.outgoing_token` to the raw token, or null when there is none (never supplied,
- * or the keychain no longer has it). A legacy raw value is returned as is: it exists only until
- * `migratePeerOutgoingTokens` moves it, which also happens when that move failed.
+ * or the keychain no longer has it). Fails closed (#78): a value that is not a keychain reference
+ * (a raw token left by an earlier version) is never used, so a peer is synced only once its token
+ * is in the keychain. `migratePeerOutgoingTokens` moves or clears such a value at startup.
  */
 export function readPeerOutgoingToken(stored: string | null, opts: KeychainOptions = {}): string | null {
-  if (!stored) return null;
-  if (!isKeychainRef(stored)) return stored;
+  if (!stored || !isKeychainRef(stored)) return null;
   return readSecret(SERVICE, stored.slice(REF_PREFIX.length), opts);
 }
 
@@ -65,23 +80,27 @@ export function deletePeerOutgoingToken(stored: string | null, opts: KeychainOpt
 
 export interface PeerTokenMigration {
   migrated: number;
-  failed: string[];
+  /** Peers whose raw token could not be moved into the keychain and was cleared instead. */
+  cleared: string[];
   /** A reader blocked the WAL checkpoint; SQLite's next automatic checkpoint overwrites the old pages. */
   checkpointBusy?: boolean;
 }
 
 /**
  * Moves every raw `outgoing_token` left by an earlier version into the keychain and replaces it
- * with a reference. Idempotent. A peer whose keychain write fails keeps its raw value (sync keeps
- * working) and is reported, so the next run retries it; one failure never stops the others.
+ * with a reference. Idempotent; one failure never stops the others. Fails closed (#78): when the
+ * keychain write fails (no `security` binary, a locked keychain), the raw value is cleared from
+ * the database anyway and the peer is reported, so the database never keeps a working credential.
+ * Pulling from that peer then fails until `ctxd node add-peer ... --token` stores the token again.
  */
 export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainOptions = {}): PeerTokenMigration {
   const rows = db
     .prepare(`SELECT peer_id, name, outgoing_token FROM peers WHERE outgoing_token IS NOT NULL AND outgoing_token NOT LIKE '${REF_PREFIX}%'`)
     .all() as { peer_id: string; name: string; outgoing_token: string }[];
   const update = db.prepare("UPDATE peers SET outgoing_token = ? WHERE peer_id = ? AND outgoing_token = ?");
-  const result: PeerTokenMigration = { migrated: 0, failed: [] };
+  const result: PeerTokenMigration = { migrated: 0, cleared: [] };
   if (rows.length === 0) return result;
+  let rewritten = 0;
   // secure_delete zeroes the replaced bytes, so the raw token does not linger in free page space.
   const secureDelete = db.pragma("secure_delete", { simple: true }) as number;
   db.pragma("secure_delete = ON");
@@ -90,9 +109,13 @@ export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainO
       try {
         // The conditional update changes nothing if the row was rotated meanwhile; the new secret is then dropped.
         const moved = commitPeerOutgoingToken(row.peer_id, row.outgoing_token, null, (ref) => update.run(ref, row.peer_id, row.outgoing_token).changes === 1, opts);
-        if (moved) result.migrated++;
+        if (moved) { result.migrated++; rewritten++; }
       } catch {
-        result.failed.push(row.name);
+        // Conditional too: a row rotated to a reference meanwhile keeps it, and is not reported.
+        if (update.run(null, row.peer_id, row.outgoing_token).changes === 1) {
+          rewritten++;
+          result.cleared.push(row.name);
+        }
       }
     }
   } finally {
@@ -102,14 +125,14 @@ export function migratePeerOutgoingTokens(db: Database.Database, opts: KeychainO
   // A reader can block it (busy): the new page images are already zeroed by secure_delete, and the
   // next checkpoint SQLite runs (automatically, or when the last connection closes) copies them over
   // the old pages. Reported so the caller can say so.
-  if (result.migrated > 0) {
+  if (rewritten > 0) {
     const [status] = db.pragma("wal_checkpoint(TRUNCATE)") as { busy: number }[];
     if (status?.busy) result.checkpointBusy = true;
   }
   return result;
 }
 
-/** Clears every raw (unmigrated) outgoing token, zeroing its bytes. For a copy such as a backup image, never the live database. */
+/** Clears every raw (unmigrated) outgoing token in a copy such as a backup image, zeroing its bytes; defense in depth, since the live database never keeps one past startup. */
 export function redactRawPeerOutgoingTokens(db: Database.Database): number {
   db.pragma("secure_delete = ON");
   return db.prepare(`UPDATE peers SET outgoing_token = NULL WHERE outgoing_token NOT LIKE '${REF_PREFIX}%'`).run().changes;
@@ -134,9 +157,9 @@ export function rawPeerOutgoingTokenPeers(db: Database.Database): string[] {
  */
 export function migratePeerOutgoingTokensQuietly(db: Database.Database, prefix: string, dataDir?: string, opts: KeychainOptions = {}): void {
   try {
-    const { failed, checkpointBusy } = migratePeerOutgoingTokens(db, opts);
+    const { cleared, checkpointBusy } = migratePeerOutgoingTokens(db, opts);
     if (checkpointBusy) {
-      console.error(`${prefix}: outgoing peer tokens moved to the keychain; the database file is cleaned at SQLite's next checkpoint (another process held it open).`);
+      console.error(`${prefix}: raw outgoing peer tokens removed from the database; the database file is cleaned at SQLite's next checkpoint (another process held it open).`);
     }
     if (failed.length > 0) {
       console.error(`${prefix}: could not move the outgoing token for peer(s) ${failed.join(", ")} into the keychain; it stays in the database until a later run succeeds (ctxd doctor reports it meanwhile).`);

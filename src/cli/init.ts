@@ -36,6 +36,10 @@ export function runInit(opts: InitOptions = {}): number {
   try {
     config = configSchema.parse({
       node: { name: opts.name ?? hostname(), role: opts.role ?? "home", data_dir: dataDir },
+      // A new node signs its events from the start (#69), since a peer that binds it (the
+      // default for ctxd node add-peer) refuses its unsigned events. The registry default stays
+      // off so an existing node, whose unbound peers cannot verify signatures, is not switched.
+      features: { signed_events: true },
     });
   } catch (err) {
     console.error(`ctxd init: invalid configuration: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,7 +68,7 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
 
     const stored = storedToken(f.db, "node-b");
     expect(stored).toMatch(/^keychain:peer-outgoing\//);
@@ -83,9 +84,9 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: keychain.opts }, f.configPath)).toBe(0);
     expect(storedToken(f.db, "node-b")).toBeNull();
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
 
     const stored = storedToken(f.db, "node-b");
     expect(stored).toMatch(/^keychain:/);
@@ -98,14 +99,15 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath);
-    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: "rotated-token-value", keychain: keychain.opts }, f.configPath)).toBe(0);
+    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: "rotated-token-value", keychain: keychain.opts }, f.configPath)).toBe(0);
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe("rotated-token-value");
     expect([...keychain.store.values()]).toEqual(["rotated-token-value"]);
 
     // A pinned key that conflicts with --public-key makes the database transaction throw.
-    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES ('node-x', 'key-1', '2026-01-01T00:00:00Z', 0)").run();
-    expect(() => addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: "third-token-value", nodeId: "node-x", publicKey: "key-2", keychain: keychain.opts }, f.configPath)).toThrow();
+    const ed25519 = () => generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES ('node-x', ?, '2026-01-01T00:00:00Z', 0)").run(ed25519());
+    expect(() => addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: "third-token-value", nodeId: "node-x", publicKey: ed25519(), keychain: keychain.opts }, f.configPath)).toThrow();
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe("rotated-token-value");
     expect([...keychain.store.values()]).toEqual(["rotated-token-value"]);
   });
@@ -114,7 +116,7 @@ describe("outgoing peer tokens are kept out of the database", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
-    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: TOKEN, keychain: keychain.opts }, f.configPath);
+    addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath);
     expect(revokePeer(f.db, "node-b", keychain.opts)).toBe(0);
     expect(storedToken(f.db, "node-b")).toBeNull();
     expect(keychain.store.size).toBe(0);
@@ -123,6 +125,32 @@ describe("outgoing peer tokens are kept out of the database", () => {
   it("a reference whose keychain secret is gone resolves to null, not to the reference itself", () => {
     expect(readPeerOutgoingToken("keychain:peer-outgoing/missing", fakeKeychain().opts)).toBeNull();
     expect(readPeerOutgoingToken(null, fakeKeychain().opts)).toBeNull();
+  });
+
+  it("never resolves a raw value to a usable token, so a peer is synced only from the keychain (#78)", () => {
+    expect(readPeerOutgoingToken(TOKEN, fakeKeychain().opts)).toBeNull();
+  });
+
+  it("add-peer fails closed when the keychain write fails: nothing is stored and the token is never printed (#78)", () => {
+    const f = fixture();
+    const keychain = fakeKeychain(true);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
+
+    // New peer: no row, no token file for the other side.
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(1);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM peers").get()).toEqual({ n: 0 });
+
+    // Existing peer: its outgoing token stays as it was.
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain().opts }, f.configPath)).toBe(0);
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(1);
+    expect(storedToken(f.db, "node-b")).toBeNull();
+
+    expect(errors.join("\n")).toContain("could not store the outgoing token");
+    expect(errors.join("\n")).not.toContain(TOKEN);
+    f.db.close();
+    expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 });
 
@@ -139,14 +167,14 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     insertLegacyPeer(f.db, "peer-2", "node-c", "second-token-value");
     insertLegacyPeer(f.db, "peer-3", "node-d", null);
 
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 2, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 2, cleared: [] });
     expect(storedToken(f.db, "node-b")).toMatch(/^keychain:peer-outgoing\/peer-1\//);
     expect(storedToken(f.db, "node-c")).toMatch(/^keychain:peer-outgoing\/peer-2\//);
     expect(storedToken(f.db, "node-d")).toBeNull();
     expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe(TOKEN);
     expect(readPeerOutgoingToken(storedToken(f.db, "node-c"), keychain.opts)).toBe("second-token-value");
 
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: [] });
     f.db.close();
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
@@ -163,19 +191,54 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
         return out;
       },
     };
-    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, failed: [] });
+    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, cleared: [] });
     expect(storedToken(f.db, "node-b")).toBe("keychain:peer-outgoing/peer-1/rotated");
     expect(inner.store.size).toBe(0);
   });
 
-  it("keeps the raw token (sync still works) and reports the peer when the keychain write fails", () => {
+  it("fails closed when the keychain write fails: clears the raw token, zeroes its bytes and reports the peer (#78, regression)", () => {
     const f = fixture();
     const keychain = fakeKeychain(true);
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    insertLegacyPeer(f.db, "peer-2", "node-c", null);
 
-    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, failed: ["node-b"] });
-    expect(storedToken(f.db, "node-b")).toBe(TOKEN);
-    expect(readPeerOutgoingToken(storedToken(f.db, "node-b"), keychain.opts)).toBe(TOKEN);
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: ["node-b"] });
+    expect(storedToken(f.db, "node-b")).toBeNull();
+    expect(storedToken(f.db, "node-c")).toBeNull();
+    expect(keychain.store.size).toBe(0);
+    // Nothing left to retry: the next run has no raw value to move.
+    expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: [] });
+
+    f.db.close();
+    expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
+  });
+
+  it("keeps and does not report a token rotated into the keychain while the failed move ran (#78)", () => {
+    const f = fixture();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    const opts: KeychainOptions = {
+      exec: (args) => {
+        // Another process stores a new token for the peer, then this run's own keychain write fails.
+        if (args[0] === "add-generic-password") {
+          f.db.prepare("UPDATE peers SET outgoing_token = 'keychain:peer-outgoing/peer-1/rotated' WHERE peer_id = 'peer-1'").run();
+          throw new Error("keychain locked");
+        }
+        return "";
+      },
+    };
+    expect(migratePeerOutgoingTokens(f.db, opts)).toEqual({ migrated: 0, cleared: [] });
+    expect(storedToken(f.db, "node-b")).toBe("keychain:peer-outgoing/peer-1/rotated");
+  });
+
+  it("the startup step reports a cleared peer on stderr without the token and tells how to restore it (#78)", () => {
+    const f = fixture();
+    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
+    migratePeerOutgoingTokensQuietly(f.db, "ctxd sync", undefined, fakeKeychain(true).opts);
+    expect(storedToken(f.db, "node-b")).toBeNull();
+    expect(errors.join("\n")).toMatch(/node-b.*removed from the database.*ctxd node add-peer/s);
+    expect(errors.join("\n")).not.toContain(TOKEN);
   });
 });
 
@@ -229,30 +292,32 @@ describe("a SQLite failure during the migration is surfaced, not only logged (#1
 });
 
 describe("migration property: any mix of legacy rows and keychain failures converges", () => {
-  it("every run keeps each peer's token resolvable, and retrying until success leaves only references", () => {
+  it("one run leaves no raw token: each peer is a reference to its own token or cleared, with no orphan secret (#78)", () => {
     const f = fixture();
     const insert = f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES (?, ?, 'http://127.0.0.1:9', 'home', 'h', ?, '2026-01-01T00:00:00Z')");
     fc.assert(
       fc.property(
         fc.array(fc.option(fc.stringMatching(/^[A-Za-z0-9_-]{8,64}$/), { nil: null }), { maxLength: 8 }),
-        fc.array(fc.boolean(), { maxLength: 40 }),
+        fc.array(fc.boolean(), { maxLength: 8 }),
         (tokens, failures) => {
           f.db.exec("DELETE FROM peers");
           tokens.forEach((token, i) => insert.run(`peer-${i}`, `node-${i}`, token));
           let attempt = 0;
           const keychain = fakeKeychain(() => failures[attempt++] ?? false);
-          for (let run = 0; run < failures.length + 2; run++) {
-            const { failed } = migratePeerOutgoingTokens(f.db, keychain.opts);
-            tokens.forEach((token, i) => expect(readPeerOutgoingToken(storedToken(f.db, `node-${i}`), keychain.opts)).toBe(token));
-            if (failed.length === 0) break;
-          }
-          // Failed attempts leave no orphan secret behind: exactly one per migrated peer.
-          expect(keychain.store.size).toBe(tokens.filter((t) => t !== null).length);
+          const { migrated, cleared } = migratePeerOutgoingTokens(f.db, keychain.opts);
+          expect(migrated + cleared.length).toBe(tokens.filter((t) => t !== null).length);
           tokens.forEach((token, i) => {
             const stored = storedToken(f.db, `node-${i}`);
-            if (token === null) expect(stored).toBeNull();
-            else expect(stored).toMatch(new RegExp(`^keychain:peer-outgoing/peer-${i}/`));
+            if (token === null || cleared.includes(`node-${i}`)) {
+              expect(stored).toBeNull();
+            } else {
+              expect(stored).toMatch(new RegExp(`^keychain:peer-outgoing/peer-${i}/`));
+              expect(readPeerOutgoingToken(stored, keychain.opts)).toBe(token);
+            }
           });
+          // Failed attempts leave no orphan secret behind: exactly one per migrated peer.
+          expect(keychain.store.size).toBe(migrated);
+          expect(migratePeerOutgoingTokens(f.db, keychain.opts)).toEqual({ migrated: 0, cleared: [] });
         },
       ),
       { numRuns: 100 },

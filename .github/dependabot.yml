@@ -1,0 +1,60 @@
+# Dependabot version updates. Minor and patch bumps are grouped into one PR per
+# ecosystem and directory; major bumps arrive as separate PRs.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/New_York
+    open-pull-requests-limit: 5
+    ignore:
+      # @types/node tracks the Node line pinned in .nvmrc (Spec 2: Node.js 24 LTS). Bump its
+      # major together with .nvmrc, so typechecking never accepts APIs the runtime lacks.
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+    groups:
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: npm
+    directory: /cloud/mobile-inbox-worker
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/New_York
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/New_York
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: deps

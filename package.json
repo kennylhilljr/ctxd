@@ -14,14 +14,14 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --coverage",
     "test:watch": "vitest",
     "bench:search": "tsx scripts/bench-search.ts"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.1",
-    "@modelcontextprotocol/sdk": "^1.32.1",
-    "better-sqlite3": "^13.0.3",
+    "@huggingface/transformers": "^4.3.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.2.0",
     "smol-toml": "^1.9.1",
     "sqlite-vec": "^0.1.9",
     "ulid": "^3.0.2",
@@ -29,10 +29,11 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^24.0.0",
-    "fast-check": "^4.10.2",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.0",
+    "@types/node": "^24.19.5",
+    "@vitest/coverage-v8": "^5.1.2",
+    "fast-check": "^4.11.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
     "vitest": "^5.0.5"
   }
 }

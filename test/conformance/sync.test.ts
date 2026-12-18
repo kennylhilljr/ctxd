@@ -57,8 +57,21 @@ function initNode(name: string, mcpPort: number, syncPort: number): Node {
   return { name, configPath, dataDir, syncUrl: `http://127.0.0.1:${syncPort}` };
 }
 
-function addPeer(node: Node, peerName: string, peerUrl: string, token?: string): { stdout: string; stderr: string; status: number } {
+interface Identity { nodeId: string; publicKey: string }
+
+/** What `ctxd node identity` prints for pairing (#69). */
+function identity(node: Node): Identity {
+  const result = run(["node", "identity", "--config", node.configPath, "--data-dir", node.dataDir]);
+  expect(result.status, result.stderr).toBe(0);
+  const nodeId = /^node id:\s+(\S+)$/m.exec(result.stdout)?.[1];
+  const publicKey = /^public key:\s+(\S+)$/m.exec(result.stdout)?.[1];
+  if (!nodeId || !publicKey) throw new Error(`could not parse identity from: ${result.stdout}`);
+  return { nodeId, publicKey };
+}
+
+function addPeer(node: Node, peerName: string, peerUrl: string, peer: Identity | undefined, token?: string): { stdout: string; stderr: string; status: number } {
   const args = ["node", "add-peer", peerName, peerUrl, "--role", "home", "--config", node.configPath, "--data-dir", node.dataDir];
+  if (peer) args.push("--node-id", peer.nodeId, "--public-key", peer.publicKey);
   if (token) args.push("--token", token);
   return run(args);
 }
@@ -99,11 +112,15 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     // A generates the token B must present; B generates the token A must present and supplies
     // A's token as its own outgoing one; A's own peer record for B is updated with B's token
     // (the three-call bootstrap src/cli/node.ts documents).
-    addPeer(a, "sync-test-node-b", b.syncUrl);
+    // Each side binds the other's node id and public key, the default since #69, so every event
+    // B pulls from A must carry A's signature (a new node signs from ctxd init on).
+    const idA = identity(a);
+    const idB = identity(b);
+    expect(addPeer(a, "sync-test-node-b", b.syncUrl, idB).status).toBe(0);
     const tokenForBToUseOnA = generatedTokenFor(a, "sync-test-node-b");
-    addPeer(b, "sync-test-node-a", a.syncUrl, tokenForBToUseOnA);
+    expect(addPeer(b, "sync-test-node-a", a.syncUrl, idA, tokenForBToUseOnA).status).toBe(0);
     const tokenForAToUseOnB = generatedTokenFor(b, "sync-test-node-a");
-    addPeer(a, "sync-test-node-b", b.syncUrl, tokenForAToUseOnB);
+    expect(addPeer(a, "sync-test-node-b", b.syncUrl, undefined, tokenForAToUseOnB).status).toBe(0);
     validTokenForA = tokenForBToUseOnA;
 
     // Only A's sync listener needs to run for this test: B pulls from A one-shot via the CLI.
@@ -166,6 +183,31 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
       if (existsSync(file)) expect(readFileSync(file).toString("latin1")).not.toContain(validTokenForA);
     }
   });
+
+  it("a new pair is key-bound and signs: B stored A's entry with A's signature and its pinned key (#69)", () => {
+    const db = new Database(join(b.dataDir, "ctxd.db"), { readonly: true });
+    try {
+      const peer = db.prepare("SELECT remote_node_id, remote_public_key FROM peers WHERE name = 'sync-test-node-a'").get() as { remote_node_id: string; remote_public_key: string };
+      const idA = identity(a);
+      expect(peer).toEqual({ remote_node_id: idA.nodeId, remote_public_key: idA.publicKey });
+      const unsigned = db.prepare("SELECT COUNT(*) AS n FROM events WHERE origin_node = ? AND signature IS NULL").get(idA.nodeId) as { n: number };
+      const signed = db.prepare("SELECT COUNT(*) AS n FROM events WHERE origin_node = ? AND signature IS NOT NULL AND public_key = ?").get(idA.nodeId, idA.publicKey) as { n: number };
+      expect(unsigned.n).toBe(0);
+      expect(signed.n).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("add-peer refuses a new peer without --node-id/--public-key unless --insecure-unbound is given (#69)", () => {
+    const refused = addPeer(a, "sync-test-node-c", "http://127.0.0.1:1", undefined);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("--insecure-unbound");
+    const unbound = run(["node", "add-peer", "sync-test-node-c", "http://127.0.0.1:1", "--role", "home", "--insecure-unbound", "--config", a.configPath, "--data-dir", a.dataDir]);
+    expect(unbound.status, unbound.stderr).toBe(0);
+    expect(unbound.stderr).toContain("not key-bound");
+    expect(run(["node", "revoke", "sync-test-node-c", "--config", a.configPath, "--data-dir", a.dataDir]).status).toBe(0);
+  }, 30_000);
 
   it("a second sync with nothing new applies zero events", () => {
     const sync = run(["sync", "--peer", "sync-test-node-a", "--config", b.configPath, "--data-dir", b.dataDir]);
