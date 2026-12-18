@@ -2,6 +2,8 @@ import type Database from "better-sqlite3";
 import { accessLevel, atLeast, type ClientInfo } from "../access/level.js";
 import { makeRev, newId } from "../core/ids.js";
 import { nowIso } from "../core/time.js";
+import { decodeHlc } from "../core/hlc.js";
+import { readCheckpoint } from "../hooks/checkpoint.js";
 import { CtxdError } from "../core/errors.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { IntentError, computeDrift, normalizeChangedPath, normalizeIntent, type OverlapPair } from "../claims/intent.js";
@@ -25,12 +27,11 @@ import { allocateOriginSeq } from "./origin-seq.js";
  * and `commits_since_claim` read real data; and release derives `changed_files` from recorded
  * commit pointers when the caller omits them.
  *
+ * Release's derivation (SPEC 7.5.4) is the union of commit pointers recorded by PostToolUse and
+ * the working-tree changes in the holder session's latest checkpoint file, read through
+ * `WriteContext.dataDir` (src/hooks/checkpoint.ts).
+ *
  * Still open, by design:
- * - Release's derivation only covers "commit pointers recorded by PostToolUse" (SPEC 7.5.4); the
- *   other half, "working-tree changes in the latest PreCompact/Stop/SessionEnd checkpoint," needs
- *   the hook's per-session checkpoint *file*, and neither `WriteContext` nor `RequestContext`
- *   carries a data directory to find it from an MCP tool call. Wiring that through is a separate,
- *   broader change, not a one-line addition here.
  * - Mechanical release for a *crashed* session (the sweep, src/hooks/crashSweep.ts) still can't
  *   verify "working tree clean," since a crashed session has no live `cwd` to check; SessionEnd's
  *   own mechanical release (src/hooks/writeMoments.ts) can, because it runs in the real session.
@@ -329,6 +330,48 @@ function commitPointerChangedFiles(db: Database.Database, lease: LeaseRow): stri
   return [...files];
 }
 
+/**
+ * Working-tree files from the latest checkpoint (PreCompact or Stop, src/hooks/checkpoint.ts)
+ * written since the claim by one of the holder's sessions: the lease's recorded `session_ref`,
+ * and the releasing call's `session` when `sessions` records it for the holder in this scope.
+ * Either must name a session of the holder's client. Undefined when no such checkpoint exists,
+ * or when it holds no git facts (written outside git or when git failed: `head` is null); []
+ * when one exists with a clean tree. Paths that fail 7.5.1 normalization are dropped rather than
+ * failing the release.
+ *
+ * Together with the commit pointers since the claim, this is the change set relative to
+ * `base_head`, with two known limits: a file already dirty when the claim was taken is still
+ * listed (no working-tree baseline is recorded at claim time), and the checkpoint is as of the
+ * last PreCompact or Stop, so edits made after it are missed until the next one. Callers that
+ * know better pass `changed_files` explicitly.
+ */
+function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: LeaseRow, session: string | undefined): string[] | undefined {
+  const holderPrefix = `${loadClientName(db, lease.holder)}:`;
+  const claimedAtMs = decodeHlc(lease.claim_hlc).physical;
+  let latest: ReturnType<typeof readCheckpoint>;
+  const refs = [lease.session_ref];
+  if (session && session !== lease.session_ref) {
+    const known = db.prepare("SELECT 1 FROM sessions WHERE session_ref = ? AND client_id = ? AND scope_id = ?").get(session, lease.holder, lease.scope_id);
+    if (known) refs.push(session);
+  }
+  for (const ref of refs) {
+    if (!ref || !ref.startsWith(holderPrefix)) continue;
+    const checkpoint = readCheckpoint(dataDir, ref);
+    if (!checkpoint || checkpoint.head === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
+    if (!latest || Date.parse(checkpoint.at) > Date.parse(latest.at)) latest = checkpoint;
+  }
+  if (!latest) return undefined;
+  const files: string[] = [];
+  for (const file of latest.changedFiles) {
+    try {
+      files.push(normalizeChangedPath(file));
+    } catch {
+      // not a repository-relative path; skip it
+    }
+  }
+  return files;
+}
+
 function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; name: string }, client: ClientInfo): unknown {
   const { db } = ctx;
   if (!input.task_id) throw new CtxdError("VALIDATION", "task_id is required to release a claim", {}, "task_id");
@@ -350,11 +393,11 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
     }
   } else {
     // "Derived from git" (SPEC 7.5.4): the union of files in commit pointers the PostToolUse hook
-    // recorded for the holder in this scope since the claim (src/hooks/writeMoments.ts's W4).
-    // The other half of that derivation, working-tree changes from the latest checkpoint *file*,
-    // is out of reach here (see this file's top note) and is not attempted.
-    const derived = commitPointerChangedFiles(db, lease);
-    changedFiles = derived.length > 0 ? derived : null;
+    // recorded for the holder in this scope since the claim (src/hooks/writeMoments.ts's W4), plus
+    // the working-tree changes in the holder session's latest checkpoint since the claim.
+    const commitFiles = commitPointerChangedFiles(db, lease);
+    const treeFiles = ctx.dataDir !== undefined ? checkpointChangedFiles(db, ctx.dataDir, lease, input.session) : undefined;
+    changedFiles = commitFiles.length > 0 || treeFiles !== undefined ? [...new Set([...commitFiles, ...(treeFiles ?? [])])] : null;
   }
 
   const leasePaths = lease.paths !== null ? (JSON.parse(lease.paths) as string[]) : undefined;

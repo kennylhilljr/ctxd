@@ -40,6 +40,12 @@ export interface WriteContext {
    * tool surface stays unchanged (PRD NFR-4). Recorded at create only; an update never changes it.
    */
   origin?: EntryOrigin;
+  /**
+   * The node's data directory, so claim release can read the holder session's latest hook
+   * checkpoint file (SPEC 7.5.4). Undefined skips that half of the derivation: callers predating
+   * it, and SessionEnd's mechanical release, which has just observed a clean working tree.
+   */
+  dataDir?: string;
 }
 
 export type WriteResult =

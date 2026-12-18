@@ -29,14 +29,35 @@ function statusPorcelain(cwd: string): string | null {
   return git(cwd, ["status", "--porcelain"]);
 }
 
-/** Changed (including untracked) file paths from `git status --porcelain`, status markers stripped. */
-export function gitChangedFiles(cwd: string): string[] {
-  const porcelain = statusPorcelain(cwd);
-  if (!porcelain) return [];
-  return porcelain
-    .split("\n")
-    .filter((line) => line.length > 3)
-    .map((line) => line.slice(3).trim().split(" -> ").pop()!.trim());
+/**
+ * Changed (including untracked) file paths, repository-relative, from
+ * `git status --porcelain -z -uall`: NUL-separated and untrimmed, so a leading status space is
+ * kept, paths with spaces or non-ASCII characters are not quoted, untracked directories list
+ * their files, and a rename or copy reports its new path. Null when git fails (not a repository,
+ * timeout, output too large): unknown, never to be read as a clean tree.
+ */
+export function gitChangedFiles(cwd: string): string[] | null {
+  let raw: string;
+  try {
+    raw = execFileSync("git", ["status", "--porcelain", "-z", "-uall"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 2000,
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+  const fields = raw.split("\0");
+  const files: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i]!;
+    if (entry.length <= 3) continue;
+    files.push(entry.slice(3));
+    if ("RC".includes(entry[0]!) || "RC".includes(entry[1]!)) i++; // the next field is the original path
+  }
+  return files;
 }
 
 /** HEAD plus a short hash of the working tree's dirty state, or null outside git (SPEC 9.2, 9.3). */
