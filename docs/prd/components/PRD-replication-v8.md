@@ -6,19 +6,19 @@
 | **Date** | 2026-12-17 |
 | **Supersedes** | [v7](PRD-replication-v7.md) |
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
-| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Briefs and search](PRD-briefs-search-v5.md) |
-| **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2.1 and 12; detail in [LLD: Replication](../../lld/LLD-replication-v6.md), [LLD: Data model](../../lld/LLD-data-model-v1.md) |
-| **Acceptance tests** | [Test plan v2](../../test/test-plan-v2.md), RP section |
+| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v2.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v4.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
+| **Spec** | [Spec v10](../../spec/SPEC-v10.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2.1, 12 and 13 (`node`); detail in [LLD: Replication](../../lld/LLD-replication-v6.md), [LLD: Data model](../../lld/LLD-data-model-v1.md) |
+| **Acceptance tests** | [Test plan v3](../../test/test-plan-v3.md), RP section |
 | **ADRs** | [0001 Local-first replicated store](../../adr/0001-local-first-replicated-store.md), [0002 Event log sync](../../adr/0002-event-log-sync.md), [0004 Embeddings replicate](../../adr/0004-embeddings-replicate.md) |
-| **Parent requirements elaborated** | FR-13, FR-14, FR-15, FR-17 (cross-machine); FR-20 (embeddings replicate); NFR-2, NFR-5, NFR-6, NFR-7 |
+| **Parent requirements elaborated** | FR-13, FR-14, FR-15, FR-17 (cross-machine); FR-20 (embeddings replicate); FR-21 (signed events, key pairing); FR-35 (peer tokens); NFR-1, NFR-2, NFR-5, NFR-6, NFR-7 |
 | **Adapted from** | [OpenWork](https://github.com/different-ai/openwork) remote-sessions journal (input fingerprints for retried requests); [DataHub](https://github.com/datahub-project/datahub) per-aspect versioning |
 
 ## Changes in v8
 
 Earlier changes are listed in [v7](PRD-replication-v7.md) and before.
 
-- **A bound peer's own unsigned history.** RP-18 and RP-AC-7 are reworded, and RP-AC-12 is added, by the owner's decision on [issue 113](https://github.com/kennylhilljr/ctxd/issues/113) (option 2): a key-bound peer may deliver its own unsigned events from before it began signing, directly, and nothing else unsigned. A node created before signing existed can then be bound by key without losing its older history. This grants the peer nothing new, since it can sign any event under its own key. The other 10 criteria are unchanged; there are now 12.
-- **Links.** The header points to LLD replication v6 and test plan v2.
+- **Peer security rules get requirements.** Two rules that [LLD: Replication](../../lld/LLD-replication-v6.md) 7.1 and 7.7 already enforced had no requirement, criterion or test-plan row ([issue 110](https://github.com/kennylhilljr/ctxd/issues/110)). The owner approved their wording in that issue: RP-19, the token a node presents to a peer is held only in the macOS Keychain and fails closed (from [issue 78](https://github.com/kennylhilljr/ctxd/issues/78)), and RP-20, key pairing is the default for a new peer (from [issue 69](https://github.com/kennylhilljr/ctxd/issues/69)). Criteria RP-AC-12 to RP-AC-20 derive from them. One clause was not yet built, `ctxd status` reporting an unbound peer; it ships with this version ([issue 136](https://github.com/kennylhilljr/ctxd/issues/136)). The 11 earlier criteria are unchanged; there are now 20.
+- **Links.** The header points to LLD replication v6 and test plan v3; sibling links point to current versions.
 
 ## 1. Purpose
 
@@ -111,11 +111,13 @@ When the Mac Studio arrives, moving the hub is a data copy, a configuration chan
 | RP-10 | A lost machine's sync access can be revoked from the hub | [Trust and safety](PRD-trust-safety-v5.md) | P1 |
 | RP-16 | Embedding vectors replicate as event data, tagged with model id and dimension, under the same scope and vendor policy as the entry they describe | FR-20 | P2 |
 | RP-17 | A machine with `semantic_search.compute` off serves hybrid search over vectors it never computed; an entry with no vector yet falls back to full-text search, never an error | FR-20 | P2 |
-| RP-18 | A peer bound to a node id or a public key may deliver only signed events, except its own events from before it began signing: other unsigned new events from it are refused and recorded whatever origin they claim, without stalling the pull; signed events it relays are verified against their origin's pinned key; a peer with neither binding keeps unsigned legacy compatibility | FR-13, [Trust and safety](PRD-trust-safety-v5.md) TS-12 | P0 |
+| RP-18 | A peer bound to a node id or a public key may deliver only signed events: unsigned new events from it are refused and recorded whatever origin they claim, without stalling the pull; signed events it relays are verified against their origin's pinned key; a peer with neither binding keeps unsigned legacy compatibility | FR-13, [Trust and safety](PRD-trust-safety-v5.md) TS-12 | P0 |
+| RP-19 | The token a node presents to a peer is held only in the macOS Keychain; the database and its backups hold only a `keychain:` reference. A raw value is never used as a token: one left by an earlier version moves into the Keychain at startup, or is cleared (bytes zeroed, peer named on stderr) if the Keychain can't take it. `ctxd node add-peer --token` that can't write the Keychain changes nothing and exits nonzero, and a peer with no token in the Keychain is not pulled from | FR-35, NFR-1 | P0 |
+| RP-20 | `ctxd node add-peer` binds a new peer to its node id and public key (`--node-id`, `--public-key`, printed by `ctxd node identity`); the unpaired flow needs explicit `--insecure-unbound`. `ctxd init` turns `signed_events` on for a new node. An existing unbound peer keeps syncing and is flagged as a warning in `ctxd sync`, `ctxd status` and `ctxd doctor` | FR-21, NFR-1 | P0 |
 
 ## 8. Acceptance criteria
 
-> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v2.md). RP-18 was stated by the owner in [issue 77](https://github.com/kennylhilljr/ctxd/issues/77) and narrowed by the owner in [issue 113](https://github.com/kennylhilljr/ctxd/issues/113); RP-AC-7 to RP-AC-12 derive from it and [LLD: Replication](../../lld/LLD-replication-v6.md) 7.7.
+> Owner: A (agent-generated) by persona `product-writer`, derived from the requirements above; pending the owner's approval at Gate 1. Verification status per criterion: [test plan](../../test/test-plan-v3.md). RP-18 was stated by the owner in [issue 77](https://github.com/kennylhilljr/ctxd/issues/77); RP-AC-7 to RP-AC-11 derive from it and [LLD: Replication](../../lld/LLD-replication-v2.md) 7.7. RP-19 and RP-20 were approved by the owner in [issue 110](https://github.com/kennylhilljr/ctxd/issues/110); RP-AC-12 to RP-AC-20 derive from them and [LLD: Replication](../../lld/LLD-replication-v6.md) 7.1 and 7.7.
 
 | ID | EARS pattern | Acceptance criterion | Traces to |
 |---|---|---|---|
@@ -125,12 +127,20 @@ When the Mac Studio arrives, moving the hub is a data copy, a configuration chan
 | RP-AC-4 | Unwanted behavior | If sync stops mid-transfer and restarts, then ctxd shall neither duplicate nor drop events. | RP-6, RP-8 |
 | RP-AC-5 | Ubiquitous | The partition property suite shall pass with random operations, partitions and delivery orders. | RP-5 |
 | RP-AC-6 | State-driven | While a node has `semantic_search.compute` off and no embedding model, ctxd shall serve hybrid search over vectors synced from a node that computes them. | RP-16, RP-17 |
-| RP-AC-7 | Unwanted behavior | If a peer with a bound node id, a bound public key or both delivers an unsigned event not already stored, and the event is not that peer's own pre-signing history (RP-AC-12), then ctxd shall refuse it whatever origin it claims and whatever its operation, and store neither the event nor its effect. | RP-18 |
+| RP-AC-7 | Unwanted behavior | If a peer with a bound node id, a bound public key or both delivers an unsigned event not already stored, then ctxd shall refuse it whatever origin it claims and whatever its operation, and store neither the event nor its effect. | RP-18 |
 | RP-AC-8 | Event-driven | When ctxd refuses an unsigned event from a key-bound peer, it shall record the refusal as a rejected event and continue the page, so the pull's cursor advances past it. | RP-18, RP-8 |
 | RP-AC-9 | Event-driven | When a key-bound peer delivers an event already stored locally, ctxd shall skip it before any signature check, so this node's own older unsigned events echoed back do not stall the pull. | RP-18 |
 | RP-AC-10 | Event-driven | When a key-bound peer relays a signed event from another origin, ctxd shall verify it against that origin's pinned key and apply it if the signature holds. | RP-18 |
 | RP-AC-11 | State-driven | While a peer has neither a bound node id nor a bound public key, ctxd shall keep accepting its unsigned events. | RP-18 |
-| RP-AC-12 | Event-driven | When a peer bound by both node id and public key (the key pinned for that node) delivers an unsigned event whose origin is its bound node id, with an origin seq below that node's real first signed seq as the node reports it signed with the pinned key, ctxd shall apply it, and `ctxd rebuild` shall still verify it; an unsigned event at or above that cutoff, from a node that reports no verified cutoff, or relayed for any other origin stays refused under RP-AC-7. | RP-18 |
+| RP-AC-12 | Ubiquitous | ctxd shall hold the token this node presents to a peer only in the macOS Keychain, so the `peers` row, the database file and every backup image carry at most a `keychain:` reference to it. | RP-19 |
+| RP-AC-13 | Event-driven | When `ctxd server`, `ctxd sync`, `ctxd node`, `ctxd pool enroll` or `ctxd backup` starts and finds a raw outgoing token left by an earlier version in the database, ctxd shall move it into the Keychain, or, if the Keychain cannot take it, clear it from the database with its bytes zeroed and name the peer (never the token) on stderr. | RP-19 |
+| RP-AC-14 | Unwanted behavior | If `ctxd node add-peer --token` cannot write the token to the Keychain, then ctxd shall leave the peer and any token it already had unchanged, never print the token, and exit nonzero. | RP-19 |
+| RP-AC-15 | State-driven | While a peer has no outgoing token in the Keychain, ctxd shall not send it a pull request, and shall never present a raw stored value as a token. | RP-19 |
+| RP-AC-16 | Unwanted behavior | If `ctxd node add-peer` is asked to add a new peer without both `--node-id` and `--public-key` and without `--insecure-unbound`, or with a public key that is not an Ed25519 key in the form `ctxd node identity` prints, or with this node's own id, then ctxd shall refuse it and store nothing. | RP-20 |
+| RP-AC-17 | Event-driven | When `ctxd node add-peer` is given a peer's `--node-id` and `--public-key`, ctxd shall pin that key to that node id, so the peer is key-bound (RP-18), and print this node's own id and key, the values `ctxd node identity` prints, for the other side. | RP-20, RP-18 |
+| RP-AC-18 | Optional feature | Where `--insecure-unbound` is given, ctxd shall add the peer unbound and warn that it is unauthenticated, and shall refuse the option together with `--node-id` or `--public-key`. | RP-20 |
+| RP-AC-19 | Event-driven | When `ctxd init` creates a new node, ctxd shall write `signed_events = true` into its configuration, while the flag's registry default stays off for an existing node. | RP-20 |
+| RP-AC-20 | State-driven | While an active peer is unbound, ctxd shall keep syncing it and report it as a warning in `ctxd sync`, `ctxd status` and `ctxd doctor`. | RP-20 |
 
 ## 9. Open questions
 

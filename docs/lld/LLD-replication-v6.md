@@ -6,11 +6,11 @@
 | **Date** | 2026-12-17 |
 | **Layer** | L4 low-level design |
 | **Parent** | [Spec v10](../spec/SPEC-v10.md) section 7 |
-| **Implements** | [Replication and offline work](../prd/components/PRD-replication-v8.md) (RP-1 to RP-18); signed events from [Trust and safety](../prd/components/PRD-trust-safety-v5.md); FF-AC-5 from [Feature flags](../prd/components/PRD-feature-flags-v3.md) |
-| **Owner** | A (agent-generated) by persona `component-designer`; human review at Gate 3 for contracts, persisted schema and access paths |
+| **Implements** | [Replication and offline work](../prd/components/PRD-replication-v8.md) (RP-1 to RP-20); signed events from [Trust and safety](../prd/components/PRD-trust-safety-v5.md); FF-AC-5 from [Feature flags](../prd/components/PRD-feature-flags-v4.md) |
+| **Owner** | A (agent-generated) by persona `component-designer`, with 7.1's peer authentication and 7.7's peer binding and pairing reviewed by `security-reviewer` (review record below each); human review at Gate 3 for contracts, persisted schema and access paths |
 | **Code** | `src/sync/`, `src/store/materialize.ts` |
 | **Moved from** | Spec v9 sections 7.1 to 7.4 and 7.7 |
-| **Supersedes** | [v5](LLD-replication-v5.md); v6 lets a key-bound peer deliver its own unsigned events from before it began signing, below the signature cutoff it serves signed on `POST /v1/pull` (7.1, 7.7), by the owner's decision on #113; v5 kept a node signing once its key is pinned (#130) |
+| **Supersedes** | [v5](LLD-replication-v5.md); v6 traces 7.1's outgoing peer token to RP-19 and 7.7's key pairing to RP-20 ([PRD Replication v8](../prd/components/PRD-replication-v8.md)), adds `ctxd status` to the places that report an unbound peer, as RP-20 requires (#136), corrects 7.7's statement that a key is pinned on first verification (no key is ever pinned from the network), and records the `security-reviewer` review of 7.1 and 7.7 (#110); the rest is unchanged |
 
 Section numbers are the Spec's own (for example 9.1), unchanged from Spec v9, so references in code comments, PRDs and AGENTS.md still resolve. Detail here is normative; [Spec v10](../spec/SPEC-v10.md) states the system-level design.
 
@@ -22,7 +22,7 @@ Claim semantics (7.5) are in [LLD: Claims](LLD-claims-v1.md); cleanup operations
 
 - **Endpoint:** `POST /v1/pull`, served on the sync listener and reachable only through `tailscale serve`. Body size, bad JSON, timeouts and internal errors follow [LLD: MCP server](LLD-mcp-server-v2.md) 8.3.1.
 - **Request:** `{ "node": "<requesting node_id>", "vector": { "<origin_node>": <through_seq>, ... }, "limit": 500 }`
-- **Response:** `{ "events": [...], "through": { "<origin_node>": <seq>, ... }, "more": true|false, "signing": { ... } }`; `signing`, the serving node's signed signature cutoff, is present only once that node has signed (7.7, #113)
+- **Response:** `{ "events": [...], "through": { "<origin_node>": <seq>, ... }, "more": true|false }`
 - **What the server returns:** events where `origin_seq > vector[origin]`, ordered by `(origin_node, origin_seq)`, filtered by the replication policy for the requesting node (7.2).
 - **How `through` works:** it reports the highest seq the server *considered* per origin, including filtered events. The puller can therefore advance past events it is not allowed to receive without seeing a gap.
 - **Served watermark:** after serving a page, the handler records, per origin, the highest `origin_seq` served to the requesting peer in `peer_watermarks` (`recordServedThrough`), never lowering an existing value. Pull itself stays stateless for correctness; the watermark is for reporting only (W3).
@@ -37,7 +37,7 @@ Claim semantics (7.5) are in [LLD: Claims](LLD-claims-v1.md); cleanup operations
   - **Scheduled:** every `interval_seconds`.
   - **On reconnect:** when a peer becomes reachable again.
   - **On demand:** when a peer sends `POST /v1/notify` after local writes (debounced to 5 seconds).
-- **Authentication:** each node holds a peer token for every peer, sent as a bearer token. The token a peer presents to us is stored as a hash (`incoming_token_hash`); the token we present to a peer lives only in the macOS Keychain, and `peers.outgoing_token` holds a reference to it (`keychain:<account>`), so the database and its backups carry no working credential. Raw values left by earlier versions move into the Keychain when `ctxd server`, `ctxd sync`, `ctxd node`, `ctxd pool enroll` or `ctxd backup` starts, and the same step drops the copy earlier versions wrote into pending `key-transfers/*.json` state files (a file it cannot rewrite is reported on stderr). This fails closed (#78): a raw value the Keychain cannot take (no `security` binary, a locked Keychain) is cleared from the database anyway, with its bytes zeroed, and the peer is named on stderr; a raw value is never used as a token, and `ctxd node add-peer --token` that cannot write the Keychain changes nothing and exits nonzero. A peer without a token in the Keychain is not pulled from until `ctxd node add-peer <peer> <url> --role <role> --token <token>` succeeds. A backup image never carries a raw value either. A database restored on another machine needs `ctxd node add-peer <peer> <url> --role <role> --token <token>` again before it can pull. Optionally (verify), the server also requires the Tailscale identity header that `tailscale serve` adds, and checks it against an allowlist.
+- **Authentication:** each node holds a peer token for every peer, sent as a bearer token. The token a peer presents to us is stored as a hash (`incoming_token_hash`); the token we present to a peer lives only in the macOS Keychain, and `peers.outgoing_token` holds a reference to it (`keychain:<account>`), so the database and its backups carry no working credential. Raw values left by earlier versions move into the Keychain when `ctxd server`, `ctxd sync`, `ctxd node`, `ctxd pool enroll` or `ctxd backup` starts, and the same step drops the copy earlier versions wrote into pending `key-transfers/*.json` state files (a file it cannot rewrite is reported on stderr). This fails closed (#78): a raw value the Keychain cannot take (no `security` binary, a locked Keychain) is cleared from the database anyway, with its bytes zeroed, and the peer is named on stderr; a raw value is never used as a token, and `ctxd node add-peer --token` that cannot write the Keychain changes nothing and exits nonzero. A peer without a token in the Keychain is not pulled from until `ctxd node add-peer <peer> <url> --role <role> --token <token>` succeeds. A backup image never carries a raw value either. A database restored on another machine needs `ctxd node add-peer <peer> <url> --role <role> --token <token>` again before it can pull. Optionally (verify), the server also requires the Tailscale identity header that `tailscale serve` adds, and checks it against an allowlist. The outgoing token rules implement RP-19 (criteria RP-AC-12 to RP-AC-15); tests: `test/unit/peer-token.test.ts`. **Security review (#110):** `security-reviewer` reviewed this bullet against the code and found no P0 to P2 findings; its P3 findings on the token path are tracked in [#137](https://github.com/kennylhilljr/ctxd/issues/137).
 
 ### 7.2 Replication policy filter
 
@@ -90,8 +90,10 @@ transaction, so a flag switched off while a running server signs its first event
 events unsigned (#130). `ctxd features set signed_events off` still refuses such a node
 ([LLD: Configuration](LLD-configuration-v3.md) 3.1). The
 private key is stored outside the event database with mode `0600`; the public key is included with
-the event and pinned to its origin node on first verification. A later event that presents another
-key for the same origin is refused.
+the event. A key is pinned to a node only by this node signing its own first event or by binding a
+peer with `ctxd node add-peer` (below), never from an event that arrives over the network: a signed
+event verifies only against the key already pinned for its origin, and one from an origin with no
+pinned key is refused. A later event that presents another key for the same origin is refused.
 
 The signed value is a SHA-256 hash of canonical JSON containing the event payload and prior value.
 Replication verifies the hash and signature before storing or materializing an event. Rebuild
@@ -99,40 +101,13 @@ verifies every stored signature. Unsigned legacy events remain valid.
 
 **Peer binding.** A peer paired with `--node-id` and `--public-key` (`ctxd node add-peer`) is an
 authenticated identity: its key is pinned (with a signature cutoff of 0 for a node with no stored history here), so every
-event it delivers on a pull must be signed, apart from its own pre-signing history below. Any other unsigned event from a key-bound peer is refused whatever origin it
+event it delivers on a pull must be signed. An unsigned event from a key-bound peer is refused whatever origin it
 claims; it is recorded as a rejected event (7.1) and never applied, and the rest of the page still
 applies. This covers a forged `originNode` and unsigned acl or purge events. A signed event is verified against its
 origin's pinned key, so a key-bound peer may relay signed events from any other pinned origin. An
 event already stored locally is not checked, so this node's own older unsigned events echoed back
 by a peer do not stall the pull. A peer added without a node id and key is the legacy
 unauthenticated mode: its unsigned events are still accepted, and nothing ties them to the peer.
-
-**A bound peer's own pre-signing history (#113).** A node created before signing existed keeps its
-older events unsigned after it turns `signed_events` on. Each `POST /v1/pull` response from a node
-that has signed carries `signing: { node, first_signed_seq, signature }`: the node's own signature
-cutoff (the origin seq of its first signed event, as pinned in its `node_keys`), signed with its
-Ed25519 key over canonical JSON of `{ purpose: "ctxd signing cutoff v1", node, firstSignedSeq }`.
-A puller whose peer is bound by both node id and public key, with that key pinned for that node,
-verifies the signature against the pinned key; a value that does not verify or names another node
-is ignored. For the rest of that pull, an unsigned event whose origin is the peer's bound node id
-and whose `origin_seq` is below the reported cutoff is accepted from that peer. The bound is the
-reported cutoff, not the pin's `first_signed_seq`, which may have been set higher at binding from
-unsigned events other peers delivered earlier. The pin's `first_signed_seq` is raised to the
-reported value when lower, so the accepted history verifies on apply and on `ctxd rebuild`; it is
-never lowered, since that could invalidate events already stored. Once the cutoff verifies, the
-peer's recorded rejections (7.1) from that origin below it are retried at once, so history refused
-by an earlier pull or an earlier version heals on the next pull. Everything else
-unsigned stays refused: an event at or above the cutoff, an event from a bound node that reports no
-cutoff (it has never signed, or runs a version before #113), an event the peer relays for any other
-origin, and any unsigned event from a peer bound by only one of node id and key. This grants the
-peer nothing new, since it can sign any event under its own key. The raised cutoff also applies to
-that origin's unsigned events from an unbound peer, as the cutoff set at binding from stored
-history already does. A sealed pool's database gets a fresh copy of `node_keys` each time it is
-opened, so it verifies the same history. The served cutoff is read from the main database's
-`node_keys`; a first signed event written into a sealed pool is pinned only in that pool's database
-([#141](https://github.com/kennylhilljr/ctxd/issues/141)), so the served cutoff can then be later
-than the real one, which still lets only that node deliver its own unsigned events. To receive the unsigned history of a node reached only
-through a relay, bind that node directly; both nodes need this version.
 
 **Pairing is the default (#69).** `ctxd node add-peer` refuses a new peer unless it is given the
 peer's `--node-id` and `--public-key`, which `ctxd node identity` prints on that machine (the
@@ -150,22 +125,29 @@ while a later unsigned event from it is refused. `--public-key` must be the base
 of an Ed25519 key, exactly as `ctxd node identity` prints it; anything else is refused before
 anything is stored. A `--node-id` equal to this node's own id is refused too, since pinning another
 key to it would make every later signed local write fail. An active unbound peer is reported by `ctxd node add-peer`, by `ctxd sync` and at
-`ctxd server` startup (on stderr), and by the `ctxd doctor` check "peer binding"; tests:
+`ctxd server` startup (on stderr), as a warning line in `ctxd status` (#136), and by the `ctxd doctor` check "peer binding"
+(which fails while one remains); this implements RP-20 (criteria RP-AC-16 to RP-AC-20); tests:
 `test/unit/peer-binding-default.test.ts` and the two-node conformance test
 `test/conformance/sync.test.ts`, which pairs both nodes this way.
 
 Two consequences follow from 7.7 as written and are reported by `ctxd node add-peer`. A bound
-peer's own events from before it began signing are accepted from it directly, but unsigned history
-it relays for another node is refused, so a new node binds each node with unsigned history directly
-to receive that history ([#113](https://github.com/kennylhilljr/ctxd/issues/113)). And an unbound peer's signed events are refused, since no key is pinned for its origin, so
+peer's events from before it began signing are refused from it, so a new node that binds an
+existing node with unsigned history does not receive that history ([#113](https://github.com/kennylhilljr/ctxd/issues/113),
+open). And an unbound peer's signed events are refused, since no key is pinned for its origin, so
 `--insecure-unbound` works only between nodes that do not sign. The older unpaired flow is
 therefore `--insecure-unbound` on both machines with `signed_events` off on both, and is open only
 to nodes that have never signed: once a node has signed an event its key is pinned with a cutoff,
 so its later unsigned events fail verification and `ctxd rebuild` refuses them. `add-peer` offers
 the signing-off flow only to such a node and tells a node that has signed to bind its peers instead.
-A peer row with only one of the two bound is treated as key-bound. This implements RP-18 (criteria RP-AC-7 to RP-AC-12: refusal whatever the origin, record and continue, already-stored events skipped, signed relays verified, legacy peers kept, a bound peer's own pre-signing history accepted) and extends TS-12 (signed
-events with per-node keys); tests: `test/unit/sync-peer-binding.test.ts`, including property tests
+A peer row with only one of the two bound is treated as key-bound. This implements RP-18 (criteria RP-AC-7 to RP-AC-11: refusal whatever the origin, record and continue, already-stored events skipped, signed relays verified, legacy peers kept) and extends TS-12 (signed
+events with per-node keys); tests: `test/unit/sync-peer-binding.test.ts`, including a property test
 over delivery order and paging.
+
+**Security review (#110).** `security-reviewer` reviewed peer binding and pairing in this section
+against the code. Its one P2 finding, that `ctxd status` did not report an unbound peer as RP-20
+requires, is fixed in this version (#136), and the wording on key pinning is corrected above; its
+remaining P3 findings are tracked in [#137](https://github.com/kennylhilljr/ctxd/issues/137) and
+[#138](https://github.com/kennylhilljr/ctxd/issues/138).
 
 Purge retains `payload_hash`, `signature`, and `public_key` while erasing payload and prior
 content. After erasure, verification checks the Ed25519 signature over the retained hash. It cannot

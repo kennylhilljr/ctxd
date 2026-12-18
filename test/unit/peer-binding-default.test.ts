@@ -6,6 +6,7 @@ import { parse } from "smol-toml";
 import { addPeer, printIdentity } from "../../src/cli/node.js";
 import { checkPeerBinding } from "../../src/cli/doctor.js";
 import { runInit } from "../../src/cli/init.js";
+import { formatStatusDetail, gatherStatus } from "../../src/cli/status.js";
 import { runSync } from "../../src/cli/sync.js";
 import { loadConfig } from "../../src/config/config.js";
 import { FLAG_REGISTRY, isFlagOn, resolveFlags } from "../../src/config/flags.js";
@@ -69,7 +70,7 @@ function peerRow(db: ReturnType<typeof openDatabase>, name: string) {
 }
 
 describe("ctxd node add-peer binds a new peer by default (#69)", () => {
-  it("refuses a new peer without --node-id/--public-key and stores nothing (regression)", () => {
+  it("refuses a new peer without --node-id/--public-key and stores nothing (regression, RP-AC-16)", () => {
     const a = initNode("node-a");
     const errors = captureStderr();
     expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", keychain: fakeKeychain() }, a.configPath)).toBe(1);
@@ -77,7 +78,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(errors.join("\n")).toMatch(/must be key-bound.*ctxd node identity.*--insecure-unbound/s);
   });
 
-  it("adds a bound peer, pins its key with cutoff 0, and prints this node's own id and key for the other side", () => {
+  it("adds a bound peer, pins its key with cutoff 0, and prints this node's own id and key for the other side (RP-AC-17)", () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     const out: string[] = [];
@@ -89,7 +90,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(unboundPeers(a.db)).toEqual([]);
   });
 
-  it("refuses this node's own id as --node-id, so no other key is pinned to it (regression)", () => {
+  it("refuses this node's own id as --node-id, so no other key is pinned to it (regression, RP-AC-16)", () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     const errors = captureStderr();
@@ -118,7 +119,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(text).not.toContain("signed_events off");
   });
 
-  it("--insecure-unbound keeps the old unpaired flow and warns", () => {
+  it("--insecure-unbound keeps the old unpaired flow and warns (RP-AC-18)", () => {
     const a = initNode("node-a");
     const errors = captureStderr();
     expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath)).toBe(0);
@@ -127,7 +128,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(unboundPeers(a.db)).toEqual(["node-b"]);
   });
 
-  it("refuses a --public-key that is not an Ed25519 key in the printed form", () => {
+  it("refuses a --public-key that is not an Ed25519 key in the printed form (RP-AC-16)", () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     const errors = captureStderr();
@@ -170,7 +171,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(command).not.toContain("--public-key");
   });
 
-  it("refuses --insecure-unbound together with --node-id and --public-key", () => {
+  it("refuses --insecure-unbound together with --node-id and --public-key (RP-AC-18)", () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     captureStderr();
@@ -178,7 +179,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
     expect(peerRow(a.db, "node-b")).toBeUndefined();
   });
 
-  it("an existing unbound peer keeps working, is warned about on a token update, and can be bound later without a token", () => {
+  it("an existing unbound peer keeps working, is warned about on a token update, and can be bound later without a token (RP-AC-20)", () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     const keychain = fakeKeychain();
@@ -228,7 +229,7 @@ describe("ctxd node add-peer binds a new peer by default (#69)", () => {
 });
 
 describe("a new node signs its events (#69)", () => {
-  it("ctxd init turns signed_events on in the new config; the registry default stays off for existing nodes", () => {
+  it("ctxd init turns signed_events on in the new config; the registry default stays off for existing nodes (RP-AC-19)", () => {
     const a = initNode("node-a");
     const config = parse(readFileSync(a.configPath, "utf8")) as { features?: Record<string, boolean> };
     expect(config.features?.signed_events).toBe(true);
@@ -236,7 +237,7 @@ describe("a new node signs its events (#69)", () => {
     expect(FLAG_REGISTRY.find((f) => f.name === "signed_events")?.default).toBe(false);
   });
 
-  it("ctxd node identity prints the id and key another node binds, and warns when signing is off", () => {
+  it("ctxd node identity prints the id and key another node binds, and warns when signing is off (RP-AC-17)", () => {
     const a = initNode("node-a");
     const out: string[] = [];
     vi.spyOn(console, "log").mockImplementation((msg: string) => { out.push(msg); });
@@ -262,7 +263,7 @@ describe("a new node signs its events (#69)", () => {
 });
 
 describe("unbound peers are reported (#69)", () => {
-  it("ctxd doctor flags active unbound peers and ignores revoked ones", () => {
+  it("ctxd doctor flags active unbound peers and ignores revoked ones (RP-AC-20)", () => {
     const a = initNode("node-a");
     const b = initNode("node-b");
     captureStderr();
@@ -275,12 +276,43 @@ describe("unbound peers are reported (#69)", () => {
     expect(checkPeerBinding(a.db)).toMatchObject({ ok: true });
   });
 
-  it("ctxd sync warns about an unbound peer it syncs", async () => {
+  it("ctxd sync warns about an unbound peer it syncs (RP-AC-20)", async () => {
     const a = initNode("node-a");
     const errors = captureStderr();
     addPeer(a.db, "node-c", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath);
     errors.length = 0;
     await runSync(a.db, a.nodeId, undefined);
     expect(errors.join("\n")).toMatch(/warning: .*node-c.*not key-bound/);
+  });
+
+  it("ctxd status warns about an active unbound peer and not about bound or revoked ones (#136, RP-AC-20)", async () => {
+    const a = initNode("node-a");
+    const b = initNode("node-b");
+    captureStderr();
+    const offline = (async () => new Response(null, { status: 503 })) as typeof fetch;
+    addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", nodeId: b.nodeId, publicKey: b.publicKey, keychain: fakeKeychain() }, a.configPath);
+    const bound = await gatherStatus(a.db, loadConfig(a.configPath), { cwd: a.dataDir, fetchImpl: offline });
+    expect(bound.unboundPeers).toEqual([]);
+    expect(formatStatusDetail(bound)).not.toContain("not key-bound");
+
+    addPeer(a.db, "node-c", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, keychain: fakeKeychain() }, a.configPath);
+    const unbound = await gatherStatus(a.db, loadConfig(a.configPath), { cwd: a.dataDir, fetchImpl: offline });
+    expect(unbound.unboundPeers).toEqual(["node-c"]);
+    expect(formatStatusDetail(unbound)).toMatch(/^warning: peer\(s\) node-c are not key-bound.*\(see ctxd doctor\)$/m);
+
+    a.db.prepare("UPDATE peers SET revoked_at = '2026-01-01T00:00:00Z' WHERE name = 'node-c'").run();
+    expect((await gatherStatus(a.db, loadConfig(a.configPath), { cwd: a.dataDir, fetchImpl: offline })).unboundPeers).toEqual([]);
+  });
+});
+
+describe("--insecure-unbound with only one binding option", () => {
+  it("refuses --insecure-unbound with only --node-id or only --public-key, storing nothing (RP-AC-18)", () => {
+    const a = initNode("node-a");
+    const b = initNode("node-b");
+    const errors = captureStderr();
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, nodeId: b.nodeId }, a.configPath)).toBe(1);
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, publicKey: b.publicKey }, a.configPath)).toBe(1);
+    expect(peerRow(a.db, "node-b")).toBeUndefined();
+    expect(errors.join("\n")).toContain("must be supplied together");
   });
 });
