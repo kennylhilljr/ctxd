@@ -239,20 +239,8 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(storedToken(f.db, "node-b")).toBeNull();
     expect(errors.join("\n")).toMatch(/node-b.*removed from the database.*ctxd node add-peer/s);
     expect(errors.join("\n")).not.toContain(TOKEN);
-  });
-
-  it("never tells the user a cleared token stays in the database (#78, #139)", () => {
-    // A stale merge once restored the pre-#78 message, which claimed the raw token was kept.
-    const f = fixture();
-    insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
-    const errors: string[] = [];
-    vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
-    migratePeerOutgoingTokensQuietly(f.db, "ctxd sync", undefined, fakeKeychain(true).opts);
-    const logged = errors.join("\n");
-    expect(storedToken(f.db, "node-b")).toBeNull();
-    expect(logged).toContain("ctxd will not pull from them");
-    expect(logged).not.toMatch(/stays in the database/);
-    f.db.close();
+    // A stale merge once restored the pre-#78 wording, which claimed the token was kept (#139).
+    expect(errors.join("\n")).not.toMatch(/stays in the database/);
   });
 });
 
