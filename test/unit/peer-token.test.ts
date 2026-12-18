@@ -390,3 +390,27 @@ describe("ctxd sync pulls only with a token from the keychain", () => {
     f.db.close();
   });
 });
+
+describe("a token update the keychain refuses", () => {
+  it("keeps the peer's existing token reference and its secret, and exits nonzero (#78, RP-AC-14)", () => {
+    const f = fixture();
+    let failing = false;
+    const keychain = fakeKeychain(() => failing);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((msg: string) => { errors.push(msg); });
+
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+    const before = storedToken(f.db, "node-b");
+    expect(before).toMatch(/^keychain:/);
+
+    failing = true;
+    const rotated = `${TOKEN}-rotated`;
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", token: rotated, keychain: keychain.opts }, f.configPath)).toBe(1);
+    expect(storedToken(f.db, "node-b")).toBe(before);
+    expect(readPeerOutgoingToken(before, keychain.opts)).toBe(TOKEN);
+    expect(errors.join("\n")).not.toContain(rotated);
+    f.db.close();
+    expect(databaseBytes(f.dbPath)).not.toContain(rotated);
+  });
+});

@@ -304,3 +304,15 @@ describe("unbound peers are reported (#69)", () => {
     expect((await gatherStatus(a.db, loadConfig(a.configPath), { cwd: a.dataDir, fetchImpl: offline })).unboundPeers).toEqual([]);
   });
 });
+
+describe("--insecure-unbound with only one binding option", () => {
+  it("refuses --insecure-unbound with only --node-id or only --public-key, storing nothing (RP-AC-18)", () => {
+    const a = initNode("node-a");
+    const b = initNode("node-b");
+    const errors = captureStderr();
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, nodeId: b.nodeId }, a.configPath)).toBe(1);
+    expect(addPeer(a.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, publicKey: b.publicKey }, a.configPath)).toBe(1);
+    expect(peerRow(a.db, "node-b")).toBeUndefined();
+    expect(errors.join("\n")).toContain("must be supplied together");
+  });
+});
