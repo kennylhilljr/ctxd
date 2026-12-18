@@ -11,6 +11,7 @@ import { CtxdError } from "../../src/core/errors.js";
 import { openDatabase } from "../../src/store/db.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
+import { setEntryStatus } from "../../src/store/tidy.js";
 
 function freshDb(): Database.Database {
   const path = join(mkdtempSync(join(tmpdir(), "ctxd-write-")), "ctxd.db");
@@ -135,6 +136,55 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     ).toThrow(/IMMUTABLE_KIND|cannot be updated/);
   });
 
+  // KM-AC-5: a journal entry takes no operation after creation except a status change.
+  it("KM-AC-5: refuses every update to a journal entry except a status change", () => {
+    const f = setup();
+    const created = writeEntry(ctxFor(f, f.humanId), {
+      scope: "notes",
+      kind: "journal",
+      significance: "routine",
+      title: "Tests green",
+      body: "All suites pass.",
+      request_id: requestId(),
+    } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    const other = writeEntry(ctxFor(f, f.humanId), { scope: "notes", kind: "note", title: "Other", body: "x", request_id: requestId() } as never);
+    if ("held" in other) throw new Error("unexpected hold");
+
+    const attempts: Record<string, unknown>[] = [
+      { body: "Changed body." },
+      { title: "Renamed" },
+      { significance: "blocker" },
+      { tags: ["later"] },
+      { links: [{ type: "relates_to", ref: other.ref }] },
+    ];
+    for (const change of attempts) {
+      try {
+        writeEntry(ctxFor(f, f.humanId), {
+          scope: "notes",
+          kind: "journal",
+          title: "Tests green",
+          id: created.id,
+          expected_rev: created.rev,
+          request_id: requestId(),
+          ...change,
+        } as never);
+        expect.fail(`expected IMMUTABLE_KIND for ${JSON.stringify(change)}`);
+      } catch (err) {
+        expect((err as CtxdError).code, JSON.stringify(change)).toBe("IMMUTABLE_KIND");
+      }
+    }
+    const row = f.db.prepare("SELECT title, body, significance, tags, content_rev FROM entries WHERE entry_id = ?").get(created.id) as Record<string, unknown>;
+    expect(row).toEqual({ title: "Tests green", body: "All suites pass.", significance: "routine", tags: "[]", content_rev: created.rev });
+    const ops = f.db.prepare("SELECT op FROM events WHERE entry_id = ? ORDER BY hlc").all(created.id) as { op: string }[];
+    expect(ops.map((o) => o.op)).toEqual(["create"]);
+
+    // The one operation a journal entry still takes.
+    setEntryStatus(ctxFor(f, f.humanId), created.ref, "archived");
+    const after = f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string };
+    expect(after.status).toBe("archived");
+  });
+
   it("detects optimistic concurrency conflicts", () => {
     const f = setup();
     const created = writeEntry(ctxFor(f, f.humanId), {
@@ -215,6 +265,34 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     expect(rejection.code).toBe("REDACTED_SECRET");
     const count = f.db.prepare("SELECT COUNT(*) AS n FROM entries").get() as { n: number };
     expect(count.n).toBe(0);
+  });
+
+  // KM-AC-4: the rejection record holds no part of the secret, in `detail` or any other text column.
+  it("KM-AC-4: a secret rejection's record contains no part of the secret", () => {
+    const f = setup();
+    const secret = "AKIAQWERTYZXCVBNMPQR";
+    expect(() =>
+      writeEntry(ctxFor(f, f.agentId), {
+        scope: "notes",
+        kind: "note",
+        title: `Key ${secret}`,
+        body: `${secret} is our access key`,
+        tags: [secret],
+        request_id: requestId(),
+      } as never),
+    ).toThrow(CtxdError);
+    const rows = f.db.prepare("SELECT tool, code, detail FROM rejections WHERE client_id = ?").all(f.agentId) as {
+      tool: string;
+      code: string;
+      detail: string | null;
+    }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.code).toBe("REDACTED_SECRET");
+    const recorded = JSON.stringify(rows[0]);
+    // Every 4-character window of the secret, so a prefix, suffix or masked fragment also fails.
+    for (let i = 0; i + 4 <= secret.length; i++) {
+      expect(recorded, `rejection record holds "${secret.slice(i, i + 4)}"`).not.toContain(secret.slice(i, i + 4));
+    }
   });
 
   it("holds a write to a scope outside the client's pools and opens an access request", () => {

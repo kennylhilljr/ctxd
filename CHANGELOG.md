@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: knowledge model criteria asserted clause by clause ([#175](https://github.com/kennylhilljr/ctxd/issues/175))
+
+### Tests: knowledge model criteria asserted clause by clause ([#175](https://github.com/kennylhilljr/ctxd/issues/175))
+
 ### Tests: flagging and replication ([#176](https://github.com/kennylhilljr/ctxd/issues/176))
 
 New tests assert that a decision an agent flags as `wrong` leaves the next brief (only its flag signal may name it), that approving an entry on one node while another node relates a new entry to it merges with no conflict in either delivery order, and that the real puller, cut off mid-transfer by a dropped connection or a truncated response, resumes from its last completed page with no event duplicated or dropped, including when a page is re-sent after a crash before its watermark was stored. [Test plan v11](docs/test/test-plan-v11.md) marks RP-AC-2 and RP-AC-4 Covered. CH-AC-1 stays Partial: `ctxd review` lists no flags ([#225](https://github.com/kennylhilljr/ctxd/issues/225)). RP-AC-6 is now Diverges: replicated embedding events never materialize on the receiving node, and hybrid search needs a local model for the query ([#227](https://github.com/kennylhilljr/ctxd/issues/227)). Found on the way: a flag opens its signal only at the next write in the scope ([#226](https://github.com/kennylhilljr/ctxd/issues/226)).

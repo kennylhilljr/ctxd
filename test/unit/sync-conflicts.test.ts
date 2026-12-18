@@ -4,11 +4,12 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { encodeHlc, HlcClock } from "../../src/core/hlc.js";
-import { makeRev, newId } from "../../src/core/ids.js";
+import { makeRev, newId, revVersion } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { buildReviewReport, resolveEntry } from "../../src/store/review.js";
 import { flagEntry } from "../../src/store/flag.js";
+import { setEntryStatus } from "../../src/store/tidy.js";
 import { applyEvent, type WireEvent } from "../../src/sync/apply.js";
 
 /** Tests for Spec v8 7.3's concurrent apply and 7.4's conflict policies, via sync's applyEvent. */
@@ -237,5 +238,75 @@ describe("a winning conflict resolution closes open flags, like any other conten
 
     const flag = f.db.prepare("SELECT resolved FROM flags WHERE entry_id = ?").get(created.id) as { resolved: string | null };
     expect(flag.resolved).toBe("edit");
+  });
+});
+
+// KM-AC-1: the human approves a decision on one node while an agent on another node adds a
+// relation to it. Status and relations are separate parts (Spec 7.3), so both apply after sync,
+// in either delivery order, with no conflict.
+describe("status and relations are separate parts (Spec 7.3)", () => {
+  function run(order: "approve-first" | "relate-first") {
+    const f = setup();
+    const ctx = wctx(f, f.humanId);
+    const decision = writeEntry(ctx, { scope: "notes", kind: "decision", title: "Use SQLite", body: "Body.", request_id: newId() } as never) as { id: string; ref: string };
+    setEntryStatus(ctx, decision.ref, "proposed");
+    const task = writeEntry(ctx, { scope: "notes", kind: "task", title: "Add storage", body: "Body.", request_id: newId() } as never) as { ref: string };
+    const before = f.db.prepare("SELECT status_rev, relations_rev FROM entries WHERE entry_id = ?").get(decision.id) as { status_rev: string; relations_rev: string };
+
+    const approveId = newId();
+    const approve: WireEvent = {
+      eventId: approveId,
+      originNode: newId(), // node A
+      originSeq: 1,
+      hlc: hlcAt(Date.now() + 1000, f.nodeId),
+      scopeId: f.scopeId,
+      entryId: decision.id,
+      op: "resolve",
+      part: "status",
+      parentRevs: [before.status_rev],
+      rev: makeRev(revVersion(before.status_rev) + 1, approveId),
+      clientId: f.humanId,
+      sessionRef: null,
+      requestId: null,
+      requestHash: null,
+      payload: {},
+      prev: null,
+    };
+    const relateId = newId();
+    const linkId = newId();
+    const relate: WireEvent = {
+      eventId: relateId,
+      originNode: newId(), // node B, which never saw the approval
+      originSeq: 1,
+      hlc: hlcAt(Date.now() + 2000, f.nodeId),
+      scopeId: f.scopeId,
+      entryId: decision.id,
+      op: "relate",
+      part: "relations",
+      parentRevs: [],
+      rev: makeRev(revVersion(before.relations_rev) + 1, relateId),
+      clientId: f.agentId,
+      sessionRef: null,
+      requestId: null,
+      requestHash: null,
+      payload: { type: "relates_to", ref: task.ref, note: null, link_id: linkId },
+      prev: null,
+    };
+
+    const outcomes = (order === "approve-first" ? [approve, relate] : [relate, approve]).map((e) => applyEvent(f.db, e).outcome);
+    expect(outcomes).toEqual(["fast-forward", "fast-forward"]);
+
+    const row = f.db.prepare("SELECT status, approved_by, status_rev, relations_rev FROM entries WHERE entry_id = ?").get(decision.id) as Record<string, string>;
+    expect(row).toEqual({ status: "active", approved_by: f.humanId, status_rev: approve.rev, relations_rev: relate.rev });
+    const relations = f.db.prepare("SELECT link_id, type, target FROM relations WHERE entry_id = ? AND removed_event IS NULL").all(decision.id);
+    expect(relations).toEqual([{ link_id: linkId, type: "relates_to", target: task.ref }]);
+    const siblings = f.db.prepare("SELECT COUNT(*) AS n FROM entry_siblings WHERE entry_id = ?").get(decision.id) as { n: number };
+    expect(siblings.n).toBe(0);
+    expect(buildReviewReport(f.db).conflicted).toEqual([]);
+    return { status: row.status, relations: relations.length };
+  }
+
+  it("KM-AC-1: a concurrent approval and relation on one decision both apply with no conflict, in either delivery order", () => {
+    expect(run("approve-first")).toEqual(run("relate-first"));
   });
 });

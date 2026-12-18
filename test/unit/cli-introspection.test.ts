@@ -9,6 +9,7 @@ import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { printBrief } from "../../src/cli/brief.js";
 import { printHistory } from "../../src/cli/history.js";
+import { setEntryStatus } from "../../src/store/tidy.js";
 import { printShow } from "../../src/cli/show.js";
 import { printStats } from "../../src/cli/stats.js";
 import { printLs } from "../../src/cli/ls.js";
@@ -82,6 +83,37 @@ describe("ctxd history (CLI)", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain("create");
     expect(lines[1]).toContain("update");
+  });
+
+  // KM-AC-3 (every change, with its author). The machine and prior value columns are not built yet; see the test plan's KM-AC-3 row.
+  it("KM-AC-3: shows every change to an entry, each with its author", () => {
+    const f = setup();
+    const agentId = newId();
+    f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'codex@laptop', 'openai', ?, ?, ?)").run(
+      agentId,
+      f.nodeId,
+      newId(),
+      now(),
+    );
+    const notes = f.db.prepare("SELECT scope_id FROM scopes WHERE name = 'notes'").get() as { scope_id: string };
+    f.db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-dev', 'pool-dev', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-dev', ?)").run(`client:${agentId}`);
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'write')").run(notes.scope_id);
+    const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "N", body: "v1", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    const updated = writeEntry(writeCtx(f, agentId), { scope: "notes", kind: "note", title: "N2", body: "v2", id: created.id, expected_rev: created.rev, request_id: newId() } as never);
+    if ("held" in updated) throw new Error("unexpected hold");
+    setEntryStatus(writeCtx(f, f.humanId), created.ref, "archived");
+
+    printHistory(f.db, created.ref);
+    const events = f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE entry_id = ?").get(created.id) as { n: number };
+    expect(lines).toHaveLength(events.n);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/create .* by human /);
+    expect(lines[1]).toMatch(/update .* by codex@laptop /);
+    expect(lines[1]).toContain('"title":"N2"');
+    expect(lines[2]).toMatch(/status .* by human /);
+    expect(lines[2]).toContain('"status":"archived"');
   });
 });
 
