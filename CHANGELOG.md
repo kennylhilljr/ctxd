@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: a bound peer verifies sealed writes and adopts the sealed-first cutoff over `/v1/pull` ([#141](https://github.com/kennylhilljr/ctxd/issues/141))
+
+New tests show that a peer which pinned this node's main key verifies its signed sealed writes, before and after unsealed ones, and that the signing cutoff served on `/v1/pull` is the sequence of a first signed event written into a sealed pool, both before and after a later signed main write. A bound peer pulling over the real listener adopts that cutoff and accepts the unsigned history below it. The behavior itself was fixed by #134. Design: [LLD: Replication v9](docs/lld/LLD-replication-v9.md) 7.7; requirement TS-12.
+
 ### Docs: restore what the #110 merge reverted; RP-AC-12 has one meaning again ([#187](https://github.com/kennylhilljr/ctxd/issues/187))
 
 The [#110](https://github.com/kennylhilljr/ctxd/issues/110) merge was cut before #113, #134, #136, #137 and #138 and overwrote part of their docs. This restores their CHANGELOG entries below and returns [LLD: Replication v6](docs/lld/LLD-replication-v6.md), a past version, to its earlier text. #110's trace of 7.1 and 7.7 to RP-19 and RP-20, its key-pinning correction and its security review move into [LLD: Replication v9](docs/lld/LLD-replication-v9.md), built from v8 so the #113, #134 and #136 text stays. [Replication PRD v9](docs/prd/components/PRD-replication-v9.md) restores the #113 wording of RP-18, RP-AC-7 and RP-AC-12, and by the owner's decision renumbers the RP-19 and RP-20 criteria from #110 to RP-AC-13 to RP-AC-21 (old RP-AC-12 is now RP-AC-13, and so on), so each ID has one meaning. [Test plan v16](docs/test/test-plan-v16.md) maps RP-AC-12 to the #113 tests again, and the tests for RP-19 and RP-20 name the new IDs. The doc map, the Spec and the glossary point at the new versions. No code changes.

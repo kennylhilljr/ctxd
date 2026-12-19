@@ -3,18 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stringify } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sha256Hex } from "../../src/core/hash.js";
+import { startSyncServer } from "../../src/server/sync.js";
+import { pullFromPeer, type PullResponse } from "../../src/sync/pull.js";
 import type Database from "better-sqlite3";
 import { generateKeyPairSync } from "node:crypto";
 import { configSchema } from "../../src/config/config.js";
 import { run as features } from "../../src/cli/features.js";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
-import { FileEventKeyProvider } from "../../src/security/event-signatures.js";
+import { FileEventKeyProvider, pinPublicKey, signingCutoffAttestation, verifyEventSignature, verifySigningCutoff } from "../../src/security/event-signatures.js";
 import { TestKeyProvider } from "../../src/sealed/key-provider.js";
 import { SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
 import { openDatabase } from "../../src/store/db.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { writeEntry } from "../../src/store/write.js";
+import { toWireEvent, type EventRow, type WireEvent } from "../../src/sync/apply.js";
 
 /**
  * This node's signing pin is held by the main database, also for writes into a sealed pool (#134,
@@ -23,7 +27,13 @@ import { writeEntry } from "../../src/store/write.js";
  */
 
 const scratch: string[] = [];
-afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
+/** Database handles to close before their directories are removed, newest first. */
+const closers: (() => void)[] = [];
+afterEach(() => {
+  for (const close of closers.splice(0).reverse()) close();
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
 beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); vi.spyOn(console, "error").mockImplementation(() => {}); });
 
 function fixture() {
@@ -40,6 +50,7 @@ function fixture() {
   const databases = new TestDatabaseProvider();
   const keys = new TestKeyProvider();
   const store = new SealedPoolStore(db, root, keys, databases, 60);
+  closers.push(() => { if (db.open) db.close(); }, () => { if (db.open) store.lock(poolId); });
   const sealedFile = store.seal(poolId, nodeId);
   db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(sealedFile, poolId);
   const configPath = join(root, "ctxd.toml");
@@ -238,5 +249,112 @@ describe("signing pin across sealed and main databases (#134, TS-12, Spec 7.7)",
       expect(pinOf(f.db, f.nodeId)).toBeUndefined();
       expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT 1 FROM events WHERE signature IS NOT NULL").get())).toBeUndefined();
     });
+  });
+});
+
+/**
+ * A peer that pinned this node's main key verifies the node's sealed writes, and the cutoff the node
+ * serves on `/v1/pull` covers a first signed event written into a sealed pool (#141, LLD Replication
+ * v9 7.7). Before #134 a sealed write signed with a key file beside the sealed database and pinned it
+ * there only, so a bound peer refused it ("Public key changed") and the served cutoff missed it.
+ */
+describe("a peer that pinned this node's main key, for sealed writes (#141, TS-12, Spec 7.7)", () => {
+  const lastEvent = (db: Database.Database, nodeId: string) => toWireEvent(db.prepare("SELECT * FROM events WHERE origin_node = ? ORDER BY origin_seq DESC LIMIT 1").get(nodeId) as EventRow);
+  const verifyOn = (peer: Database.Database, event: WireEvent) => verifyEventSignature(peer, { ...event, schemaVersion: event.schemaVersion ?? 1 });
+  /** A peer bound to the node by its main key, as `ctxd node add-peer --node-id --public-key` pins it. */
+  const boundPeer = (nodeId: string, publicKey: string, firstSignedSeq = 0) => {
+    const peer = openDatabase(":memory:", { create: true });
+    closers.push(() => peer.close());
+    pinPublicKey(peer, nodeId, publicKey, firstSignedSeq);
+    return peer;
+  };
+
+  it("a signed sealed write verifies on a peer that pinned the node's main key, before and after an unsealed one", () => {
+    const f = fixture();
+    const peer = boundPeer(f.nodeId, rootKey(f.root, f.nodeId));
+    f.write("private-a", on());
+    const sealedFirst = f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId));
+    expect(sealedFirst.publicKey).toBe(rootKey(f.root, f.nodeId));
+    expect(() => verifyOn(peer, sealedFirst)).not.toThrow();
+    f.write("sample-app", undefined);
+    expect(() => verifyOn(peer, lastEvent(f.db, f.nodeId))).not.toThrow();
+    f.write("private-a", undefined);
+    expect(() => verifyOn(peer, f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId)))).not.toThrow();
+  });
+
+  it("the served cutoff is the sealed event's seq when the first signed event is sealed, and a bound peer accepts the unsigned history below it", () => {
+    const f = fixture();
+    f.write("sample-app", off());
+    f.write("sample-app", off());
+    const unsigned = (f.db.prepare("SELECT * FROM events WHERE origin_node = ? ORDER BY origin_seq").all(f.nodeId) as EventRow[]).map(toWireEvent);
+    f.write("private-a", on());
+    const sealed = f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId));
+    const cutoff = signingCutoffAttestation(f.db, f.nodeId);
+    expect(cutoff?.first_signed_seq).toBe(sealed.originSeq);
+    expect(cutoff!.first_signed_seq).toBeGreaterThan(Math.max(...unsigned.map((e) => e.originSeq)));
+    expect(verifySigningCutoff(rootKey(f.root, f.nodeId), f.nodeId, cutoff)).toBe(true);
+    const peer = boundPeer(f.nodeId, rootKey(f.root, f.nodeId), cutoff!.first_signed_seq);
+    for (const event of unsigned) expect(() => verifyOn(peer, event)).not.toThrow();
+    expect(() => verifyOn(peer, sealed)).not.toThrow();
+  });
+
+  it("a bound peer pulling over /v1/pull gets the sealed event's seq as the cutoff and accepts the unsigned history below it", async () => {
+    const SYNC_PORT = 18441;
+    const f = fixture();
+    f.write("sample-app", off());
+    f.write("sample-app", off());
+    const unsigned = (f.db.prepare("SELECT event_id, origin_seq FROM events WHERE origin_node = ? ORDER BY origin_seq").all(f.nodeId) as { event_id: string; origin_seq: number }[]);
+    f.write("private-a", on());
+    const sealed = f.store.withPool(f.poolId, (db) => lastEvent(db, f.nodeId));
+    const nodeKey = rootKey(f.root, f.nodeId);
+
+    // The puller: its own node row, and the node registered as a key-bound peer.
+    const target = openDatabase(":memory:", { create: true });
+    const targetId = newId();
+    target.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'node-b', 'home', ?)").run(targetId, new Date().toISOString());
+    // The fixture inserts the node, client and scope rows directly (no events), so the puller gets them the same way.
+    for (const table of ["nodes", "clients", "scopes"]) {
+      for (const row of f.db.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[]) {
+        const cols = Object.keys(row);
+        target.prepare(`INSERT OR IGNORE INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => row[c]));
+      }
+    }
+    const targetKey = new FileEventKeyProvider(":memory:").keyPair(targetId).publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    const token = newId();
+    f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id, remote_public_key) VALUES (?, 'node-b', 'http://127.0.0.1:1', 'home', ?, ?, ?, ?)")
+      .run(newId(), sha256Hex(token), new Date().toISOString(), targetId, targetKey);
+    const peerId = newId();
+    target.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, 'node-a', ?, 'home', ?, 'token', ?, ?, ?)")
+      .run(peerId, `http://127.0.0.1:${SYNC_PORT}`, newId(), new Date().toISOString(), f.nodeId, nodeKey);
+    pinPublicKey(target, f.nodeId, nodeKey, 0);
+
+    const server = await startSyncServer({ db: f.db, nodeId: f.nodeId, listen: `127.0.0.1:${SYNC_PORT}` });
+    try {
+      const served = async () => {
+        const res = await fetch(`http://127.0.0.1:${SYNC_PORT}/v1/pull`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ node: targetId, vector: {}, limit: 100 }),
+        });
+        expect(res.status).toBe(200);
+        return ((await res.json()) as PullResponse).signing;
+      };
+      const signing = await served();
+      expect(signing?.first_signed_seq).toBe(sealed.originSeq);
+      expect(verifySigningCutoff(nodeKey, f.nodeId, signing)).toBe(true);
+      // A later signed unsealed write does not move the served cutoff.
+      f.write("sample-app", on());
+      const later = await served();
+      expect(later?.first_signed_seq).toBe(sealed.originSeq);
+      expect(verifySigningCutoff(nodeKey, f.nodeId, later)).toBe(true);
+
+      await expect(pullFromPeer(target, targetId, { peerId, name: "node-a", url: `http://127.0.0.1:${SYNC_PORT}`, outgoingToken: token }))
+        .resolves.toMatchObject({ rejected: 0 });
+      for (const event of unsigned) expect(target.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.event_id)).toBeDefined();
+      expect(pinOf(target, f.nodeId)?.first_signed_seq).toBe(sealed.originSeq);
+    } finally {
+      await server.close();
+      target.close();
+    }
   });
 });
