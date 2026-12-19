@@ -66,7 +66,7 @@ function databaseBytes(dbPath: string): string {
 }
 
 describe("outgoing peer tokens are kept out of the database", () => {
-  it("add-peer with --token stores the token in the keychain and only a reference in the row (regression, RP-AC-12)", () => {
+  it("add-peer with --token stores the token in the keychain and only a reference in the row (regression, RP-AC-13)", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -82,7 +82,7 @@ describe("outgoing peer tokens are kept out of the database", () => {
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 
-  it("the add-peer update path (token supplied later) also stores only a reference (RP-AC-12)", () => {
+  it("the add-peer update path (token supplied later) also stores only a reference (RP-AC-13)", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -97,7 +97,7 @@ describe("outgoing peer tokens are kept out of the database", () => {
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 
-  it("rotating the token replaces the secret, and a rejected update leaves the old one intact (RP-AC-14)", () => {
+  it("rotating the token replaces the secret, and a rejected update leaves the old one intact (RP-AC-15)", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -124,16 +124,16 @@ describe("outgoing peer tokens are kept out of the database", () => {
     expect(keychain.store.size).toBe(0);
   });
 
-  it("a reference whose keychain secret is gone resolves to null, not to the reference itself (RP-AC-15)", () => {
+  it("a reference whose keychain secret is gone resolves to null, not to the reference itself (RP-AC-16)", () => {
     expect(readPeerOutgoingToken("keychain:peer-outgoing/missing", fakeKeychain().opts)).toBeNull();
     expect(readPeerOutgoingToken(null, fakeKeychain().opts)).toBeNull();
   });
 
-  it("never resolves a raw value to a usable token, so a peer is synced only from the keychain (#78, RP-AC-15)", () => {
+  it("never resolves a raw value to a usable token, so a peer is synced only from the keychain (#78, RP-AC-16)", () => {
     expect(readPeerOutgoingToken(TOKEN, fakeKeychain().opts)).toBeNull();
   });
 
-  it("add-peer fails closed when the keychain write fails: nothing is stored and the token is never printed (#78, RP-AC-14)", () => {
+  it("add-peer fails closed when the keychain write fails: nothing is stored and the token is never printed (#78, RP-AC-15)", () => {
     const f = fixture();
     const keychain = fakeKeychain(true);
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -162,7 +162,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
       .run(peerId, name, token, new Date().toISOString());
   }
 
-  it("moves each raw token into the keychain, leaves NULL rows alone, and is idempotent (RP-AC-13)", () => {
+  it("moves each raw token into the keychain, leaves NULL rows alone, and is idempotent (RP-AC-14)", () => {
     const f = fixture();
     const keychain = fakeKeychain();
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
@@ -181,7 +181,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 
-  it("does not overwrite a token rotated while the migration ran (RP-AC-13)", () => {
+  it("does not overwrite a token rotated while the migration ran (RP-AC-14)", () => {
     const f = fixture();
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
     const inner = fakeKeychain();
@@ -198,7 +198,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(inner.store.size).toBe(0);
   });
 
-  it("fails closed when the keychain write fails: clears the raw token, zeroes its bytes and reports the peer (#78, regression, RP-AC-13)", () => {
+  it("fails closed when the keychain write fails: clears the raw token, zeroes its bytes and reports the peer (#78, regression, RP-AC-14)", () => {
     const f = fixture();
     const keychain = fakeKeychain(true);
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
@@ -215,7 +215,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(databaseBytes(f.dbPath)).not.toContain(TOKEN);
   });
 
-  it("keeps and does not report a token rotated into the keychain while the failed move ran (#78, RP-AC-13)", () => {
+  it("keeps and does not report a token rotated into the keychain while the failed move ran (#78, RP-AC-14)", () => {
     const f = fixture();
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
     const opts: KeychainOptions = {
@@ -232,7 +232,7 @@ describe("migrating raw outgoing tokens stored by earlier versions", () => {
     expect(storedToken(f.db, "node-b")).toBe("keychain:peer-outgoing/peer-1/rotated");
   });
 
-  it("the startup step reports a cleared peer on stderr without the token and tells how to restore it (#78, RP-AC-13)", () => {
+  it("the startup step reports a cleared peer on stderr without the token and tells how to restore it (#78, RP-AC-14)", () => {
     const f = fixture();
     insertLegacyPeer(f.db, "peer-1", "node-b", TOKEN);
     const errors: string[] = [];
@@ -377,7 +377,7 @@ describe("a SQLite failure during the migration is surfaced, not only logged (#1
 });
 
 describe("migration property: any mix of legacy rows and keychain failures converges", () => {
-  it("one run leaves no raw token: each peer is a reference to its own token or cleared, with no orphan secret (#78, RP-AC-13)", () => {
+  it("one run leaves no raw token: each peer is a reference to its own token or cleared, with no orphan secret (#78, RP-AC-14)", () => {
     const f = fixture();
     const insert = f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES (?, ?, 'http://127.0.0.1:9', 'home', 'h', ?, '2026-01-01T00:00:00Z')");
     fc.assert(
@@ -411,7 +411,7 @@ describe("migration property: any mix of legacy rows and keychain failures conve
 });
 
 describe("backup images never carry a raw outgoing token", () => {
-  it("redacts a raw token the keychain migration could not move, and zeroes its bytes (RP-AC-12)", () => {
+  it("redacts a raw token the keychain migration could not move, and zeroes its bytes (RP-AC-13)", () => {
     const f = fixture();
     f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES ('peer-1', 'node-b', 'http://127.0.0.1:9', 'home', 'h', ?, '2026-01-01T00:00:00Z')").run(TOKEN);
     f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES ('peer-2', 'node-c', 'http://127.0.0.1:9', 'home', 'h', 'keychain:peer-outgoing/peer-2', '2026-01-01T00:00:00Z')").run();
@@ -454,7 +454,7 @@ describe("pending enrollment state files written by earlier versions", () => {
 });
 
 describe("ctxd sync pulls only with a token from the keychain", () => {
-  it("skips a peer whose token is missing or raw, never sends a request and exits nonzero (#78, RP-AC-15)", async () => {
+  it("skips a peer whose token is missing or raw, never sends a request and exits nonzero (#78, RP-AC-16)", async () => {
     const f = fixture();
     const now = new Date().toISOString();
     const insert = f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES (?, ?, 'http://127.0.0.1:9', 'home', 'h', ?, ?)");
@@ -476,7 +476,7 @@ describe("ctxd sync pulls only with a token from the keychain", () => {
 });
 
 describe("a token update the keychain refuses", () => {
-  it("keeps the peer's existing token reference and its secret, and exits nonzero (#78, RP-AC-14)", () => {
+  it("keeps the peer's existing token reference and its secret, and exits nonzero (#78, RP-AC-15)", () => {
     const f = fixture();
     let failing = false;
     const keychain = fakeKeychain(() => failing);

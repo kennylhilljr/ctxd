@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe("ctxd sync and an unbound peer", () => {
-  it("still pulls from an existing unbound peer, and warns about it (RP-AC-20)", async () => {
+  it("still pulls from an existing unbound peer, and warns about it (RP-AC-21)", async () => {
     const root = mkdtempSync(join(tmpdir(), "ctxd-sync-unbound-")); scratch.push(root);
     vi.spyOn(console, "log").mockImplementation(() => {});
     expect(runInit({ configPath: join(root, "config.toml"), dataDir: join(root, "data"), name: "node-a" })).toBe(0);
