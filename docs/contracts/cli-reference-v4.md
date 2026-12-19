@@ -11,7 +11,7 @@
 | **Moved from** | Spec v9 section 13; Spec v10 draft W2 (`ctxd pool approve-key-transfer`) |
 | **Supersedes** | [v3](cli-reference-v3.md); v4 spells out the `ctxd hold` subcommands and adds `ctxd hold decide` for access requests (#158, [LLD: Security and access](../lld/LLD-security-access-v2.md) 10.5.1) |
 
-Commands marked human only are refused for agent clients (access evaluation, [LLD: Security and access](../lld/LLD-security-access-v2.md) 10.5).
+Commands marked human only are refused for agent clients (access evaluation, [LLD: Security and access](../lld/LLD-security-access-v3.md) 10.5).
 
 ## 13. CLI reference
 

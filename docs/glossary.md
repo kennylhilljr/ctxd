@@ -15,7 +15,7 @@
 | Drift | Files changed under a claim that its declared write intent did not cover | [LLD: Claims](lld/LLD-claims-v2.md) 7.5.4 |
 | Entry | One unit of knowledge, with a kind, a status and independently versioned parts | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
 | Event | An immutable record of one change to one part of one entry; the event log is the source of truth | [ADR 0002](adr/0002-event-log-sync.md) |
-| Holding scope | `_hold.<client>`: where writes an agent may not place are held, `proposed`, for the owner, who promotes, discards or adopts them with `ctxd hold` | [LLD: Write path](lld/LLD-write-path-v1.md) 6, [LLD: Security and access](lld/LLD-security-access-v2.md) 10.5.1 |
+| Holding scope | `_hold.<client>`: where writes an agent may not place are held, `proposed`, for the owner, who promotes, discards or adopts them with `ctxd hold` | [LLD: Write path](lld/LLD-write-path-v1.md) 6, [LLD: Security and access](lld/LLD-security-access-v3.md) 10.5.1 |
 | HLC | Hybrid logical clock that orders events across nodes | [LLD: Data model](lld/LLD-data-model-v1.md) 5 |
 | Hook | A client lifecycle event that runs `ctxd hook <event>` | [LLD: Hooks](lld/LLD-hooks-v1.md) 9 |
 | Journal | Short, immutable records of what happened, each with a significance | [Memory and journal](prd/components/PRD-memory-journal-v2.md) |
@@ -28,7 +28,7 @@
 | Purge | The one operation that erases content and rewrites stored events, everywhere | [LLD: Context hygiene](lld/LLD-context-hygiene-v1.md) 7.6.6 |
 | Quarantine | Hiding one source's changes over a time window as a batch, for revert or release | [LLD: Context hygiene](lld/LLD-context-hygiene-v1.md) 7.6.2 |
 | Scope | A project or area of life; every entry belongs to exactly one | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
-| Sealed pool | A pool stored in a separate encrypted file whose key needs Touch ID | [LLD: Security and access](lld/LLD-security-access-v2.md) 10.6 |
+| Sealed pool | A pool stored in a separate encrypted file whose key needs Touch ID | [LLD: Security and access](lld/LLD-security-access-v3.md) 10.6 |
 | Skill | A `SKILL.md` procedure shared with every agent after the owner approves it | [Skills](prd/components/PRD-skills-v3.md) |
 | Write intent | The repository-relative path patterns a claim expects to change | [LLD: Claims](lld/LLD-claims-v2.md) 7.5.1 |
 
@@ -37,7 +37,7 @@
 | Term | Definition | Specified in |
 |---|---|---|
 | A, C, H | Section ownership tags: agent-generated, co-authored (agent drafts, owner decides), human-authored | [SDD standard](standards/spec-driven-development-v1.md) |
-| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v16.md) |
+| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v17.md) |
 | ADR | Architecture decision record: numbered once, superseded rather than versioned | [ADR template](templates/adr-template.md) |
 | Constitution | The rules every agent and document obey; in this repository, `AGENTS.md` | [AGENTS.md](../AGENTS.md) |
 | Contract | The external surface of a component (MCP tools, CLI); changes need owner approval | [contracts/](contracts/) |
