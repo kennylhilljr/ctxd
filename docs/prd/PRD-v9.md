@@ -318,7 +318,7 @@ M7 built a minimal cloud inbox, not a mirror, behind `mobile_inbox`, off by defa
 |---|---|
 | Q1 | **Resolved.** The hub is a temporary Intel MacBook Air, approaching macOS end of life, replaced later by a Mac Studio. It does not decide local embeddings in M5 after all: see Q5 and [Replication v6](components/PRD-replication-v6.md) section 2/3, [ADR 0004](../adr/0004-embeddings-replicate.md). |
 | Q2 | **Resolved.** The name stays `ctxd`, for the project and the GitHub repository. |
-| Q3 | **Resolved (D5).** Every scope is `home`; none is `local-only` until the owner marks one. |
+| Q3 | **Resolved (D5).** Every scope's replication policy is `home`, and no scope's vendor policy is `local-only` ([Trust and safety](components/PRD-trust-safety-v5.md) TQ-1), until the owner changes one. A `home` scope never reaches a roaming machine, so the owner sets a scope to `all` for it to travel. |
 | Q4 | **Resolved (D6).** Confirmed decisions always go to review; no scope auto-accepts them. |
 | Q5 | **Resolved.** A small, CPU-friendly local embedding model, computed on the daily-driver machine (not the hub) and replicated as event data; see [ADR 0004](../adr/0004-embeddings-replicate.md). Pinned in the M5 implementation to `Xenova/all-MiniLM-L6-v2` at commit `751bff37182d3f1213fa05d7196b954e230abad9`, quantized, 384 dimensions. |
 | Q6 | **Resolved (D7).** Tasks stay native; Beads does not run alongside ctxd. |
