@@ -17,7 +17,7 @@ Earlier changes are listed in [PRD v8](PRD-v8.md) and before.
 | Change | Detailed in |
 |---|---|
 | **Owner decisions recorded.** The owner accepted the default for decisions D5, D6, D7 and D9 of the [completion kickoff](../build/completion-kickoff-v1.md) section 4, for open questions Q2 to Q16 except Q7 and Q9, and for [Trust and safety](components/PRD-trust-safety-v5.md) TQ-3 ([issue 157](https://github.com/kennylhilljr/ctxd/issues/157)). D8 (Q7, Q9) is deferred until two weeks of use, with the current defaults in force | Section 13 |
-| **M7 built.** The mobile inbox (W1) is merged and ships behind `mobile_inbox`, off; deploying it is the owner's step | Section 10 |
+| **M7 built.** The mobile inbox (W1) is merged and ships behind `mobile_inbox`, off; deploying it is the owner's step | Sections 10 and 12 |
 | **Still open.** Gate 1 review of agent-drafted criteria and of the Vision v1 draft, and the scope and pool for W7 agent team memory; both are the owner's | Section 13 |
 | **Links current.** The component index points to the latest LLDs in the [doc map](../README.md), the header lists the Mobile inbox component, and the companion docs point to Spec v11 and Test plan v16 | Header, section 6.1 |
 | The non-goals in section 3 are unchanged and stand for v1 | Section 3 |
@@ -303,9 +303,9 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | Memory about me reaches cloud vendors | Memory holds only what I would put in any prompt; anything sensitive belongs in a sealed pool |
 | Mirror edits race agents' writes | Revision checks on every edit; conflicts become side files and review items, never silent overwrites |
 
-## 12. Future: mobile inbox (out of scope for v1)
+## 12. Mobile inbox (optional M7)
 
-If capturing from phone chat apps proves important, add a minimal cloud inbox, not a mirror:
+M7 built a minimal cloud inbox, not a mirror, behind `mobile_inbox`, off by default ([Mobile inbox](components/PRD-mobile-inbox-v2.md)); deploying it is the owner's step. Its shape:
 
 - **Writes only land in an inbox.** Phone chats write summaries there.
 - **The hub empties it.** The Air pulls and deletes entries over an outbound connection; nothing connects into the home network.
@@ -327,7 +327,7 @@ If capturing from phone chat apps proves important, add a minimal cloud inbox, n
 | Q9 | **Deferred (D8)** until two weeks of real use (the owner's step 8); the 120-minute lease and the current Stop hook behavior stay in force until then. |
 | Q10 | **Resolved (D9).** The minimum client versions are the ones the spec already pins: Codex `rust-v0.145.0` (SessionEnd, skills folder). No minimum is pinned for Claude Code yet; the sources-used card needs one, tracked as [Spec v11](../spec/SPEC-v11.md) open issue 8. |
 | Q11 | **Resolved.** Local-model summaries and lesson extraction are built and ship switched off; when switched on, everything they write arrives `proposed`. |
-| Q12 | **Resolved.** The initial pool layout follows the example in [Persona pools and access](components/PRD-pools-access-v4.md) section 4: its pools, scopes, levels and members. Replication follows Q3 (every scope `home`), not the example's `replication all`; vendor policies are as in the example. The real scope and pool names live only in ctxd's local data. |
+| Q12 | **Resolved.** The initial pool layout follows the example in [Persona pools and access](components/PRD-pools-access-v4.md) section 4: its pools, scopes, levels and members. Each scope's replication and vendor policy follow Q3, which overrides the example's policy column. The real scope and pool names live only in ctxd's local data. |
 | Q13 | **Resolved.** No automatic quarantine: repeated redaction rejections or flags from one agent do not quarantine it ([Context hygiene](components/PRD-context-hygiene-v3.md) HQ2-2). This closes [Spec v11](../spec/SPEC-v11.md) open issue 11. |
 | Q14 | **Resolved.** One Markdown mirror tree ([Filesystem view](components/PRD-filesystem-view-v3.md) FQ-1). |
 | Q15 | **Resolved.** Keep every journal entry; monthly digests of old routine entries may come later ([Memory and journal](components/PRD-memory-journal-v2.md) MQ-2). |
