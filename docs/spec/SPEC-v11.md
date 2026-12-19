@@ -20,6 +20,7 @@ Earlier changes are listed in [Spec v10](SPEC-v10.md), [v9](SPEC-v9.md) and befo
 | **Client facts confirmed.** 1 (hook input fields and the stop-hook-active signal), 2 (Codex PostCompact output), 9 (Codex hook timeouts) and 13 (stdio MCP server working directory) are marked resolved, citing the Codex source at `rust-v0.145.0` and the Claude Code documentation as read on 2026-12-18 (latest release then 2.1.352) | Section 16 |
 | **Corrections the confirmed facts require.** Codex sends `source` on SessionStart and `stop_hook_active` on Stop, which the Codex adapter does not read yet; Codex skips `async` hooks other than SessionEnd instead of running them synchronously, and its default timeout is 600 seconds, not about 1 second. The hooks LLD and the Codex adapter are corrected in #232, after the hooks LLD version in flight lands | Section 16 (items 1, 2, 9) |
 | **Launcher working directory confirmed.** The `(verify)` note in 8.4 step 1 is replaced by the confirmed behavior of both clients | [LLD: MCP server](../lld/LLD-mcp-server-v3.md) 8.4 |
+| **Owner decisions recorded.** 5 (Beads) and 11 (automatic quarantine) are marked resolved by the owner's decisions in [PRD v9](../prd/PRD-v9.md) (#157), and "Implements" now names PRD v9 | Section 16, header |
 | **Routing links follow the map.** The section table and traceability rows now name the Operations and CLI reference versions the documentation map lists | "How this spec is organized" below |
 
 ## How this spec is organized

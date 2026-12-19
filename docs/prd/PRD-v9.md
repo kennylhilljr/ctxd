@@ -6,6 +6,7 @@
 | **Owner** | Kenny Hill |
 | **Date** | 2026-12-18 |
 | **Supersedes** | [PRD v8](PRD-v8.md) |
+| **Parent** | [Vision v1](../vision/vision-v1.md) (draft for the owner's review) |
 | **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v8.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md), [Mobile inbox](components/PRD-mobile-inbox-v2.md) |
 | **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v11](../spec/SPEC-v11.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v14](../test/test-plan-v14.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
@@ -315,7 +316,7 @@ If capturing from phone chat apps proves important, add a minimal cloud inbox, n
 
 | # | Question |
 |---|---|
-| Q1 | **Resolved.** The hub is a temporary Intel MacBook Air, approaching macOS end of life, replaced later by a Mac Studio. It does not decide local embeddings in M5 after all: see Q5 and [Replication v5](components/PRD-replication-v6.md) section 2/3, [ADR 0004](../adr/0004-embeddings-replicate.md). |
+| Q1 | **Resolved.** The hub is a temporary Intel MacBook Air, approaching macOS end of life, replaced later by a Mac Studio. It does not decide local embeddings in M5 after all: see Q5 and [Replication v6](components/PRD-replication-v6.md) section 2/3, [ADR 0004](../adr/0004-embeddings-replicate.md). |
 | Q2 | **Resolved.** The name stays `ctxd`, for the project and the GitHub repository. |
 | Q3 | **Resolved (D5).** Every scope is `home`; none is `local-only` until the owner marks one. |
 | Q4 | **Resolved (D6).** Confirmed decisions always go to review; no scope auto-accepts them. |
@@ -325,7 +326,7 @@ If capturing from phone chat apps proves important, add a minimal cloud inbox, n
 | Q8 | **Resolved (D7).** ctxd stays independent of coordinate-agents; no integration is built. |
 | Q9 | **Deferred (D8)** until two weeks of real use (the owner's step 8); the 120-minute lease and the current Stop hook behavior stay in force until then. |
 | Q10 | **Resolved (D9).** The minimum client versions are the ones the spec already pins: Codex `rust-v0.145.0` (SessionEnd, skills folder). No minimum is pinned for Claude Code yet; the sources-used card needs one, tracked as [Spec v11](../spec/SPEC-v11.md) open issue 8. |
-| Q11 | **Resolved.** Local-model summaries and lesson extraction may be built but ship switched off; when switched on, everything they write arrives `proposed`. |
+| Q11 | **Resolved.** Local-model summaries and lesson extraction are built and ship switched off; when switched on, everything they write arrives `proposed`. |
 | Q12 | **Resolved.** The initial pool layout follows the example in [Persona pools and access](components/PRD-pools-access-v4.md) section 4: its pools, scopes, levels and members. Replication follows Q3 (every scope `home`), not the example's `replication all`; vendor policies are as in the example. The real scope and pool names live only in ctxd's local data. |
 | Q13 | **Resolved.** No automatic quarantine: repeated redaction rejections or flags from one agent do not quarantine it ([Context hygiene](components/PRD-context-hygiene-v3.md) HQ2-2). This closes [Spec v11](../spec/SPEC-v11.md) open issue 11. |
 | Q14 | **Resolved.** One Markdown mirror tree ([Filesystem view](components/PRD-filesystem-view-v3.md) FQ-1). |
@@ -335,7 +336,7 @@ If capturing from phone chat apps proves important, add a minimal cloud inbox, n
 | Q17 | **Open, the owner's.** Gate 1: approve or revise the acceptance criteria agents drafted (each marked "pending the owner's approval at Gate 1", for example PA-20 and PA-AC-13) and the [Vision v1](../vision/vision-v1.md) draft. |
 | Q18 | **Open, the owner's.** W7 agent team memory ([W7 plan](../build/W7-plan-v1.md) item 1): the scope and pool it writes to, set in local data only, with agents limited to `propose`. No ctxd code is needed. |
 
-The owner decided Q2 to Q16 (except Q7 and Q9, deferred under D8) and TQ-3 in [issue 157](https://github.com/kennylhilljr/ctxd/issues/157), accepting the default the [completion kickoff](../build/completion-kickoff-v1.md) section 4 lists for each. Component PRDs keep their open-question rows (HQ2-2, FQ-1, MQ-2, SQ-1, TQ-3) until their next versions; this table is authoritative.
+The owner decided Q2 to Q16 (except Q7 and Q9, deferred under D8) and TQ-3 in [issue 157](https://github.com/kennylhilljr/ctxd/issues/157), accepting the default listed for each: the [completion kickoff](../build/completion-kickoff-v1.md) section 4 gives the defaults for D5 to D9 (Q3, Q4, Q6 to Q10), and issue 157 gives the rest (Q2, Q11 to Q16, TQ-3). Component PRDs keep their open-question rows (HQ2-2, FQ-1, MQ-2, SQ-1, TQ-3) until their next versions; this table is authoritative.
 
 ## Appendix A: references
 
