@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Docs: PRD v9 records the owner's decisions after M7 ([#157](https://github.com/kennylhilljr/ctxd/issues/157))
 
-[PRD v9](docs/prd/PRD-v9.md) section 13 records the owner's answers: the default for D5, D6, D7 and D9 of the [completion kickoff](docs/build/completion-kickoff-v1.md), for open questions Q2 to Q16 except Q7 and Q9, and for TQ-3; D8 (nudge thresholds and claim lease, Q7 and Q9) is deferred until two weeks of use, with the current defaults in force. Section 10 marks M7 as built behind `mobile_inbox`, off. Gate 1 review and the W7 team memory scope stay open for the owner as Q17 and Q18. The doc map, `README.md` and the [Spec v11](docs/spec/SPEC-v11.md) "Implements" link now point to PRD v9. No behavior changes.
+[PRD v9](docs/prd/PRD-v9.md) section 13 records the owner's answers: the default for D5, D6, D7 and D9 of the [completion kickoff](docs/build/completion-kickoff-v1.md), for open questions Q2 to Q16 except Q7 and Q9, and for TQ-3; D8 (nudge thresholds and claim lease, Q7 and Q9) is deferred until two weeks of use, with the current defaults in force. Section 10 marks M7 as built behind `mobile_inbox`, off. Gate 1 review and the W7 team memory scope stay open for the owner as Q17 and Q18. The doc map, `README.md` and the [Spec v11](docs/spec/SPEC-v11.md) "Implements" link now point to PRD v9, and Spec v11 marks open issues 5 (Beads) and 11 (automatic quarantine) resolved by these decisions. No behavior changes.
 
 ### Key helper: store action, key on stdin, rekey staging ids ([#143](https://github.com/kennylhilljr/ctxd/issues/143))
 
