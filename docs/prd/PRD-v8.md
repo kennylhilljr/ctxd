@@ -6,7 +6,7 @@
 | **Owner** | Kenny Hill |
 | **Date** | 2026-10-20 |
 | **Supersedes** | [PRD v7](PRD-v7.md) |
-| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v9.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md) |
+| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v8.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md) |
 | **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v10](../spec/SPEC-v10.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v1](../test/test-plan-v1.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
 ## Changes in v8
@@ -129,12 +129,12 @@ This parent PRD sets the product's goals, scope and cross-cutting requirements. 
 | [Claims and write intent](components/PRD-claims-v4.md) | Task claims, write intent, overlap policy, drift audit, stale-claim takeover, claim liveness | FR-17, FR-23 to FR-26 | CL- | 4, 7.4, 7.5, 8.2 | [Claims](../lld/LLD-claims-v1.md) |
 | [Trust and safety](components/PRD-trust-safety-v5.md) | Sanitization, capture filters, bypass, path guard, provenance, review queue and remembered approvals, tokens, vendor policy, network exposure, data at rest | FR-11, FR-12, FR-18, FR-21 | TS- | 6, 6.1, 9.9, 10 | [Write path](../lld/LLD-write-path-v1.md), [Security and access](../lld/LLD-security-access-v1.md) |
 | [Context hygiene](components/PRD-context-hygiene-v3.md) | Cleaning bad context: flag, quarantine and revert by source, scope rollback, purge, review-by dates, tidy | FR-37 to FR-41 | CH- | 4, 7.6, 8.2, 11, 13 | [Context hygiene](../lld/LLD-context-hygiene-v1.md) |
-| [Replication and offline work](components/PRD-replication-v9.md) | Per-machine replicas, scope replication, sync over Tailscale, per-part conflicts, idempotent retries, hub migration | FR-4, FR-13 to FR-15 | RP- | 4, 5, 7, 12 | [Replication](../lld/LLD-replication-v9.md) |
+| [Replication and offline work](components/PRD-replication-v8.md) | Per-machine replicas, scope replication, sync over Tailscale, per-part conflicts, idempotent retries, hub migration | FR-4, FR-13 to FR-15 | RP- | 4, 5, 7, 12 | [Replication](../lld/LLD-replication-v6.md) |
 | [Briefs and search](components/PRD-briefs-search-v5.md) | Detail tiers, brief contents and caps (including open signals, the skill catalog and journal highlights), lessons, interrupted-work wording, search scope and filters, tool footprint, agent ergonomics, semantic search | FR-2, FR-5, FR-6, FR-20, FR-56 | BS- | 8.2, 8.5, 11 | [Briefs and search](../lld/LLD-briefs-search-v1.md), [MCP tools contract](../contracts/mcp-tools-v1.md) |
 | [Filesystem view](components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing for agents and me, the editable Markdown mirror, import | FR-19, FR-43 to FR-45 | FS- | 4.2, 8.2, 12.1, 13 | [Data model](../lld/LLD-data-model-v1.md) 4.2, [Operations](../lld/LLD-operations-v2.md) 12.1 |
 | [Skills](components/PRD-skills-v3.md) | Shared, versioned, approved procedures; the skill catalog; native sync into Claude Code and Codex | FR-46 to FR-49 | SK- | 4.3, 6, 10.4, 11.1, 12.2, 13 | [Operations](../lld/LLD-operations-v2.md) 12.2, [Data model](../lld/LLD-data-model-v1.md) 4.3 |
 | [Memory and journal](components/PRD-memory-journal-v2.md) | Preferences and the `_me` layout; the journal, digests and time queries; open signals; importance; causal links | FR-50 to FR-55 | MJ- | 4.1, 4.3, 9.2, 11.1 to 11.5, 13 | [Briefs and search](../lld/LLD-briefs-search-v1.md), [Data model](../lld/LLD-data-model-v1.md) 4.3 |
-| [Feature flags](components/PRD-feature-flags-v4.md) | Switching optional behavior off per machine: the registry, layers (default, config, environment), live reload, safety rules, the flag list | FR-57; NFR-11 | FF- | 3.1, 7.7, 13 | [Configuration](../lld/LLD-configuration-v3.md) 3.1, [Replication](../lld/LLD-replication-v9.md) 7.7 |
+| [Feature flags](components/PRD-feature-flags-v4.md) | Switching optional behavior off per machine: the registry, layers (default, config, environment), live reload, safety rules, the flag list | FR-57; NFR-11 | FF- | 3.1, 7.7, 13 | [Configuration](../lld/LLD-configuration-v3.md) 3.1, [Replication](../lld/LLD-replication-v6.md) 7.7 |
 | [Mobile inbox](components/PRD-mobile-inbox-v2.md) | Optional M7: capture from phone assistants through an outbound-only cloud inbox (section 12) | FR-22 | MI- | 17 | [Mobile inbox](../lld/LLD-mobile-inbox-v1.md) |
 
 Each component PRD lists its parent, its siblings and the spec sections that implement it. When a component changes, it gets a new numbered version, and this table is updated in the next parent version.
@@ -178,7 +178,7 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | FR-1 | Store typed entries in scopes, with versions, tags, links and provenance (client, session, node, time) | P0 | [Knowledge](components/PRD-knowledge-model-v4.md) |
 | FR-2 | MCP tools: `context_brief`, `context_search`, `context_get`, `context_write`, `context_handoff`, `context_flag`, `context_claim` | P0 | [Briefs](components/PRD-briefs-search-v5.md) |
 | FR-3 | Optimistic concurrency: writes to an existing entry require `expected_rev`; mismatches return the current revision, never overwrite | P0 | [Knowledge](components/PRD-knowledge-model-v4.md) |
-| FR-4 | Idempotent writes via a client-supplied `request_id` with an input fingerprint; reusing an id with different input is refused | P0 | [Replication](components/PRD-replication-v9.md) |
+| FR-4 | Idempotent writes via a client-supplied `request_id` with an input fingerprint; reusing an id with different input is refused | P0 | [Replication](components/PRD-replication-v8.md) |
 | FR-5 | Budgeted briefs at `micro`, `normal`, `full`, assembled deterministically (no model call) | P0 | [Briefs](components/PRD-briefs-search-v5.md) |
 | FR-6 | Full-text search (SQLite FTS5) with ranking by relevance, recency and kind | P0 | [Briefs](components/PRD-briefs-search-v5.md) |
 | FR-7 | `ctxd hook <event>` CLI for Claude Code and Codex hook events (Hooks section 7) | P0 | [Hooks](components/PRD-hooks-v6.md) |
@@ -187,9 +187,9 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | FR-10 | Per-client tokens; every write attributed; tokens revocable | P0 | [Pools](components/PRD-pools-access-v4.md) |
 | FR-11 | Review queue: `proposed` entries listed, approved, edited or rejected via `ctxd review` | P0 | [Trust](components/PRD-trust-safety-v5.md) |
 | FR-12 | Redaction on write: strip `<private>` blocks; strip invisible and bidirectional control characters; reject likely secrets in agent writes; redact in place in mechanical hook captures; sanitize before truncating | P0 | [Trust](components/PRD-trust-safety-v5.md) |
-| FR-13 | Multi-node replication over Tailscale with offline operation and convergence | P1 | [Replication](components/PRD-replication-v9.md) |
-| FR-14 | Conflict policies by kind (spec section 7); conflicted entries surfaced in review | P1 | [Replication](components/PRD-replication-v9.md) |
-| FR-15 | Scope replication policies (`all`, `home`, `local`) enforced during sync | P1 | [Replication](components/PRD-replication-v9.md) |
+| FR-13 | Multi-node replication over Tailscale with offline operation and convergence | P1 | [Replication](components/PRD-replication-v8.md) |
+| FR-14 | Conflict policies by kind (spec section 7); conflicted entries surfaced in review | P1 | [Replication](components/PRD-replication-v8.md) |
+| FR-15 | Scope replication policies (`all`, `home`, `local`) enforced during sync | P1 | [Replication](components/PRD-replication-v8.md) |
 | FR-16 | Scope vendor policy (`any`, `local-only`) enforced per client on every read | P1 | [Pools](components/PRD-pools-access-v4.md) |
 | FR-17 | Leases on tasks with expiry; tentative claims while offline; deterministic tie-break on merge | P1 | [Claims](components/PRD-claims-v4.md) |
 | FR-18 | Encrypted backups (local, optionally copied to Google Drive as ciphertext) | P1 | [Trust](components/PRD-trust-safety-v5.md) |
@@ -460,7 +460,7 @@ DataHub's [context management platform post](https://datahub.com/blog/best-conte
 | 1. Breadth of ingestion | Not a goal; ctxd stores curated knowledge and pointers, not a data estate |
 | 2. Metadata and semantic foundation | Typed kinds, parts, relations ([Knowledge model](components/PRD-knowledge-model-v4.md)) |
 | 3. Expert-validated context | Proposed status and the review queue ([Trust and safety](components/PRD-trust-safety-v5.md)) |
-| 4. Freshness through events | Hooks write at session boundaries; event-log sync ([Hooks](components/PRD-hooks-v6.md), [Replication](components/PRD-replication-v9.md)) |
+| 4. Freshness through events | Hooks write at session boundaries; event-log sync ([Hooks](components/PRD-hooks-v6.md), [Replication](components/PRD-replication-v8.md)) |
 | 5. Shareability across agents | Every MCP client, with hooks for Claude Code and Codex |
 | 6. Activation beyond MCP | Hooks, CLI, Desktop project instructions |
 | 7. Provenance, versioning, auditability | Per-client provenance, full history with prior values |
