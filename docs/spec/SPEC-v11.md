@@ -8,7 +8,7 @@
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
 | **Implements** | [PRD v8](../prd/PRD-v8.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v10](SPEC-v10.md) |
-| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v14](../test/test-plan-v15.md) |
+| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v15](../test/test-plan-v15.md) |
 
 ## Changes in v11
 

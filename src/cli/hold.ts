@@ -1,5 +1,5 @@
 /**
- * `ctxd hold` (LLD security and access v2, 10.5.1; CLI reference v3): holding scopes and access
+ * `ctxd hold` (LLD security and access v2, 10.5.1; CLI reference v4): holding scopes and access
  * requests, human only. The CLI always acts as the human client; src/store/hold.ts refuses any
  * other client, so the same operations can never be reached by an agent.
  *
