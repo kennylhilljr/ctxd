@@ -29,6 +29,7 @@ import { applyEvent } from "./materialize.js";
 import { loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
+import { listAccessRequests, type AccessRequestView } from "./hold.js";
 
 export interface ReviewRule {
   kind: string;
@@ -81,6 +82,8 @@ export interface ReviewReport {
   rejections: RejectionSummary[];
   mirror_conflicts: { path: string; ref: string; reason: string; at: string }[];
   archive_requests: { path: string; ref: string; at: string }[];
+  /** Open access requests (PA-14), decided with `ctxd hold decide`. */
+  access_requests: AccessRequestView[];
 }
 
 function mirrorConflicts(db: Database.Database): ReviewReport["mirror_conflicts"] {
@@ -216,6 +219,7 @@ export function buildReviewReport(db: Database.Database, rejectionWindowDays = 7
     rejections: rejectionSummary(db, rejectionWindowDays),
     mirror_conflicts: mirrorConflicts(db),
     archive_requests: archiveRequests(db),
+    access_requests: listAccessRequests(db),
   };
 }
 

@@ -11,6 +11,7 @@ import { run as runClientCommand } from "./client.js";
 import { run as runScopeCommand } from "./scope.js";
 import { run as runPoolCommand } from "./pool.js";
 import { run as runGrantCommand } from "./grant.js";
+import { run as runHoldCommand } from "./hold.js";
 import { run as runAccessCommand } from "./access.js";
 import { run as runPersonaCommand } from "./persona.js";
 import { run as runServerCommand } from "./server.js";
@@ -61,6 +62,7 @@ const COMMAND_RUNNERS: Record<string, (argv: string[]) => number | Promise<numbe
   scope: runScopeCommand,
   pool: runPoolCommand,
   grant: runGrantCommand,
+  hold: runHoldCommand,
   access: runAccessCommand,
   persona: runPersonaCommand,
   server: runServerCommand,
@@ -116,6 +118,7 @@ const COMMANDS: Record<string, { milestone: string; summary: string }> = {
   client: { milestone: "M1", summary: "Manage client tokens" },
   grant: { milestone: "M1", summary: "Temporary grant: ctxd grant <client> <scope> --level <l> --for <duration>" },
   access: { milestone: "M1", summary: "Effective access per scope and the reason for each" },
+  hold: { milestone: "M2", summary: "Holding scopes and access requests: list, show, promote, discard, adopt, decide" },
   node: { milestone: "M3", summary: "Manage peers" },
   sync: { milestone: "M3", summary: "Pull from peers now" },
   brief: { milestone: "M1", summary: "Print a brief for a scope" },

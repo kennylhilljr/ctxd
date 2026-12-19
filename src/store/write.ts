@@ -3,7 +3,7 @@ import { allocateOriginSeq } from "./origin-seq.js";
 import type { z } from "zod";
 import type { contextWriteInput } from "../tools/schemas.js";
 import { accessLevel, atLeast, decideWrite, effectiveVendorPolicy, type ClientInfo } from "../access/level.js";
-import { makeRev, newId, revVersion } from "../core/ids.js";
+import { deterministicId, makeRev, newId, revVersion } from "../core/ids.js";
 import type { HlcClock } from "../core/hlc.js";
 import { nowIso } from "../core/time.js";
 import { ALWAYS_REVIEWED_KINDS, defaultAgentStatus, IMMUTABLE_KINDS, type EntryOrigin, type Kind, type Status } from "../core/kinds.js";
@@ -11,10 +11,11 @@ import { isFlagOn } from "../config/flags.js";
 import { CtxdError } from "../core/errors.js";
 import { sanitizeAgentText } from "../security/redact.js";
 import { parseSkill } from "../skills/skillmd.js";
-import { slugify } from "../fsview/paths.js";
+import { isValidScopeName, slugify } from "../fsview/paths.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { applyEvent } from "./materialize.js";
+import { appendAclEvent } from "./acl.js";
 import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadScopeById } from "./snapshot.js";
 import { syncSignalsForScope } from "../journal/sync.js";
 import { signStoredEvent } from "../security/event-signatures.js";
@@ -64,7 +65,7 @@ const REVIEW_AFTER_DAYS: Readonly<Partial<Record<Kind, number>>> = {
 };
 
 /** `review_after` is set at creation from the table above, as an ISO date; SPEC 7.6.7. */
-function defaultReviewAfter(kind: Kind, createdAtMs: number): string | null {
+export function defaultReviewAfter(kind: Kind, createdAtMs: number): string | null {
   const days = REVIEW_AFTER_DAYS[kind];
   return days === undefined ? null : new Date(createdAtMs + days * 86_400_000).toISOString().slice(0, 10);
 }
@@ -450,7 +451,7 @@ function resolveEntry(
   return { id: row.entry_id, kind: row.kind, status: row.status, statusRev: row.status_rev, scopeId: row.scope_id, scopeName: scope.name };
 }
 
-interface EventSpec {
+export interface EventSpec {
   scopeId: string;
   entryId: string;
   op: string;
@@ -464,7 +465,7 @@ interface EventSpec {
 }
 
 /** Allocates origin_seq once per transaction instead of re-querying MAX(origin_seq) per event. */
-function seqAllocator(db: Database.Database, nodeId: string): () => number {
+export function seqAllocator(db: Database.Database, nodeId: string): () => number {
   let next = nextOriginSeq(db, nodeId);
   return () => next++;
 }
@@ -480,8 +481,8 @@ function appendPrimaryEvent(db: Database.Database, ctx: WriteContext, input: Inp
   insertEvent(db, ctx, spec, input.session ?? null, input.request_id, hash, allocSeq);
 }
 
-/** A secondary event from the same write (a supersede side-effect or a link): no request_id of its own. */
-function appendSideEvent(db: Database.Database, ctx: WriteContext, allocSeq: () => number, spec: EventSpec): void {
+/** A secondary event from the same write (a supersede side-effect or a link), or a human CLI action (src/store/hold.ts): no request_id of its own. */
+export function appendSideEvent(db: Database.Database, ctx: WriteContext, allocSeq: () => number, spec: EventSpec): void {
   insertEvent(db, ctx, spec, null, null, null, allocSeq);
 }
 
@@ -532,10 +533,26 @@ function performHeldWrite(
   const result = db.transaction(() => {
     let holding = loadScopeByName(db, holdingName);
     if (!holding) {
-      const holdingId = newId();
-      db.prepare(
-        "INSERT INTO scopes (scope_id, name, kind, owner, replication, vendor_policy, created_at) VALUES (?, ?, 'hold', ?, 'home', 'any', ?)",
-      ).run(holdingId, holdingName, client.id, nowIso());
+      if (isValidScopeName(holdingName)) {
+        // A `scope_create` acl event (LLD security and access v2, 10.5.1), not a direct insert, so
+        // the holding scope exists on the home nodes its entries replicate to (PA-13); without it
+        // a home peer had no scope row for the held entries. The id is derived from the name, as
+        // for every other scope, so two nodes holding for the same agent agree on it.
+        appendAclEvent(ctx, deterministicId("scope", holdingName), {
+          action: "scope_create",
+          name: holdingName,
+          kind: "hold",
+          owner: client.id,
+          replication: "home",
+          vendor_policy: "any",
+        });
+      } else {
+        // A client name outside the scope-name grammar cannot travel in a scope_create event
+        // (materialize.ts refuses it), so this holding scope stays local, as before 10.5.1.
+        db.prepare(
+          "INSERT INTO scopes (scope_id, name, kind, owner, replication, vendor_policy, created_at) VALUES (?, ?, 'hold', ?, 'home', 'any', ?)",
+        ).run(newId(), holdingName, client.id, nowIso());
+      }
       holding = loadScopeByName(db, holdingName)!;
     }
 

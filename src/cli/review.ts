@@ -15,6 +15,7 @@ import { buildReviewReport, addRule, listRules, removeRule, resolveEntry, type R
 import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
 import { scheduleSkillSync } from "../skills/sync.js";
+import { formatRequest } from "./hold.js";
 
 function printReport(report: ReviewReport): void {
   const counts = [
@@ -26,6 +27,7 @@ function printReport(report: ReviewReport): void {
     `${report.takeovers.length} takeover(s)`,
     `${report.mirror_conflicts.length} mirror conflict(s)`,
     `${report.archive_requests.length} archive request(s)`,
+    `${report.access_requests.length} access request(s)`,
   ].join(", ");
   console.log(`ctxd review: ${counts}`);
 
@@ -56,6 +58,10 @@ function printReport(report: ReviewReport): void {
   if (report.rejections.length) {
     console.log("\nRejections (last 7 days):");
     for (const r of report.rejections) console.log(`  ${r.client}: ${r.count} ${r.code}${r.scope ? ` on ${r.scope}` : ""}`);
+  }
+  if (report.access_requests.length) {
+    console.log("\nAccess requests (ctxd hold decide <request> allow|grant|pool|deny):");
+    for (const r of report.access_requests) console.log(formatRequest(r));
   }
   if (report.mirror_conflicts.length) {
     console.log("\nMirror conflicts:");
