@@ -37,7 +37,7 @@ flowchart TB
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v11](spec/SPEC-v11.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
 | L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v4](contracts/cli-reference-v4.md) | A, human review at Gate 3 | `component-designer` |
-| L4 Test plan | `test/test-plan-vN.md` | [Test plan v16](test/test-plan-v16.md) | A | `test-architect` |
+| L4 Test plan | `test/test-plan-vN.md` | [Test plan v17](test/test-plan-v17.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
 
@@ -48,6 +48,7 @@ Beside the stack:
 | Research and prior art | `research/<topic>-vN.md` | [Prior art v4](research/prior-art-v4.md) | A (`analyst`) |
 | Decisions | `adr/NNNN-<decision>.md`, numbered once, superseded never versioned | [0001](adr/0001-local-first-replicated-store.md), [0002](adr/0002-event-log-sync.md), [0003](adr/0003-no-public-endpoint.md), [0004](adr/0004-embeddings-replicate.md) | C (`architect` drafts, the owner decides) |
 | Runbooks | `runbooks/<task>-vN.md` | [Hub migration v1](runbooks/hub-migration-v1.md), [Mobile inbox deployment v1](runbooks/mobile-inbox-deploy-v1.md) | A (`sre`) |
+| Build guides | `build/<tool>-build-vN.md` | [Key helper build v2](build/ctxd-keyhelper-build-v2.md) | A (`sre`) |
 | Templates | `templates/<artifact>-template.md`, one per artifact, each section tagged H, C or A with its persona | [templates/](templates/) | H (the owner approves the sections) |
 | Standards | `standards/<topic>-vN.md` | [Spec-driven development v1](standards/spec-driven-development-v1.md), [Agent personas v1](standards/agent-personas-v1.md) | H |
 | Glossary | [glossary.md](glossary.md) | current | A (`product-writer`, `doc-steward`) |
@@ -58,10 +59,10 @@ Beside the stack:
 | Component | PRD (latest) | Requirement IDs | Criteria IDs | LLD (latest) |
 |---|---|---|---|---|
 | Knowledge model | [v4](prd/components/PRD-knowledge-model-v4.md) | KM-1 to KM-17 | KM-AC-n | [Data model v1](lld/LLD-data-model-v1.md), [Write path v1](lld/LLD-write-path-v1.md) |
-| Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v2](lld/LLD-security-access-v2.md), [MCP server v3](lld/LLD-mcp-server-v3.md) |
+| Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v3](lld/LLD-security-access-v3.md), [MCP server v3](lld/LLD-mcp-server-v3.md) |
 | Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v1](lld/LLD-hooks-v1.md) |
 | Claims and write intent | [v4](prd/components/PRD-claims-v4.md) | CL-1 to CL-14 | CL-AC-n | [Claims v2](lld/LLD-claims-v2.md) |
-| Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v2](lld/LLD-security-access-v2.md), [Replication v9](lld/LLD-replication-v9.md) 7.7 |
+| Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v3](lld/LLD-security-access-v3.md), [Replication v9](lld/LLD-replication-v9.md) 7.7 |
 | Context hygiene | [v3](prd/components/PRD-context-hygiene-v3.md) | CH-1 to CH-12 | CH-AC-n | [Context hygiene v1](lld/LLD-context-hygiene-v1.md) |
 | Replication and offline work | [v9](prd/components/PRD-replication-v9.md) | RP-1 to RP-20 | RP-AC-n | [Replication v9](lld/LLD-replication-v9.md) |
 | Briefs and search | [v5](prd/components/PRD-briefs-search-v5.md) | BS-1 to BS-20 | BS-AC-n | [Briefs and search v1](lld/LLD-briefs-search-v1.md), [MCP tools v1](contracts/mcp-tools-v1.md) |

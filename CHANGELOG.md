@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Key helper: store action, key on stdin, rekey staging ids ([#143](https://github.com/kennylhilljr/ctxd/issues/143))
+
+The key helper gains a `store` action that reads a base64 32-byte key on stdin, never argv, so sealed key transfer and key rotation can write a key on a real Mac. Every stored key is a fresh Keychain item with user-presence access control: a duplicate is deleted and added again, never updated in place, so a pre-existing weaker item cannot keep a transferred key. The helper source is compiled in the test suite, and its pre-Keychain rejection paths are exercised. The pool id check accepts the rekey staging id. The [build guide](docs/build/ctxd-keyhelper-build-v2.md) moves to v2, [LLD: Security and access v3](docs/lld/LLD-security-access-v3.md) specifies `store`, and [test plan v17](docs/test/test-plan-v17.md) maps the new tests to PA-AC-7 and PA-AC-13.
+
 ### Tests: a bound peer verifies sealed writes and adopts the sealed-first cutoff over `/v1/pull` ([#141](https://github.com/kennylhilljr/ctxd/issues/141))
 
 New tests show that a peer which pinned this node's main key verifies its signed sealed writes, before and after unsealed ones, and that the signing cutoff served on `/v1/pull` is the sequence of a first signed event written into a sealed pool, both before and after a later signed main write. A bound peer pulling over the real listener adopts that cutoff and accepts the unsigned history below it. The behavior itself was fixed by #134. Design: [LLD: Replication v9](docs/lld/LLD-replication-v9.md) 7.7; requirement TS-12.
