@@ -38,7 +38,8 @@ function printWarnings(warnings: ExportWarning[]): void {
  * `ctxd export --markdown --output <dir> [--scope <name>] [--yes]` (Spec 12.1, TS-9). A preflight
  * prints warnings by category first; with any warning, nothing is written until the owner confirms
  * at the prompt or passes `--yes`. A run that cannot prompt (not a terminal) without `--yes` refuses
- * and writes nothing. A clean export writes at once. Only the entries checked are written.
+ * and writes nothing. A clean export writes at once. Only the entries checked are written, each
+ * redacted in place through the 6.1 pipeline (`renderExport`).
  */
 export async function run(argv: string[], prompt: ExportPrompt = terminalPrompt): Promise<number> {
   const { values } = parseArgs({ args: argv, options: { markdown: { type: "boolean" }, output: { type: "string" }, scope: { type: "string" }, yes: { type: "boolean" }, "data-dir": { type: "string" }, config: { type: "string" } }, strict: true });

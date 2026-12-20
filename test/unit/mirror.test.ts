@@ -1220,3 +1220,24 @@ describe("purged entries' mirror files (#204)", () => {
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM mirror_files WHERE entry_id = ?").get(state.entry_id)).toEqual({ n: 0 });
   });
 });
+
+describe("Markdown export redaction (TS-9)", () => {
+  it("TS-9: the export removes a <private> block, but the mirror keeps it as stored so it round trips", () => {
+    const f = fixture();
+    const result = writeEntry(f.ctx, { scope: "sample-app", kind: "note", title: "Mirror entry", body: "Original body", request_id: newId() } as never);
+    if ("held" in result) throw new Error("unexpected held write");
+    // Stored text that agent writes would sanitize, as an older node could have written it.
+    f.db.prepare("UPDATE entries SET body = ? WHERE entry_id = ?").run("Before <private>kept local</private> after", result.id);
+    exportMarkdown(f.db, join(f.root, "export"));
+    const name = `${(f.db.prepare("SELECT slug FROM entries").get() as { slug: string }).slug}.md`;
+    const exportedText = readFileSync(join(f.root, "export", "sample-app", "notes", name), "utf8");
+    expect(exportedText).toContain("Before [private content removed] after");
+    expect(syncMirror(f.ctx, f.mirror).written).toBe(1);
+    const mirrorText = readFileSync(join(f.mirror, "sample-app", "notes", name), "utf8");
+    expect(mirrorText).toContain("Before <private>kept local</private> after");
+    const before = count(f, "events");
+    expect(syncMirror(f.ctx, f.mirror)).toMatchObject({ applied: 0, conflicts: 0 });
+    expect(count(f, "events")).toBe(before);
+    expect((f.db.prepare("SELECT body FROM entries").get() as { body: string }).body).toBe("Before <private>kept local</private> after");
+  });
+});
