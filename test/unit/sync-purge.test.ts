@@ -206,3 +206,30 @@ describe("two independent purges of the same entry converge by HLC, not arrival 
     expect(forward).toBe("fingerprint-b"); // later HLC wins either way
   });
 });
+
+describe("a purge event from an older peer carrying a title slug is neutralized on apply (#204)", () => {
+  const oldSlug = "zebratoken-is-a-fact-ab12cd";
+
+  it("CH-AC-4: reconstructs the stub with the placeholder slug when the entry was never created locally", () => {
+    const f = setup();
+    const event = purgeWireEvent(f, newId(), "fact", oldSlug);
+    expect(applyEvent(f.db, event).outcome).toBe("fast-forward");
+    const row = f.db.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(event.entryId) as { slug: string };
+    expect(row.slug).toBe(`purged-${event.entryId.toLowerCase()}`);
+    const slugs = f.db.prepare("SELECT slug FROM entries").all() as { slug: string }[];
+    expect(slugs.some((r) => r.slug.includes("zebratoken"))).toBe(false);
+  });
+
+  it("CH-AC-4: rewrites a live entry's title slug to the placeholder", () => {
+    const f = setup();
+    const created = writeEntry(wctx(f), { scope: "notes", kind: "fact", title: "zebratoken is a fact", body: "b", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    const event = purgeWireEvent(f, created.id, "fact", oldSlug);
+    expect(applyEvent(f.db, event).outcome).toBe("fast-forward");
+    const row = f.db.prepare("SELECT slug, purged_at FROM entries WHERE entry_id = ?").get(created.id) as { slug: string; purged_at: string | null };
+    expect(row.purged_at).not.toBeNull();
+    expect(row.slug).toBe(`purged-${created.id.toLowerCase()}`);
+    const slugs = f.db.prepare("SELECT slug FROM entries").all() as { slug: string }[];
+    expect(slugs.some((r) => r.slug.includes("zebratoken"))).toBe(false);
+  });
+});

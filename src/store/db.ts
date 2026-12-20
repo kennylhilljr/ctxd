@@ -158,6 +158,15 @@ export function migrateSchema(db: Database.Database): void {
       db.pragma("user_version = 26");
     })();
   }
+  const purgedSlugVersion = db.pragma("user_version", { simple: true }) as number;
+  if (purgedSlugVersion === 26 && SCHEMA_VERSION >= 27) {
+    db.transaction(() => {
+      // Same value as purgedSlug() in fsview/paths.ts. Stored events are left alone: only a purge
+      // rewrites events, so an old purge event keeps its title slug (the LLD's documented residual).
+      db.exec("UPDATE entries SET slug = 'purged-' || lower(entry_id) WHERE purged_at IS NOT NULL");
+      db.pragma("user_version = 27");
+    })();
+  }
   const sequenceVersion = db.pragma("user_version", { simple: true }) as number;
   if (sequenceVersion !== SCHEMA_VERSION) {
     db.close();

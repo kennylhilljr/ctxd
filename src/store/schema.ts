@@ -51,8 +51,10 @@
  * sealed scope, an invalid file), so `ctxd status` and `ctxd doctor` can say why (#72, LLD 12.1).
  * Bumped to 26: `mirror_skips.pending_request_id` holds the request id of a committed import whose
  * file has not yet moved to its canonical path, so a retry replays it instead of duplicating (#83).
+ * Bumped to 27: an already-purged entry's slug is rewritten to `purged-<entry_id lowercased>`,
+ * since a title-derived slug is content (LLD context hygiene v2, 7.6.6, #204).
  */
-export const SCHEMA_VERSION = 26;
+export const SCHEMA_VERSION = 27;
 
 export const SCHEMA_SQL = `
 CREATE TABLE nodes (

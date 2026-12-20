@@ -79,6 +79,16 @@ export function slugify(title: string, entryId: string, kind: Kind): string {
   return `${base}-${entryId.slice(-6).toLowerCase()}`;
 }
 
+/**
+ * A purged entry's slug: derived from its id only, never from its title, because a title-derived
+ * slug is content (LLD context hygiene v2, 7.6.6). `purged-` plus the lowercased ULID is 33
+ * characters and passes `isValidSlug`. The schema step to version 27 in store/db.ts writes the same
+ * value in SQL (`'purged-' || lower(entry_id)`); keep the two in step.
+ */
+export function purgedSlug(entryId: string): string {
+  return `purged-${entryId.toLowerCase()}`;
+}
+
 /** Folder for a kind in a scope, or null for kinds with their own layout (brief, skill, journal). */
 export function folderFor(kind: Kind, scopeKind: ScopeKind): string | null {
   if (kind === "fact" && (scopeKind === "me" || scopeKind === "profile")) return PROFILE_FOLDER;

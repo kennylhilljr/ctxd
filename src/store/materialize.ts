@@ -6,7 +6,7 @@ import { persistOverlaps, scanOverlappingLeases } from "../claims/overlap.js";
 import { canonicalJson } from "./idempotency.js";
 import { loadClient } from "./snapshot.js";
 import { removeFromVecIndex, upsertVecIndex } from "../embed/vec.js";
-import { isValidScopeName, isValidSkillName, isValidSlug } from "../fsview/paths.js";
+import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
 
 /**
@@ -656,7 +656,10 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
   }
 
   if (e.part === "meta" && e.op === "purge") {
-    const payload = e.payload as { fingerprint: string; scope_id: string; kind: string; slug: string };
+    // `payload.slug` is ignored on purpose: the stub's slug is always the id-derived placeholder, so
+    // purge events from older nodes, and those already in a log, that still carry the title-derived
+    // slug materialize the same neutral stub as new ones (LLD context hygiene v2 7.6.6, Spec 7.3).
+    const payload = e.payload as { fingerprint: string; scope_id: string; kind: string };
     const before = db.prepare("SELECT rowid, title, body, tags, purged_at, updated_hlc FROM entries WHERE entry_id = ?").get(e.entryId) as
       | { rowid: number; title: string; body: string; tags: string; purged_at: string | null; updated_hlc: string }
       | undefined;
@@ -673,8 +676,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     if (alreadyPurged && isStaleByHlc(e.hlc, before.updated_hlc)) return;
     // UPSERT, not a plain UPDATE (SPEC v7 7.6.6): a rebuild replays the create event neutered to
     // {"purged": true} (the guard at the top of this function), so the row may not exist yet when
-    // this purge event itself is replayed. scope_id/kind/slug come from the purge event's own
-    // payload (recorded at purge time in store/purge.ts); the other NOT NULL columns get inert
+    // this purge event itself is replayed. scope_id/kind come from the purge event's own payload
+    // (recorded at purge time in store/purge.ts) and the slug from the entry id; the other NOT NULL columns get inert
     // placeholders derived from the purge event (content_rev/status_rev/relations_rev from its
     // rev, created/updated by/hlc from its client and hlc, status 'archived'), since a purged
     // entry's status and revisions are never meaningfully read again (get.ts and fts.ts both key
@@ -691,7 +694,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
          purged_at, purge_fingerprint, created_by, updated_by, created_hlc, updated_hlc
        ) VALUES (?, ?, ?, ?, '[purged]', '', '', '[]', ?, 1, 'archived', ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (entry_id) DO UPDATE SET
-         title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
+         slug = excluded.slug, title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
          content_rev = excluded.content_rev, content_version = excluded.content_version,
          status = excluded.status, status_rev = excluded.status_rev, relations_rev = excluded.relations_rev,
          purged_at = excluded.purged_at, purge_fingerprint = excluded.purge_fingerprint,
@@ -701,7 +704,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       e.entryId,
       payload.scope_id,
       payload.kind,
-      payload.slug,
+      purgedSlug(e.entryId),
       e.rev,
       e.rev,
       e.rev,

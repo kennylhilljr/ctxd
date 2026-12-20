@@ -723,7 +723,8 @@ function removeWithConflict(db: Database.Database, mirrorDir: string, path: stri
  * Removes an untracked file at the canonical path of the entry its `ref` names, when that entry is no
  * longer mirrored (#91): ctxd stopped between writing it and tracking it, so the tracked loop never
  * sees it. A purged entry's file and conflict copy are deleted unconditionally, as the tracked loop
- * does (sealed scopes are handled by folder before parsing). Otherwise a file whose content differs
+ * does (sealed scopes are handled by folder before parsing); since a purge moves its canonical path
+ * to the placeholder slug (#204), its file is matched by ref anywhere in its scope folder. Otherwise a file whose content differs
  * from the entry's (a user edit) is kept as a conflict copy before the file goes. A ref'd file
  * anywhere else is left alone. Returns what was done, or null when nothing applies.
  */
@@ -736,16 +737,17 @@ function removeInactiveUntracked(db: Database.Database, mirrorDir: string, path:
   ).get(entryId) as MarkdownRow | undefined;
   // A live entry's file is reconciled and tracked above or rewritten by the export below.
   if (!row || (row.purged_at === null && !UNMIRRORED.has(row.status))) return null;
-  let canonical: string | undefined;
-  try { canonical = relativePath(row); } catch { /* a purge stub rebuilt from its event has no skill name */ }
-  const atCanonical = canonical === undefined
-    ? row.purged_at !== null && row.kind === "skill" && path.startsWith(`${row.scope_name}/skills/`) && /^[^/\\]+[/\\]SKILL\.md$/.test(path.slice(row.scope_name.length + 8))
-    : canonical === path || withIdSuffix(canonical, row.entry_id) === path; // its own file during a slug collision (#95)
-  if (!atCanonical) return null;
   if (row.purged_at !== null) {
+    // A purge moves the entry's canonical path to its placeholder slug and erases a skill's name
+    // (#204), so its file is matched by ref within its scope folder instead.
+    if (path.split(/[/\\]/)[0] !== row.scope_name) return null;
     removeWithConflict(db, mirrorDir, path);
     return "removed";
   }
+  let canonical: string;
+  try { canonical = relativePath(row); } catch { return null; }
+  // Its own file during a slug collision (#95) carries the entry id in its name.
+  if (canonical !== path && withIdSuffix(canonical, row.entry_id) !== path) return null;
   // An archive, deletion, supersession or quarantine changes only the status, so an unedited render
   // still carries the entry's content revision, title, body and tags (every render writes tags).
   // A file that no longer parses (a partial save) counts as edited, so it is kept.
