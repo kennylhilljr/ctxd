@@ -92,7 +92,7 @@ export const FIXTURES: ConformanceFixture[] = [
   ),
   claudeCode("post-tool-use", "default", { session_id: "cc-posttool-1", cwd: "/scratch/sample-app", tool_name: "Bash", tool_input: { command: "echo hi" } }),
 
-  // --- codex (sends the same `source` and `stop_hook_active` fields as Claude Code, Spec v11 section 16 item 1) ---
+  // --- codex (HK-AC-4; sends the same `source` and `stop_hook_active` fields as Claude Code, Spec v11 section 16 item 1) ---
   codex(
     "session-start",
     "startup",

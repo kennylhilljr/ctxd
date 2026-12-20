@@ -8,7 +8,7 @@ import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import "../../src/hooks/handlers.js"; // registers HOOK_HANDLERS for dispatchWithDb
-import { dispatchWithDb, hookBudgetMs } from "../../src/cli/hook.js";
+import { dispatchBudgetMs, dispatchWithDb, hookBudgetMs } from "../../src/cli/hook.js";
 import { CLAUDE_CODE_ADAPTER, CODEX_ADAPTER } from "../../src/hooks/adapters.js";
 import { upsertSession } from "../../src/hooks/sessions.js";
 
@@ -91,6 +91,15 @@ describe("Codex adapter fields (Spec v11 section 16 items 1 and 9)", () => {
     expect(hookBudgetMs("stop", CODEX_ADAPTER)).toBe(1000);
     // Claude Code is unchanged: 80% of its 600 s default.
     expect(hookBudgetMs("pre-compact", CLAUDE_CODE_ADAPTER)).toBe(480_000);
+  });
+
+  it("time spent before dispatch (config, stdin) comes out of the Codex budget, so the whole hook stays under 3 s", () => {
+    expect(dispatchBudgetMs("pre-compact", CODEX_ADAPTER, 0)).toBe(2400);
+    expect(dispatchBudgetMs("pre-compact", CODEX_ADAPTER, 1000)).toBe(1400);
+    expect(dispatchBudgetMs("session-start", CODEX_ADAPTER, 1000)).toBe(1000);
+    expect(dispatchBudgetMs("session-start", CODEX_ADAPTER, 1900)).toBe(500);
+    expect(dispatchBudgetMs("stop", CODEX_ADAPTER, 3000)).toBe(0);
+    expect(dispatchBudgetMs("session-start", CLAUDE_CODE_ADAPTER, 1000)).toBe(1000);
   });
 
   it("control: SessionStart startup prints the full brief", async () => {

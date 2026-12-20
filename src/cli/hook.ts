@@ -174,9 +174,21 @@ export async function dispatchWithDb(
  * never more than 1 second of synchronous work for SessionStart and Stop.
  */
 export function hookBudgetMs(event: CtxdHookEvent, adapter: HookAdapter): number {
-  const limit = adapter.limits.installedTimeoutMs ?? adapter.limits.defaultTimeoutMs;
-  const budget = Math.round(limit * 0.8);
+  const budget = totalBudgetMs(adapter);
   return event === "session-start" || event === "stop" ? Math.min(1000, budget) : budget;
+}
+
+function totalBudgetMs(adapter: HookAdapter): number {
+  return Math.round((adapter.limits.installedTimeoutMs ?? adapter.limits.defaultTimeoutMs) * 0.8);
+}
+
+/**
+ * What is left of the budget for dispatch after `elapsedMs` already spent in this call (config,
+ * stdin): never more than hookBudgetMs, and never past 80% of the timeout the whole hook process
+ * runs under, so a slow stdin read cannot push a 3 s Codex hook past its timeout.
+ */
+export function dispatchBudgetMs(event: CtxdHookEvent, adapter: HookAdapter, elapsedMs: number): number {
+  return Math.max(0, Math.min(hookBudgetMs(event, adapter), totalBudgetMs(adapter) - elapsedMs));
 }
 
 async function dispatch(
@@ -206,6 +218,7 @@ async function dispatch(
 }
 
 export async function run(argv: string[]): Promise<number> {
+  const startedAt = Date.now();
   const [eventArg, ...rest] = argv;
   const { values } = parseArgs({
     args: rest,
@@ -243,7 +256,7 @@ export async function run(argv: string[]): Promise<number> {
     input = {};
   }
 
-  const budgetMs = hookBudgetMs(event, adapter);
+  const budgetMs = dispatchBudgetMs(event, adapter, Date.now() - startedAt);
 
   const result = await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config)));
 

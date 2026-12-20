@@ -45,7 +45,7 @@ ctxd hook <event> --client <claude-code|codex> [--scope <name>]
 - **Token:** loaded from `~/.config/ctxd/tokens/<client>.token`.
 - **Output:** per event and client, as specified below.
 - **Exit code:** 0 in all failure cases except an intentional Stop block, so ctxd never breaks a session.
-- **Deadline:** an internal budget of 80% of the timeout the hook runs under (9.7): ctxd's installed timeout when the adapter declares one (`installedTimeoutMs`, 3 seconds on Codex), otherwise the client's default, and never more than 1 second for synchronous work on SessionStart and Stop. Work that cannot finish in time is detached (9.7). If the server is unreachable, the hook prints a short notice where context injection is allowed, and otherwise prints nothing.
+- **Deadline:** an internal budget of 80% of the timeout the hook runs under (9.7): ctxd's installed timeout when the adapter declares one (`installedTimeoutMs`, 3 seconds on Codex), otherwise the client's default, and never more than 1 second for synchronous work on SessionStart and Stop. Time already spent in the call (loading config, reading stdin) comes out of that 80%, so the whole hook process stays inside the timeout. Work that cannot finish in time is detached (9.7). If the server is unreachable, the hook prints a short notice where context injection is allowed, and otherwise prints nothing.
 
 ### 9.2 Event handling
 
