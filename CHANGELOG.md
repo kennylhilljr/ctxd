@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### SessionStart: unassigned agents get global _me and a notice ([#236](https://github.com/kennylhilljr/ctxd/issues/236))
+
+An agent in no pool that starts a session in a project scope it cannot read now gets a brief built from global `_me`, headed by an unassigned notice that says how to assign it (`ctxd pool add-member <pool> <client>`), instead of 'ctxd unavailable; proceeding without shared context.' An unknown scope still gets the unavailable fallback, and pool members keep their normal brief. The tests cite PA-AC-9, and [Test plan v34](docs/test/test-plan-v34.md) marks PA-AC-9 Covered.
+
 ### Fix: the mobile inbox excludes a sealed pool's scope ([#234](https://github.com/kennylhilljr/ctxd/issues/234))
 
 MI-AC-8 says sealed pools never touch the inbox, in either direction. A sealed pool's scope keeps a row in the main `scopes` table, and `exclusionReason` checked only `home` replication and `local-only` vendor policy, so an inbox entry naming one was written or held in the main database, and an allowlisted one had its brief published. The inbox pull now rejects such an entry with `INBOX_SCOPE_EXCLUDED` (detail `scope is in a sealed pool`), and brief publishing skips such a scope even when allowlisted. A scope counts as sealed when a pool with storage `sealed` grants it, the same test `isSealedScope` uses. [LLD: Mobile inbox v3](docs/lld/LLD-mobile-inbox-v3.md) 17.2 records the exclusion; [Test plan v33](docs/test/test-plan-v33.md) marks MI-AC-8 Covered.

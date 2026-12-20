@@ -20,17 +20,28 @@
  * how a client is meant to be given pool-granted scopes in the first place, hooks included. A
  * client nobody has issued a persona for falls back to [] (SPEC v6 section 3: _me-only), matching
  * a plain token with no persona.
+ *
+ * An unassigned agent (in no pool) starting a session in a scope it cannot read gets a brief
+ * built from global _me, headed by the unassigned notice, instead of the unavailable fallback
+ * (PA-AC-9, PRD-pools-access-v4 PA-3).
  */
 import { HlcClock } from "../core/hlc.js";
 import { assembleBrief, assembleBriefParts, recordBriefed, type BriefInput, type BriefSection } from "../brief/assemble.js";
 import { runSearch } from "../search/fts.js";
-import { resolveAssumedPools } from "../store/snapshot.js";
+import { loadAccessSnapshot, resolveAssumedPools } from "../store/snapshot.js";
+import { loadScopeInfos } from "../tools/support.js";
+import { accessLevel, atLeast, poolsOf, type ClientInfo } from "../access/level.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
 
 /** SPEC v6 9.1's stated SessionStart fallback text, used for any failure building the brief. */
 const UNAVAILABLE_NOTICE = "ctxd unavailable; proceeding without shared context.";
+
+/** PA-AC-9's unassigned notice, put first in an unassigned agent's SessionStart brief, with the one line on how to assign it (PRD-pools-access-v4 section 5). */
+export function unassignedNotice(clientName: string): string {
+  return `This agent is unassigned (in no pool), so only global _me is shared with it; its writes are held for the owner's review. To assign it: ctxd pool add-member <pool> ${clientName}`;
+}
 
 function requestContextOf(ctx: HookContext): RequestContext {
   const row = ctx.db.prepare("SELECT vendor FROM clients WHERE client_id = ?").get(ctx.clientId) as { vendor: Vendor } | undefined;
@@ -43,6 +54,21 @@ function requestContextOf(ctx: HookContext): RequestContext {
     vendor: row?.vendor ?? "other",
     assumedPools: resolveAssumedPools(ctx.db, ctx.clientId),
   };
+}
+
+/**
+ * True when the client is in no pool and cannot read the existing scope `scopeName` (PA-AC-9).
+ * An unknown scope returns false, so it keeps the unavailable fallback; a client in no pool that
+ * holds a temporary grant on the scope can read it and keeps its normal brief.
+ */
+function unassignedWithoutAccess(ctx: HookContext, rc: RequestContext, scopeName: string): boolean {
+  const found = loadScopeInfos(ctx.db).find(({ row }) => row.name === scopeName);
+  if (!found) return false;
+  const row = ctx.db.prepare("SELECT tags FROM clients WHERE client_id = ?").get(rc.clientId) as { tags: string } | undefined;
+  const tags = row ? (JSON.parse(row.tags) as string[]) : [];
+  const client: ClientInfo = { id: rc.clientId, vendor: rc.vendor, tags };
+  const snapshot = loadAccessSnapshot(ctx.db);
+  return poolsOf(client, snapshot).length === 0 && !atLeast(accessLevel(client, found.info, snapshot, Date.now(), rc.assumedPools), "read");
 }
 
 /** The client's own source/trigger field for this SessionStart call, or "startup" when absent. */
@@ -93,8 +119,17 @@ export function sessionStartBrief(ctx: HookContext): HookResult {
   const size: BriefInput["size"] = sessionStartVariant(ctx) === "startup" ? "normal" : "micro";
   const maxChars = ctx.config?.hooks.session_start_max_chars ?? ctx.adapter.limits.sessionStartMaxChars ?? 9500;
   try {
-    const { notices, sections } = assembleBriefParts(requestContextOf(ctx), { scope: ctx.scope, size });
-    const { text, kept } = fitSessionStartBrief(notices, sections, maxChars);
+    const rc = requestContextOf(ctx);
+    let scope = ctx.scope;
+    let lead: string[] = [];
+    if (unassignedWithoutAccess(ctx, rc, ctx.scope)) {
+      lead = [unassignedNotice(ctx.clientName)];
+      const meName = loadScopeInfos(ctx.db).find(({ info }) => info.kind === "me")?.row.name;
+      if (!meName) return { text: fitSessionStartBrief(lead, [], maxChars).text };
+      scope = meName;
+    }
+    const { notices, sections } = assembleBriefParts(rc, { scope, size });
+    const { text, kept } = fitSessionStartBrief([...lead, ...notices], sections, maxChars);
     recordBriefed(ctx.db, kept);
     return { text };
   } catch {
