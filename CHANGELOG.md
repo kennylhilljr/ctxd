@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Test: every hook exits 0 while `mobile_inbox` is off ([#170](https://github.com/kennylhilljr/ctxd/issues/170))
+
+MI-AC-11 says every ctxd hook still exits 0 while `mobile_inbox` is off, and no test ran a hook with the flag off. A conformance test now replays every fixture of both clients through the real `ctxd hook` CLI with `mobile_inbox` and `mobile_inbox.publish_briefs` off, on an install whose inbox is otherwise fully configured (cloudflare transport pointed at a loopback stand-in Worker, a hub token in the test keychain, a publish allowlist), and asserts exit 0 and no request to the stand-in. A control shows `ctxd inbox status` reaches the stand-in when the flag is on. [Test plan v39](docs/test/test-plan-v39.md) marks MI-AC-11 Covered.
+
 ### Fix: the inbox payload bound counts unknown fields ([#240](https://github.com/kennylhilljr/ctxd/issues/240))
 
 MI-AC-3 says an inbox entry over 32 KB of payload is rejected without being stored. The pull measured the payload after schema parsing, and the entry schema strips unknown fields, so a capture padded past 32 KB with an unknown field was accepted and stored. The pull now measures the payload as delivered, in UTF-8 bytes, and rejects such an entry with `INBOX_PAYLOAD_TOO_LARGE`; a payload of exactly 32 KB is still accepted. [Test plan v37](docs/test/test-plan-v37.md) marks MI-AC-3 Covered.

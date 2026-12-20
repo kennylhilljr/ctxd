@@ -385,3 +385,81 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
     }
   }, 120_000);
 });
+
+// ---------------------------------------------------------------------------------------------
+// MI-AC-11: while `mobile_inbox` (and `mobile_inbox.publish_briefs`) is off, every ctxd hook still
+// exits 0 and makes no inbox network call. A scratch install of its own is configured for the
+// cloudflare transport, pointed at a loopback stand-in for the Worker that records every request,
+// with a hub token in the file-backed test keychain and a publish allowlist, so a hook that reached
+// the inbox would have everything it needs to call out. Only the flags keep it off. Every fixture
+// (both clients, every event, every variant) is replayed asynchronously: the stand-in server runs
+// in this process, so a synchronous spawn would block it.
+// ---------------------------------------------------------------------------------------------
+
+describe("MI-AC-11: every ctxd hook exits 0 while mobile_inbox is off, through the real ctxd hook CLI", () => {
+  const requests: string[] = [];
+  let server: import("node:http").Server;
+  let install: Install;
+  let keychainEnv: Record<string, string>;
+  const FLAGS_OFF = { CTXD_FEATURE_MOBILE_INBOX: "0", CTXD_FEATURE_MOBILE_INBOX_PUBLISH_BRIEFS: "0" };
+
+  beforeAll(async () => {
+    const { createServer } = await import("node:http");
+    server = createServer((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ pending: 0, entries: [] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as import("node:net").AddressInfo;
+
+    const scratch = mkdtempSync(join(tmpdir(), "ctxd-conformance-inbox-"));
+    install = { config: join(scratch, "config", "ctxd.toml"), dataDir: join(scratch, "data") };
+    keychainEnv = {
+      CTXD_TEST_KEYCHAIN_DIR: join(scratch, "keychain"),
+      NODE_OPTIONS: [process.env.NODE_OPTIONS ?? "", `--import ${pathToFileURL(join(REPO_ROOT, "test", "fixtures", "test-keychain.mjs")).href}`].join(" ").trim(),
+    };
+    const scoped = (args: string[]) => [...args, "--config", install.config, "--data-dir", install.dataDir];
+    expect(run(scoped(["init"]), "", keychainEnv).status).toBe(0);
+    expect(run(scoped(["client", "add", "claude-code", "--vendor", "anthropic"]), "", keychainEnv).status).toBe(0);
+    expect(run(scoped(["client", "add", "codex", "--vendor", "openai"]), "", keychainEnv).status).toBe(0);
+    const config = parse(readFileSync(install.config, "utf8")) as Record<string, Record<string, unknown> | undefined>;
+    config.features = { ...config.features, mobile_inbox: false, "mobile_inbox.publish_briefs": false };
+    config.inbox = { ...config.inbox, transport: "cloudflare", endpoint: `http://127.0.0.1:${port}`, publish_scopes: ["sample-app"] };
+    writeFileSync(install.config, stringify(config));
+    const setToken = run(["inbox", "set-token", "--config", install.config], "test-hub-token\n", keychainEnv);
+    expect(setToken.status, setToken.stderr).toBe(0);
+  }, 60_000);
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const scopedArgs = (args: string[]) => [...args, "--config", install.config, "--data-dir", install.dataDir];
+
+  it("control: with mobile_inbox on, ctxd inbox status calls the stand-in Worker", async () => {
+    const before = requests.length;
+    const result = await spawnCli(scopedArgs(["inbox", "status"]), "", { ...keychainEnv, CTXD_FEATURE_MOBILE_INBOX: "1" }, REPO_ROOT);
+    expect(result.status, `stderr: ${result.stderr}`).toBe(0);
+    expect(requests.slice(before)).toEqual(["GET /v1/inbox/status"]);
+  }, 30_000);
+
+  it("MI-AC-11: with mobile_inbox and mobile_inbox.publish_briefs off, every fixture of every client exits 0 and makes no inbox call", async () => {
+    const before = requests.length;
+    const one = async (fixture: ConformanceFixture) => {
+      const stdin = JSON.stringify({ ...fixture.stdin, session_id: `mi-ac-11-${fixture.client}` }).replaceAll("GUARDED_DATA_DIR", install.dataDir);
+      const result = await spawnCli(scopedArgs(["hook", fixture.event, "--client", fixture.client]), stdin, { ...keychainEnv, ...FLAGS_OFF }, REPO_ROOT);
+      return { label: `${fixture.client} ${fixture.event} (${fixture.variant})`, ...result };
+    };
+    const results: Awaited<ReturnType<typeof one>>[] = [];
+    for (let at = 0; at < FIXTURES.length; at += REPLAY_CONCURRENCY) {
+      results.push(...(await Promise.all(FIXTURES.slice(at, at + REPLAY_CONCURRENCY).map(one))));
+    }
+    expect(results).toHaveLength(FIXTURES.length);
+    expect(new Set(results.map((r) => r.label.split(" (")[0])).size).toBe(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) expect(r.status, `${r.label}; stderr: ${r.stderr}`).toBe(0);
+    // A few seconds more catches a request from a process a hook left behind.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(requests.slice(before)).toEqual([]);
+  }, 180_000);
+});
