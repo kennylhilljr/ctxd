@@ -11,7 +11,7 @@ import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 import { HlcClock } from "../core/hlc.js";
 import { purgeEntry } from "../store/purge.js";
 import { registerOriginSequenceCoordinator } from "../store/origin-seq.js";
-import { databasePath, KEY_FILE, registerSigningAuthority } from "../security/event-signatures.js";
+import { databasePath, FileEventKeyProvider, KEY_FILE, registerSigningAuthority } from "../security/event-signatures.js";
 
 export interface SealedDatabaseProvider {
   open(path: string, key: Buffer, create: boolean): Database.Database;
@@ -148,7 +148,8 @@ function keyFilePublicKey(path: string): string | undefined {
  * invalidate unsigned events already stored there; a promoted pin starts after this node's last event
  * in the main database. A key other than the main pin's, or other than the main key file's (adopting the
  * old key file beside the sealed database when the main one is missing), is refused
- * and neither pin is replaced. Peer pins in the sealed database are never promoted.
+ * and neither pin is replaced. A main database in memory has no key file: the pin must match this
+ * process's in-memory key instead (#241). Peer pins in the sealed database are never promoted.
  */
 function reconcileLocalPin(main: Database.Database, sealed: Database.Database): void {
   const node = main.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
@@ -159,16 +160,24 @@ function reconcileLocalPin(main: Database.Database, sealed: Database.Database): 
   const conflict = () => new Error(`the sealed pool database, the main database and the key file disagree on this node's signing key (node ${node.node_id}); refusing to replace either pin`);
   const mainPin = main.prepare(select).get(node.node_id) as NodeKeyPin | undefined;
   if (mainPin && mainPin.public_key !== sealedPin.public_key) throw conflict();
-  // The key file the main database signs with must hold the pinned key too.
-  const keyFile = join(dirname(databasePath(main)), KEY_FILE);
-  const mainKey = keyFilePublicKey(keyFile);
-  if (mainKey === undefined) {
-    // The key exists only beside the sealed database: adopt it as this node's one key file.
-    const legacyFile = join(dirname(databasePath(sealed)), KEY_FILE);
-    if (keyFilePublicKey(legacyFile) !== sealedPin.public_key) throw conflict();
-    writeFileSync(keyFile, readFileSync(legacyFile), { mode: 0o600, flag: "wx" });
-  } else if (mainKey !== sealedPin.public_key) {
-    throw conflict();
+  const mainPath = databasePath(main);
+  if (mainPath === "" || mainPath === ":memory:") {
+    // A main database in memory signs with this process's in-memory key and has no key file, so it
+    // is checked against that key and no key file is read or adopted (#241, Spec 7.7).
+    const processKey = new FileEventKeyProvider(mainPath).keyPair(node.node_id).publicKey;
+    if (processKey.export({ type: "spki", format: "der" }).toString("base64") !== sealedPin.public_key) throw conflict();
+  } else {
+    // The key file the main database signs with must hold the pinned key too.
+    const keyFile = join(dirname(mainPath), KEY_FILE);
+    const mainKey = keyFilePublicKey(keyFile);
+    if (mainKey === undefined) {
+      // The key exists only beside the sealed database: adopt it as this node's one key file.
+      const legacyFile = join(dirname(databasePath(sealed)), KEY_FILE);
+      if (keyFilePublicKey(legacyFile) !== sealedPin.public_key) throw conflict();
+      writeFileSync(keyFile, readFileSync(legacyFile), { mode: 0o600, flag: "wx" });
+    } else if (mainKey !== sealedPin.public_key) {
+      throw conflict();
+    }
   }
   if (mainPin) return;
   const last = (main.prepare("SELECT COALESCE(MAX(origin_seq), 0) AS seq FROM events WHERE origin_node = ?").get(node.node_id) as { seq: number }).seq;
