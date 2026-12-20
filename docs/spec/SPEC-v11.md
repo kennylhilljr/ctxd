@@ -8,7 +8,7 @@
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
 | **Implements** | [PRD v9](../prd/PRD-v9.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v10](SPEC-v10.md) |
-| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v26](../test/test-plan-v26.md) |
+| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v27](../test/test-plan-v27.md) |
 
 ## Changes in v11
 
@@ -30,7 +30,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | Sections | Topic | Detail in |
 |---|---|---|
 | 1, 2 | Architecture, stack | This document |
-| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v1.md) (3.3 scope resolution and bypass) |
+| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v2.md) (3.3 scope resolution and bypass) |
 | 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v2.md) |
 | 6, 6.1 | Write path, sanitization pipeline | [LLD: Write path](../lld/LLD-write-path-v1.md) |
 | 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v11.md) |
@@ -38,13 +38,13 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 7.6 | Cleanup operations: flag, quarantine, revert, rollback, purge, tidy | [LLD: Context hygiene](../lld/LLD-context-hygiene-v2.md) |
 | 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v3.md) |
 | 8.2, 8.5 | Tools, error codes, aliases, error envelope, metering | [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
-| 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v1.md) |
+| 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v2.md) |
 | 10.1 | Threat model | This document |
 | 10.2 to 10.7 | Tailscale exposure, detectors, review rules, access evaluation, sealed pools (and key transfer), traversal | [LLD: Security and access](../lld/LLD-security-access-v3.md) |
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md) |
 | 12 | Operations, mirror and import, native skill sync | [LLD: Operations](../lld/LLD-operations-v6.md); procedures in [runbooks](../runbooks/) |
 | 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v7.md) |
-| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v26.md) |
+| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v27.md) |
 | 15, 16 | Repository layout, open issues | This document |
 | 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v2.md) |
 
@@ -58,7 +58,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v2.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v3.md), [LLD: MCP server](../lld/LLD-mcp-server-v3.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v3.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v2.md) |
-| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v6.md) | 3.3 (scope resolution), 8.1, 8.3, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v1.md), [LLD: MCP server](../lld/LLD-mcp-server-v3.md) |
+| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v6.md) | 3.3 (scope resolution), 8.1, 8.3, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v2.md), [LLD: MCP server](../lld/LLD-mcp-server-v3.md) |
 | [Claims and write intent](../prd/components/PRD-claims-v4.md) | 4 (`leases`, `claim_overlaps`, `sessions`), 7.4, 7.5, 8.2 (`context_claim`) | [LLD: Claims](../lld/LLD-claims-v2.md) |
 | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v3.md), [LLD: Operations](../lld/LLD-operations-v6.md), [LLD: Replication](../lld/LLD-replication-v11.md) |
 | [Replication and offline work](../prd/components/PRD-replication-v9.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v11.md), [LLD: Data model](../lld/LLD-data-model-v2.md) |
@@ -68,7 +68,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md), [LLD: Data model](../lld/LLD-data-model-v2.md) |
 | [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md), [Contract: CLI reference](../contracts/cli-reference-v7.md) |
 
-Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v26.md).
+Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v27.md).
 
 Items marked **(verify)** depend on third-party behavior that must be confirmed against current client documentation during implementation. Section 16 records the ones confirmed so far; a **(verify)** note left in an LLD whose fact section 16 resolves is superseded by that resolution until the LLD's next version.
 
@@ -124,7 +124,7 @@ Items marked **(verify)** depend on third-party behavior that must be confirmed 
 | `~/Library/Application Support/ctxd/mirror/` | Optional editable Markdown mirror (12.1); never inside a repository |
 | `~/Library/Logs/ctxd/` | Logs |
 
-Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v1.md).
+Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v2.md).
 
 ## 4. Data model
 
@@ -154,7 +154,7 @@ Seven terse tools under a fixed token budget (NFR-4), served by one server per n
 
 ## 9. Hooks
 
-One `ctxd hook <event>` entry point serves every client through frozen per-client adapters with a conformance kit; hooks never break a session (exit 0 except an intentional Stop block) and detach slow work. Detail: [LLD: Hooks](../lld/LLD-hooks-v1.md) sections 9.1 to 9.11.
+One `ctxd hook <event>` entry point serves every client through frozen per-client adapters with a conformance kit; hooks never break a session (exit 0 except an intentional Stop block) and detach slow work. Detail: [LLD: Hooks](../lld/LLD-hooks-v2.md) sections 9.1 to 9.11.
 
 ## 10. Security
 
@@ -227,7 +227,7 @@ Detail: [Contract: CLI reference](../contracts/cli-reference-v7.md).
 | Search quality | Fixed benchmark: hybrid stays within 0.03 of its recorded MRR, nDCG and recall baseline and beats keyword-only on paraphrase queries (W6) | vitest, `npm run bench:search` |
 | End to end | Two real servers on different ports; Claude Code and Codex smoke scripts (manual, per release) | scripts |
 
-Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v26.md).
+Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v27.md).
 
 ## 15. Repository layout
 

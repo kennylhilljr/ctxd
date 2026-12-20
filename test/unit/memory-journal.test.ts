@@ -292,10 +292,10 @@ describe("ctxd journal (CLI)", () => {
       endSession("claude-code:s0");
       vi.setSystemTime(Date.parse("2026-10-18T09:00:00Z"));
       endSession("claude-code:s1");
-      commit("Add the sync property tests", "sync-property-tests");
+      commit("Add the sync property tests (v2.1, retry-safe)", "sync-property.test.ts");
       vi.setSystemTime(Date.parse("2026-10-18T10:30:00Z"));
       postToolUseHandler(hookCtx("claude-code:s1"));
-      commit("Fix the flaky retry test", "flaky-retry-test");
+      commit("Fix the flaky retry test", "flaky-retry.test.ts");
       vi.setSystemTime(Date.parse("2026-10-18T14:00:00Z"));
       postToolUseHandler(hookCtx("claude-code:s2"));
       vi.setSystemTime(Date.parse("2026-10-18T17:00:00Z"));
@@ -310,23 +310,23 @@ describe("ctxd journal (CLI)", () => {
     printJournal(f.db, "notes", "2026-10-18", undefined);
     expect(lines).toHaveLength(4);
     expect(lines.every((l) => l.startsWith("2026-10-18  routine      notes  "))).toBe(true);
-    // A session summary's line is its summary, the first line of the SessionEnd body.
-    expect(lines[0]).toContain("Client: claude-code");
-    // A commit's line is its summary, the first line of the PostToolUse body: the commit's first
-    // changed file. The commit subject is the entry's title and is not printed (filed separately).
-    expect(lines[1]).toContain("sync-property-tests");
-    expect(lines[2]).toContain("flaky-retry-test");
-    expect(lines[3]).toContain("Client: claude-code");
+    // A session's line is its summary: client, duration and changed-file count (#217). Duration is
+    // unknown here (no session start recorded); the tree is clean, so no files are changed.
+    expect(lines[0]).toBe("2026-10-18  routine      notes  Session ended: claude-code, duration unknown, 0 changed files");
+    // A commit's line is its full subject, punctuation included, not its first changed file (#217).
+    expect(lines[1]).toBe("2026-10-18  routine      notes  Add the sync property tests (v2.1, retry-safe)");
+    expect(lines[2]).toBe("2026-10-18  routine      notes  Fix the flaky retry test");
+    expect(lines[3]).toBe("2026-10-18  routine      notes  Session ended: claude-code, duration unknown, 0 changed files");
     // The two entry types are the hooks' own: each commit line's entry points at its commit, a session summary's does not.
     const dayEntries = f.db
       .prepare(
         `SELECT e.title, (SELECT COUNT(*) FROM relations r WHERE r.entry_id = e.entry_id AND r.type = 'points_to' AND r.target LIKE 'commit:%') AS commits
-         FROM entries e WHERE e.kind = 'journal' AND e.summary IN ('Client: claude-code', 'sync-property-tests', 'flaky-retry-test') ORDER BY e.created_hlc`,
+         FROM entries e WHERE e.kind = 'journal' AND e.scope_id = ? ORDER BY e.created_hlc`,
       )
-      .all() as { title: string; commits: number }[];
+      .all(notesId) as { title: string; commits: number }[];
     expect(dayEntries.slice(1, 5)).toEqual([
       { title: "Session ended: claude-code", commits: 0 },
-      { title: "Add the sync property tests", commits: 1 },
+      { title: "Add the sync property tests (v2.1, retry-safe)", commits: 1 },
       { title: "Fix the flaky retry test", commits: 1 },
       { title: "Session ended: claude-code", commits: 0 },
     ]);
