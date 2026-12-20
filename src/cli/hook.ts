@@ -168,6 +168,27 @@ export async function dispatchWithDb(
   return await handler(ctx);
 }
 
+/**
+ * The internal deadline for one hook call (LLD Hooks 9.1): the adapter's own hookBudgetMs when it
+ * declares one (Codex 1 s, HK-6), else 80% of the client's default timeout, and never more than
+ * 1 second of synchronous work for SessionStart and Stop.
+ */
+export function hookBudgetMs(event: CtxdHookEvent, adapter: HookAdapter): number {
+  if (adapter.limits.hookBudgetMs !== undefined) return adapter.limits.hookBudgetMs;
+  const budget = Math.round(adapter.limits.defaultTimeoutMs * 0.8);
+  return event === "session-start" || event === "stop" ? Math.min(1000, budget) : budget;
+}
+
+/**
+ * What dispatch may still spend after `elapsedMs` already spent in this call (config, stdin). An
+ * adapter's hookBudgetMs caps the whole call, so the elapsed time comes out of it; otherwise the
+ * budget is for dispatch alone, as before.
+ */
+export function dispatchBudgetMs(event: CtxdHookEvent, adapter: HookAdapter, elapsedMs: number): number {
+  const budget = hookBudgetMs(event, adapter);
+  return adapter.limits.hookBudgetMs === undefined ? budget : Math.max(0, budget - elapsedMs);
+}
+
 async function dispatch(
   event: CtxdHookEvent,
   adapter: HookAdapter,
@@ -195,6 +216,7 @@ async function dispatch(
 }
 
 export async function run(argv: string[]): Promise<number> {
+  const startedAt = Date.now();
   const [eventArg, ...rest] = argv;
   const { values } = parseArgs({
     args: rest,
@@ -232,11 +254,10 @@ export async function run(argv: string[]): Promise<number> {
     input = {};
   }
 
-  // SPEC 9.1: never more than 1 second of synchronous work for SessionStart and Stop; otherwise
-  // 80% of the adapter's own default timeout for that event.
-  const budgetMs = event === "session-start" || event === "stop" ? Math.min(1000, Math.round(adapter.limits.defaultTimeoutMs * 0.8)) : Math.round(adapter.limits.defaultTimeoutMs * 0.8);
+  const budgetMs = dispatchBudgetMs(event, adapter, Date.now() - startedAt);
 
-  const result = await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config)));
+  // No budget left: skip dispatch rather than start database and Git work past the deadline.
+  const result = budgetMs <= 0 ? undefined : await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config)));
 
   if (result?.block && adapter.events[event]?.canBlock) {
     process.stdout.write(JSON.stringify({ decision: "block", reason: result.block.reason }));

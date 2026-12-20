@@ -170,10 +170,10 @@ describe("dispatchWithDb and withDeadline (SPEC v6 section 9.1, 9.2)", () => {
     expect(result).toBeUndefined();
   });
 
-  it("works with the Codex adapter's different field names (trigger instead of source)", async () => {
+  it("works with the Codex adapter (SessionStart sends source, Spec v11 section 16 item 1)", async () => {
     const f = setup();
     f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'codex', 'openai', ?, ?, ?)").run(newId(), f.nodeId, newId(), now());
-    const result = await dispatchWithDb(f.db, "session-start", CODEX_ADAPTER, "codex", undefined, "/tmp", { session_id: "xyz", trigger: "startup" }, {});
+    const result = await dispatchWithDb(f.db, "session-start", CODEX_ADAPTER, "codex", undefined, "/tmp", { session_id: "xyz", source: "startup" }, {});
     expect(result).toBeUndefined();
     const row = f.db.prepare("SELECT state FROM sessions WHERE session_ref = ?").get("codex:xyz") as { state: string };
     expect(row.state).toBe("active");

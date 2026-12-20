@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   claudeCodeSettingsPath,
   codexConfigPath,
+  codexConfigToml,
   installClaudeCodeHooks,
   installCodexHooks,
   run,
@@ -125,7 +127,7 @@ describe("ctxd install-hooks --client claude-code --dry-run", () => {
 });
 
 describe("ctxd install-hooks --client codex --dry-run", () => {
-  it("prints every SPEC v6 9.5 hook table with timeouts at or below 3", () => {
+  it("prints every LLD Hooks v3 9.5 hook table with timeouts at or below 3", () => {
     const code = run(["--client", "codex", "--dry-run"]);
     expect(code).toBe(0);
     const output = logLines.join("\n");
@@ -134,15 +136,34 @@ describe("ctxd install-hooks --client codex --dry-run", () => {
     expect(output).toContain('command = "ctxd"');
     expect(output).toContain('args = ["mcp", "--client", "codex"]');
 
-    for (const event of ["SessionStart", "Stop", "PreCompact", "PostCompact", "PostToolUse", "PreToolUse", "SessionEnd"]) {
+    expect(output).toContain('env_vars = ["CTXD_POOL"]');
+
+    for (const event of ["SessionStart", "Stop", "PreCompact", "PostToolUse", "PreToolUse", "SessionEnd"]) {
       expect(output).toContain(`[[hooks.${event}]]`);
       expect(output).toContain(`[[hooks.${event}.hooks]]`);
     }
     expect(output).toContain('matcher = "^Bash$"');
 
     const timeouts = [...output.matchAll(/timeout = (\d+)/g)].map((m) => Number(m[1]));
-    expect(timeouts.length).toBe(7);
+    expect(timeouts.length).toBe(6);
     for (const t of timeouts) expect(t).toBeLessThanOrEqual(3);
+    // Codex ignores PostCompact output and skips async hooks outside SessionEnd (Spec v11 section 16 items 2 and 9).
+    expect(output).not.toContain("PostCompact");
+    expect(output).not.toMatch(/\basync\b/);
+  });
+
+  it("parses as TOML with env_vars on the MCP entry and no PostCompact hook", () => {
+    const parsed = parseToml(codexConfigToml()) as { mcp_servers: { ctxd: { env_vars: string[] } }; hooks: Record<string, unknown> };
+    expect(parsed.mcp_servers.ctxd.env_vars).toEqual(["CTXD_POOL"]);
+    expect(parsed.hooks.PostCompact).toBeUndefined();
+  });
+
+  it("deploy/clients/codex-config.toml matches codexConfigToml() below its header comments", () => {
+    const lines = readFileSync(join(process.cwd(), "deploy", "clients", "codex-config.toml"), "utf8").split("\n");
+    let i = 0;
+    while (i < lines.length && lines[i].startsWith("#")) i++;
+    while (i < lines.length && lines[i] === "") i++;
+    expect(lines.slice(i).join("\n")).toBe(codexConfigToml());
   });
 
   it("prints the /hooks approval reminder", () => {

@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: Codex hooks read `source` and `stop_hook_active`, drop PostCompact, fix timeouts ([#232](https://github.com/kennylhilljr/ctxd/issues/232))
+
+The Codex adapter read only `trigger`, so a Codex SessionStart `compact` was treated as `startup` (full brief instead of the micro one, and the session's recovery intent wiped), and the Stop loop guard never saw Codex's `stop_hook_active`. It now reads both, as Claude Code's adapter does. Its default timeout is 600 seconds and its SessionEnd budget 3 seconds, matching Codex rust-v0.145.0. The Codex PostCompact hook is removed, because Codex ignores its output and the post-compaction brief comes from SessionStart `compact`. The Codex MCP entry now passes `CTXD_POOL` through `env_vars`, since Codex clears an MCP server's environment. [LLD: Hooks v3](docs/lld/LLD-hooks-v3.md) records the facts from Spec v11 section 16 items 1, 2 and 9. If ctxd's block is in `~/.codex/config.toml`, rerun `ctxd install-hooks --client codex` and approve the changed hooks in Codex's `/hooks` browser.
+
 ### SessionStart: unassigned agents get global _me and a notice ([#236](https://github.com/kennylhilljr/ctxd/issues/236))
 
 An agent in no pool that starts a session in a project scope it cannot read now gets a brief built from global `_me`, headed by an unassigned notice that says how to assign it (`ctxd pool add-member <pool> <client>`), instead of 'ctxd unavailable; proceeding without shared context.' An unknown scope still gets the unavailable fallback, and pool members keep their normal brief. The tests cite PA-AC-9, and [Test plan v34](docs/test/test-plan-v34.md) marks PA-AC-9 Covered.

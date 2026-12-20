@@ -7,6 +7,9 @@
  * `versions` ranges and field names are flagged "verify per client" in the spec itself; the
  * conformance-kit slice is where that gets pinned down against real (or at least carefully
  * researched) fixtures.
+ *
+ * The Codex input fields and limits are confirmed from the openai/codex source at rust-v0.145.0
+ * (Spec v11 section 16, items 1 and 9; LLD Hooks v3 9.1, 9.5 and 9.7).
  */
 
 export const CTXD_HOOK_EVENTS = [
@@ -45,6 +48,12 @@ export interface HookAdapter {
     maxTimeoutMs: number;
     asyncSupported: boolean;
     sessionEndBudgetMs?: number;
+    /**
+     * ctxd's own cap on one whole hook call for this client (config, stdin and dispatch), in place
+     * of 80% of defaultTimeoutMs (LLD Hooks 9.1). Set where the client's default is far longer than
+     * the timeout ctxd installs.
+     */
+    hookBudgetMs?: number;
     sessionStartMaxChars?: number;
     /** Events whose output this client ignores even when present. */
     outputIgnoredOn?: CtxdHookEvent[];
@@ -99,16 +108,28 @@ export const CODEX_ADAPTER: HookAdapter = {
   fields: {
     sessionId: "session_id",
     cwd: "cwd",
+    // SessionStart sends `source` (startup, resume, clear, compact); PreCompact and PostCompact send `trigger`.
+    source: "source",
     trigger: "trigger",
     lastAssistantMessage: "last_assistant_message",
+    stopHookActive: "stop_hook_active",
     toolName: "tool_name",
     toolInput: "tool_input",
     prompt: "prompt",
   },
   limits: {
-    defaultTimeoutMs: 1000,
-    maxTimeoutMs: 3000,
-    asyncSupported: false, // Codex runs "async" hooks synchronously (SPEC 9.5)
+    // Codex gives command hooks 600 s by default and sets no upper bound outside SessionEnd
+    // (codex-rs hooks/src/engine/discovery.rs).
+    defaultTimeoutMs: 600_000,
+    maxTimeoutMs: Number.POSITIVE_INFINITY,
+    // HK-6: a hook finishes within 1 s worst case, well inside the `timeout = 3` ctxd installs
+    // on every Codex hook (src/cli/install-hooks.ts).
+    hookBudgetMs: 1000,
+    // `async` is honored only on SessionEnd, which then runs synchronously; on every other event
+    // Codex skips an async hook with a warning (hooks/src/engine/discovery.rs).
+    asyncSupported: false,
+    // SessionEnd defaults to 1 s and is clamped to at most 3 s (hooks/src/events/session_end.rs).
+    sessionEndBudgetMs: 3000,
     outputIgnoredOn: ["session-end"],
   },
 };

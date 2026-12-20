@@ -56,11 +56,19 @@ export function claudeCodeHooksConfig(): object {
 /** The MCP registration command Claude Code uses; identical in every project (SPEC v6 section 9.4). */
 export const CLAUDE_CODE_MCP_ADD_COMMAND = "claude mcp add --scope user ctxd -- ctxd mcp --client claude-code";
 
-/** The exact `~/.codex/config.toml` block (SPEC v6 section 9.5): MCP registration plus every hook table, each clamped to Codex's 3-second max timeout. */
+/**
+ * The exact `~/.codex/config.toml` block (LLD Hooks v3 9.5): MCP registration plus every hook table.
+ * ctxd sets 3 seconds on every Codex hook as its own budget; Codex itself defaults to 600 s except
+ * on SessionEnd, which defaults to 1 s and is clamped to 3 (Spec v11 section 16 item 9). There is
+ * no PostCompact entry: Codex ignores its output, and R3 comes from SessionStart `compact` (item 2).
+ * `env_vars` passes a shell CTXD_POOL through, because Codex clears a stdio MCP server's
+ * environment (Spec v11 section 16 item 13, LLD MCP server v3 8.4).
+ */
 export function codexConfigToml(): string {
   return `[mcp_servers.ctxd]
 command = "ctxd"
 args = ["mcp", "--client", "codex"]
+env_vars = ["CTXD_POOL"]
 
 [[hooks.SessionStart]]
 [[hooks.SessionStart.hooks]]
@@ -78,12 +86,6 @@ timeout = 3
 [[hooks.PreCompact.hooks]]
 type = "command"
 command = "ctxd hook pre-compact --client codex"
-timeout = 3
-
-[[hooks.PostCompact]]
-[[hooks.PostCompact.hooks]]
-type = "command"
-command = "ctxd hook post-compact --client codex"
 timeout = 3
 
 [[hooks.PostToolUse]]

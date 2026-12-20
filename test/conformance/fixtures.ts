@@ -92,23 +92,30 @@ export const FIXTURES: ConformanceFixture[] = [
   ),
   claudeCode("post-tool-use", "default", { session_id: "cc-posttool-1", cwd: "/scratch/sample-app", tool_name: "Bash", tool_input: { command: "echo hi" } }),
 
-  // --- codex (different field names: trigger instead of source, no stop_hook_active) ---
+  // --- codex (HK-AC-4; sends the same `source` and `stop_hook_active` fields as Claude Code, Spec v11 section 16 item 1) ---
   codex(
     "session-start",
     "startup",
-    { session_id: "cx-startup-1", cwd: "/scratch/sample-app", trigger: "startup" },
+    { session_id: "cx-startup-1", cwd: "/scratch/sample-app", source: "startup" },
     { exitCode: 0, textPresent: true, textContains: "not bound to a ctxd scope" },
   ),
   codex(
     "session-start",
     "resume",
-    { session_id: "cx-resume-1", cwd: "/scratch/sample-app", trigger: "resume" },
+    { session_id: "cx-resume-1", cwd: "/scratch/sample-app", source: "resume" },
+    { exitCode: 0, textPresent: true, textContains: "not bound to a ctxd scope" },
+  ),
+  codex(
+    "session-start",
+    "compact",
+    { session_id: "cx-compact-1", cwd: "/scratch/sample-app", source: "compact" },
     { exitCode: 0, textPresent: true, textContains: "not bound to a ctxd scope" },
   ),
   codex("subagent-start", "default", { session_id: "cx-sub-1", cwd: "/scratch/sample-app" }),
   codex("user-prompt-submit", "default", { session_id: "cx-prompt-1", cwd: "/scratch/sample-app" }),
   codex("pre-compact", "default", { session_id: "cx-precompact-1", cwd: "/scratch/sample-app" }),
-  codex("stop", "normal", { session_id: "cx-stop-1", cwd: "/scratch/sample-app", last_assistant_message: "Working on it." }),
+  codex("stop", "normal", { session_id: "cx-stop-1", cwd: "/scratch/sample-app", last_assistant_message: "Working on it.", stop_hook_active: false }),
+  codex("stop", "loop-guard-already-active", { session_id: "cx-stop-2", cwd: "/scratch/sample-app", stop_hook_active: true }),
   codex("session-end", "default", { session_id: "cx-end-1", cwd: "/scratch/sample-app" }),
   codex(
     "pre-tool-use",
