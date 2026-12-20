@@ -18,7 +18,6 @@ import {
   clientName,
   loadScopeInfos,
   sessionWorkingSet,
-  isHiddenProposedSkill,
   type EntryRow,
 } from "../tools/support.js";
 import type { RequestContext } from "../server/context.js";
@@ -371,10 +370,11 @@ export function assembleBriefParts(
   if (!micro) {
     const rows = db
       .prepare(
-        `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${inList(workingIds)}) AND e.kind = 'skill' AND e.status IN ${activeStatuses}`,
+        // SK-3, SK-6, SK-AC-3: the catalog lists active skills only at every size; a proposed skill
+        // never appears in it, not even in a full brief or for its author.
+        `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${inList(workingIds)}) AND e.kind = 'skill' AND e.status = 'active'`,
       )
-      .all(...workingIds)
-      .filter((r) => !isHiddenProposedSkill(ctx, r as EntryRow)) as EntryRow[]; // SK-AC-3: full lists only the caller's own proposed skills
+      .all(...workingIds) as EntryRow[];
     const listed: string[] = [];
     const lines = rows
       .map((r) => {

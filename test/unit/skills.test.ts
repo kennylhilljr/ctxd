@@ -513,7 +513,7 @@ describe("skill visibility by persona and status", () => {
     expect(getEntries(other, ["ctxd://sample-app/skills/live-skill/SKILL.md"])).toHaveLength(1);
   });
 
-  it("hides another agent's proposed skill from context_get by id or ref, folder listings, related entries and the full brief (SK-AC-3)", () => {
+  it("hides another agent's proposed skill from context_get by id or ref, folder listings, related entries, supersession and the full brief (SK-AC-3)", () => {
     const f = visSetup();
     const author = reqCtx(f, f.codexId, "codex@laptop", ["pool-dev"]);
     const other = reqCtx(f, f.cursorId, "cursor@laptop", ["pool-dev"]);
@@ -590,14 +590,30 @@ describe("skill visibility by persona and status", () => {
     expect(relatedRefs(other)).toEqual([live.ref]);
     expect(relatedRefs(author).sort()).toEqual([draft.ref, live.ref].sort());
 
-    // Full brief catalog: only the author (and a human) see the proposed skill; briefed is not bumped for others.
+    // Full brief catalog: active skills only (SK-6), for every caller; briefed is never bumped for the draft.
     const fullBrief = (ctx: RequestContext): string => (assembleBrief(ctx, { scope: "sample-app", size: "full" }) as { brief: string }).brief;
-    const otherBrief = fullBrief(other);
-    expect(otherBrief).toContain("live-skill");
-    expect(otherBrief).not.toContain("draft-skill");
+    for (const ctx of [other, author, human]) {
+      const text = fullBrief(ctx);
+      expect(text).toContain("live-skill");
+      expect(text).not.toContain("draft-skill");
+    }
     expect(briefed(draft.id)).toBe(0);
-    expect(fullBrief(author)).toContain("draft-skill");
-    expect(fullBrief(human)).toContain("draft-skill");
+
+    // Supersession chain: a proposed skill that supersedes an active one is not named to another agent.
+    const v2 = writeEntry(authorWrite, {
+      scope: "sample-app",
+      kind: "skill",
+      title: "live-skill",
+      body: SKILL_BODY("live-skill", "Version two."),
+      supersedes: live.ref,
+      request_id: newId(),
+    } as never);
+    if ("held" in v2) throw new Error("unexpected hold");
+    expect(v2.status).toBe("proposed");
+    const supersededBy = (ctx: RequestContext): unknown => (getEntries(ctx, [live.id])[0] as { superseded_by?: unknown }).superseded_by;
+    expect(supersededBy(other)).toBeUndefined();
+    expect(supersededBy(author)).toBe(v2.ref);
+    expect(supersededBy(human)).toBe(v2.ref);
 
     // Denied scope control: an agent without access to the scope sees nothing, active or proposed.
     const outsider = reqCtx(f, f.codexId, "codex@laptop", ["pool-notes"]);
