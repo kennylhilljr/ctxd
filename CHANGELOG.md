@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: `ctxd import` works on a fresh scope ([#208](https://github.com/kennylhilljr/ctxd/issues/208))
+
+`ctxd import` granted its import client `propose` with no expiry, which `client_grants.expires_at NOT NULL` rejected, so a non-dry-run import into a scope without a grant failed. Client grants are temporary (Spec 10.5): the import client now gets a one-hour `propose` grant, refreshed at the start of each import when it is missing, expired, read-only or has less than an hour left; an unexpired human `write` grant is kept. The sanitizer check now runs before the import client or its grant is written, so an import refused for `--yes` changes nothing. A new CLI test runs `ctxd import` against a fresh data dir.
+
 ### Purge replaces the title-derived slug with a neutral placeholder ([#204](https://github.com/kennylhilljr/ctxd/issues/204), [#205](https://github.com/kennylhilljr/ctxd/issues/205))
 
 A purge used to keep the entry's slug, which is derived from its title, in the stub row and in the purge event's payload, so words from a purged title stayed on every node and in every backup. The stub's slug and the purge event's `slug` field are now `purged-<entry_id lowercased>`, and applying any purge event, including one from an older node or one already in the log, writes that placeholder whatever slug its payload carries, so every node and every rebuild converge on the same neutral stub. A purged entry's ctxd:// path moves to the placeholder path; the Markdown mirror deletes the old file and never writes one under the new name. Schema version 27 rewrites the slug of entries purged before the upgrade. Purge events stored before this change keep the title slug in their own payload, the documented residual. [LLD: Context hygiene v2](docs/lld/LLD-context-hygiene-v2.md) 7.6.6 records the rule; the FTS and free-page residue after a plain purge stays a separate issue. [Test plan v21](docs/test/test-plan-v21.md) adds the new tests to CH-AC-4.
