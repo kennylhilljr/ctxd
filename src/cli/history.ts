@@ -1,4 +1,9 @@
-/** `ctxd history <ref>` (SPEC v6 section 13): show every change to an entry, from the event log. */
+/**
+ * `ctxd history <ref>` (SPEC v6 section 13): show every change to an entry, from the event log.
+ * Each line names the author (client), the machine the change came from (origin node) and the
+ * changed part's prior value (the event's `prev`), as KM-AC-3 requires. A purged event shows
+ * only `(purged)`, never content.
+ */
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -13,20 +18,31 @@ interface EventRow {
   part: string;
   hlc: string;
   client_id: string;
+  origin_node: string;
   payload: string;
+  prev: string | null;
 }
 
 export function printHistory(db: Database.Database, ref: string): number {
   const parsed = parseRef(ref);
   const id = parsed ? parsed.id : ref;
-  const rows = db.prepare("SELECT event_id, op, part, hlc, client_id, payload FROM events WHERE entry_id = ? ORDER BY hlc").all(id) as EventRow[];
+  const rows = db.prepare("SELECT event_id, op, part, hlc, client_id, origin_node, payload, prev FROM events WHERE entry_id = ? ORDER BY hlc").all(id) as EventRow[];
   if (rows.length === 0) throw new CtxdError("NOT_FOUND", `No events found for ${ref}`);
 
+  const clientName = db.prepare("SELECT name FROM clients WHERE client_id = ?");
+  // This machine is in `nodes`; a synced machine is known only as a peer bound to its node id.
+  const nodeName = db.prepare(
+    "SELECT name FROM nodes WHERE node_id = ? UNION ALL SELECT name FROM (SELECT name FROM peers WHERE remote_node_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC LIMIT 1)",
+  );
   for (const r of rows) {
-    const client = (db.prepare("SELECT name FROM clients WHERE client_id = ?").get(r.client_id) as { name: string } | undefined)?.name ?? r.client_id;
+    const client = (clientName.get(r.client_id) as { name: string } | undefined)?.name ?? r.client_id;
+    const machine = (nodeName.get(r.origin_node, r.origin_node) as { name: string } | undefined)?.name ?? r.origin_node;
     const payload = JSON.parse(r.payload) as Record<string, unknown>;
-    const summary = payload.purged === true ? "(purged)" : summarizePayload(r.op, payload);
-    console.log(`${r.hlc}  ${r.op.padEnd(10)} ${r.part.padEnd(10)} by ${client.padEnd(20)} ${summary}`);
+    const purged = payload.purged === true;
+    const summary = purged ? "(purged)" : summarizePayload(r.op, payload);
+    // A purged event shows no prior value: purge nulls `prev` too, and nothing of the entry's content may print.
+    const prior = purged ? "" : `  was ${r.prev === null ? "(none)" : JSON.stringify(JSON.parse(r.prev))}`;
+    console.log(`${r.hlc}  ${r.op.padEnd(10)} ${r.part.padEnd(10)} by ${client.padEnd(20)} on ${machine.padEnd(12)} ${summary}${prior}`);
   }
   return 0;
 }
