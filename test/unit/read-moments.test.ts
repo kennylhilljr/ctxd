@@ -360,3 +360,84 @@ describe("BS-AC-5: the SessionStart brief drops low-priority sections to fit ses
     expect(briefed(handoff)).toBe(1);
   });
 });
+
+describe("PA-AC-9: an unassigned agent's SessionStart brief", () => {
+  const UNASSIGNED_NOTICE =
+    "This agent is unassigned (in no pool), so only global _me is shared with it; its writes are held for the owner's review. To assign it: ctxd pool add-member <pool> claude-code";
+  /** setup()'s client in no pool, a global _me with one active convention, and a project scope it holds no grant on. */
+  function unassigned(): Fixture {
+    const f = setup();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, created_at) VALUES (?, '_me', 'me', 'all', 'any', ?)").run(newId(), now());
+    const appId = newId();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(appId, now());
+    const convention = writeEntry(writeCtxOf(f), {
+      scope: "_me",
+      kind: "convention",
+      title: "Dates",
+      summary: "Dates are ISO 8601",
+      body: "Dates are ISO 8601.",
+      request_id: newId(),
+    } as never);
+    if ("held" in convention) throw new Error("unexpected hold");
+    f.db.prepare("UPDATE entries SET status = 'active' WHERE entry_id = ?").run(convention.id);
+    const writerId = newId();
+    f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'writer', 'anthropic', ?, ?, ?)").run(
+      writerId,
+      f.nodeId,
+      newId(),
+      now(),
+    );
+    f.db.prepare("INSERT INTO client_grants (client_id, scope_id, level, expires_at, granted_by) VALUES (?, ?, 'write', ?, 'human')").run(
+      writerId,
+      appId,
+      new Date(Date.now() + 86_400_000).toISOString(),
+    );
+    writeEntry(
+      { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: writerId },
+      { scope: "sample-app", kind: "status", title: "Status", body: "Project status is secret.", request_id: newId() } as never,
+    );
+    return f;
+  }
+
+  it("PA-AC-9: an unassigned agent in a bound project scope gets global _me and the unassigned notice, not the unavailable fallback", () => {
+    const f = unassigned();
+    const text = sessionStartBrief(baseCtx(f, { scope: "sample-app", input: { source: "startup" } }))!.text;
+    expect(text.startsWith(UNASSIGNED_NOTICE)).toBe(true);
+    expect(text).toContain("Dates are ISO 8601");
+    expect(text).not.toContain("ctxd unavailable");
+    expect(text).not.toContain("Project status is secret.");
+  });
+
+  it("PA-AC-9: on resume the unassigned agent also gets the notice instead of the fallback", () => {
+    const f = unassigned();
+    const text = sessionStartBrief(baseCtx(f, { scope: "sample-app", input: { source: "resume" } }))!.text;
+    expect(text).toContain(UNASSIGNED_NOTICE);
+    expect(text).not.toContain("ctxd unavailable");
+    expect(text).not.toContain("Project status is secret.");
+  });
+
+  it("PA-AC-9: an unknown scope still gets the unavailable fallback, not the unassigned notice", () => {
+    const f = unassigned();
+    const text = sessionStartBrief(baseCtx(f, { scope: "project-b", input: { source: "startup" } }))!.text;
+    expect(text).toBe("ctxd unavailable; proceeding without shared context.");
+  });
+
+  it("PA-AC-9: with no global _me scope the unassigned agent still gets the notice, within the cap", () => {
+    const f = setup();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'sample-app', ?)").run(newId(), now());
+    const ctx = (maxChars: number): HookContext =>
+      baseCtx(f, { scope: "sample-app", input: { source: "startup" }, config: { hooks: { session_start_max_chars: maxChars } } as never });
+    expect(sessionStartBrief(ctx(100_000))!.text).toBe(UNASSIGNED_NOTICE);
+    expect(sessionStartBrief(ctx(40))!.text.length).toBeLessThanOrEqual(40);
+  });
+
+  it("PA-AC-9: an agent in a pool keeps its own access path and gets no unassigned notice", () => {
+    const f = setup();
+    f.db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-notes', 'pool-notes', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-notes', ?)").run(`client:${f.clientId}`);
+    writeStatus(f, "Pool member status.");
+    const text = sessionStartBrief(baseCtx(f, { scope: "notes", input: { source: "startup" } }))!.text;
+    expect(text).toContain("Pool member status.");
+    expect(text).not.toContain(UNASSIGNED_NOTICE);
+  });
+});

@@ -103,7 +103,7 @@ describe("session working set (SPEC v4 10.5)", () => {
     expect(workingSet(desktop, scopes.notes!, all, snapshot, undefined, 0)).toEqual(["me", "meNotes", "notes"]);
   });
 
-  // PA-AC-9: working-set clause only; the unassigned notice is not built (see the test plan note)
+  // PA-AC-9: working-set clause; the unassigned notice is asserted in read-moments.test.ts
   it("gives an out-of-pool or unassigned agent only global _me", () => {
     expect(workingSet(codex, scopes.notes!, all, snapshot, undefined, 0)).toEqual(["me"]);
     expect(workingSet(cursor, scopes.sampleApp!, all, snapshot, undefined, 0)).toEqual(["me"]);
