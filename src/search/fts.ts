@@ -12,6 +12,7 @@ import {
   loadScopeInfos,
   sessionWorkingSet,
   entryColumns,
+  isHiddenProposedSkill,
   type EntryRow,
 } from "../tools/support.js";
 import { timeWindow } from "../journal/time.js";
@@ -221,7 +222,7 @@ export async function runSearch(
   for (const row of candidateRows) {
     if (EXCLUDED_STATUSES.has(row.status) || row.purged_at) continue;
     if (!input.include_proposed && row.status === "proposed") continue;
-    if (row.kind === "skill" && row.status === "proposed" && ctx.vendor !== "human" && row.created_by !== ctx.clientId) continue;
+    if (isHiddenProposedSkill(ctx, row)) continue;
 
     const t = row.kind === "journal" ? hlcToMs(row.created_hlc) : hlcToMs(row.updated_hlc);
     if (window.from !== undefined && t < window.from) continue;

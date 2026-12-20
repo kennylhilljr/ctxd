@@ -18,6 +18,7 @@ import {
   clientName,
   loadScopeInfos,
   sessionWorkingSet,
+  isHiddenProposedSkill,
   type EntryRow,
 } from "../tools/support.js";
 import type { RequestContext } from "../server/context.js";
@@ -372,7 +373,8 @@ export function assembleBriefParts(
       .prepare(
         `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${inList(workingIds)}) AND e.kind = 'skill' AND e.status IN ${activeStatuses}`,
       )
-      .all(...workingIds) as EntryRow[];
+      .all(...workingIds)
+      .filter((r) => !isHiddenProposedSkill(ctx, r as EntryRow)) as EntryRow[]; // SK-AC-3: full lists only the caller's own proposed skills
     const listed: string[] = [];
     const lines = rows
       .map((r) => {

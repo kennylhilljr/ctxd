@@ -474,9 +474,8 @@ describe("skill visibility by persona and status", () => {
     expect(await searchTitles(otherPersona, "_me.pool-dev", "widgets")).toEqual([]);
   });
 
-  // SK-AC-3: only the built parts. context_get by id or ref, folder listings and the full-size
-  // brief catalog are not covered because they do not hide the skill yet; this is noted in the
-  // test plan.
+  // SK-AC-3: search, lookup, the skill path, the normal brief catalog and sync. The remaining read
+  // paths (id, ref, folder listings, related, full brief) are covered by the next test.
   it("hides a proposed agent-written skill from other agents in search, lookup, the skill path, the brief catalog and sync (SK-AC-3)", async () => {
     const f = visSetup();
     const author = reqCtx(f, f.codexId, "codex@laptop", ["pool-dev"]);
@@ -512,5 +511,96 @@ describe("skill visibility by persona and status", () => {
     } as never);
     if ("held" in live) throw new Error("unexpected hold");
     expect(getEntries(other, ["ctxd://sample-app/skills/live-skill/SKILL.md"])).toHaveLength(1);
+  });
+
+  it("hides another agent's proposed skill from context_get by id or ref, folder listings, related entries and the full brief (SK-AC-3)", () => {
+    const f = visSetup();
+    const author = reqCtx(f, f.codexId, "codex@laptop", ["pool-dev"]);
+    const other = reqCtx(f, f.cursorId, "cursor@laptop", ["pool-dev"]);
+    const human: RequestContext = { ...reqCtx(f, f.humanId, "human", []), vendor: "human" };
+    const authorWrite: WriteContext = { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId: f.codexId, assumedPools: ["pool-dev"] };
+
+    const draft = writeEntry(authorWrite, {
+      scope: "sample-app",
+      kind: "skill",
+      title: "draft-skill",
+      body: SKILL_BODY("draft-skill", "How to polish the sample-app gadgets."),
+      request_id: newId(),
+    } as never);
+    if ("held" in draft) throw new Error("unexpected hold");
+    expect(draft.status).toBe("proposed");
+    // Control: an unrelated proposed entry from the same author stays visible by id (only skills are hidden).
+    const proposedDecision = writeEntry(authorWrite, {
+      scope: "sample-app",
+      kind: "decision",
+      title: "Use gadget polish v2",
+      body: "Agreed.",
+      request_id: newId(),
+    } as never);
+    if ("held" in proposedDecision) throw new Error("unexpected hold");
+    expect(proposedDecision.status).toBe("proposed");
+    const live = writeEntry(ctxFor(f, f.humanId), {
+      scope: "sample-app",
+      kind: "skill",
+      title: "live-skill",
+      body: SKILL_BODY("live-skill"),
+      request_id: newId(),
+    } as never);
+    if ("held" in live) throw new Error("unexpected hold");
+    const pointer = writeEntry(ctxFor(f, f.humanId), {
+      scope: "sample-app",
+      kind: "decision",
+      title: "Gadget polish pointer",
+      body: "See the skills.",
+      links: [
+        { type: "relates_to", ref: draft.ref },
+        { type: "relates_to", ref: live.ref },
+      ],
+      request_id: newId(),
+    } as never);
+    if ("held" in pointer) throw new Error("unexpected hold");
+
+    const reads = (id: string): number =>
+      ((f.db.prepare("SELECT reads FROM read_stats WHERE entry_id = ?").get(id) as { reads: number } | undefined)?.reads ?? 0);
+    const briefed = (id: string): number =>
+      ((f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(id) as { briefed: number } | undefined)?.briefed ?? 0);
+
+    // By raw id and by formatted ref: nothing for another agent, and no read is counted.
+    expect(getEntries(other, [draft.id])).toEqual([]);
+    expect(getEntries(other, [draft.ref])).toEqual([]);
+    expect(reads(draft.id)).toBe(0);
+    expect(getEntries(other, [live.id, proposedDecision.id])).toHaveLength(2);
+    // The author and a human still read it directly.
+    expect(getEntries(author, [draft.ref])).toHaveLength(1);
+    expect(getEntries(human, [draft.id])).toHaveLength(1);
+
+    // Scope listing: the hidden skill does not count toward the skill folder.
+    type Folder = { overview: string; children: { summary: string }[] };
+    const scopeListing = (ctx: RequestContext): Folder =>
+      (contextGet(ctx, { ids: ["ctxd://sample-app/"], related: false, max_tokens: 3000 }) as { folders: Folder[] }).folders[0]!;
+    expect(scopeListing(other).overview).toContain("skill: 1");
+    expect(scopeListing(author).overview).toContain("skill: 2");
+    expect(scopeListing(human).overview).toContain("skill: 2");
+
+    // Related entries: the hidden skill is left out entirely (not even as a restricted stub).
+    const relatedRefs = (ctx: RequestContext): string[] => {
+      const out = contextGet(ctx, { ids: [pointer.id], related: true, max_tokens: 3000 }) as { entries: { related?: { ref: string }[] }[] };
+      return (out.entries[0]!.related ?? []).map((r) => r.ref);
+    };
+    expect(relatedRefs(other)).toEqual([live.ref]);
+    expect(relatedRefs(author).sort()).toEqual([draft.ref, live.ref].sort());
+
+    // Full brief catalog: only the author (and a human) see the proposed skill; briefed is not bumped for others.
+    const fullBrief = (ctx: RequestContext): string => (assembleBrief(ctx, { scope: "sample-app", size: "full" }) as { brief: string }).brief;
+    const otherBrief = fullBrief(other);
+    expect(otherBrief).toContain("live-skill");
+    expect(otherBrief).not.toContain("draft-skill");
+    expect(briefed(draft.id)).toBe(0);
+    expect(fullBrief(author)).toContain("draft-skill");
+    expect(fullBrief(human)).toContain("draft-skill");
+
+    // Denied scope control: an agent without access to the scope sees nothing, active or proposed.
+    const outsider = reqCtx(f, f.codexId, "codex@laptop", ["pool-notes"]);
+    expect(getEntries(outsider, [live.id, draft.id])).toEqual([]);
   });
 });

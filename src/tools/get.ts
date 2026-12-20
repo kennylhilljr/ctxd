@@ -15,6 +15,7 @@ import {
   clientInfoOf,
   clientName,
   loadScopeInfos,
+  isHiddenProposedSkill,
   type EntryRow,
 } from "./support.js";
 import type { RequestContext } from "../server/context.js";
@@ -86,13 +87,14 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       } catch (err) {
         throw err instanceof CtxdError ? err : new CtxdError("VALIDATION", "Invalid ctxd:// path", {}, "ids");
       }
-      resolvePath(db, parsed, scopeByName, canRead, readOrDeny, entries, folders);
+      resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders);
       continue;
     }
     const ref = parseRef(id);
     if (!ref) throw new CtxdError("VALIDATION", `Not a valid id, reference, path or skill name: ${id}`, {}, "ids");
     const row = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`).get(ref.id) as EntryRow | undefined;
-    if (!row || !readOrDeny(row.scope_id)) continue; // unreadable or missing resolves to nothing, not an error
+    // Unreadable, missing or hidden (SK-AC-3) resolves to nothing, not an error.
+    if (!row || !readOrDeny(row.scope_id) || isHiddenProposedSkill(ctx, row)) continue;
     const s = scopeById.get(row.scope_id)!;
     entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
   }
@@ -118,7 +120,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
         const targetRow = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`).get(targetRef.id) as
           | EntryRow
           | undefined;
-        if (!targetRow) continue;
+        if (!targetRow || isHiddenProposedSkill(ctx, targetRow)) continue;
         const targetScope = scopeById.get(targetRow.scope_id)!;
         const visible = visibleOrRestricted(
           { ref: formatRef(targetScope.row.name, targetRow.entry_id) },
@@ -185,15 +187,17 @@ export function resolveSupersededBy(ctx: RequestContext, entryId: string): strin
   const client = clientInfoOf(ctx);
   const scopeById = new Map(loadScopeInfos(db).map(({ row, info }) => [row.scope_id, { row, info }]));
   const successor = db.prepare(
-    "SELECT entry_id, scope_id FROM entries WHERE supersedes LIKE ? AND entry_id != ? ORDER BY created_hlc, entry_id LIMIT 1",
+    "SELECT entry_id, scope_id, kind, status, created_by FROM entries WHERE supersedes LIKE ? AND entry_id != ? ORDER BY created_hlc, entry_id LIMIT 1",
   );
   const visited = new Set([entryId]);
   let current = entryId;
   let end: string | null = null;
   for (let hop = 0; hop < SUPERSESSION_MAX_HOPS; hop++) {
     // ULIDs use only [0-9A-Z], so the id never contains a LIKE wildcard.
-    const next = successor.get(`%/${current}`, current) as { entry_id: string; scope_id: string } | undefined;
-    if (!next || visited.has(next.entry_id)) break;
+    const next = successor.get(`%/${current}`, current) as
+      | (Pick<EntryRow, "entry_id" | "scope_id" | "kind" | "status" | "created_by">)
+      | undefined;
+    if (!next || visited.has(next.entry_id) || isHiddenProposedSkill(ctx, next)) break;
     const scope = scopeById.get(next.scope_id);
     if (!scope) break;
     const visible = visibleOrRestricted({ ref: formatRef(scope.row.name, next.entry_id) }, scope.info, client, snapshot, ctx.assumedPools, undefined, Date.now());
@@ -255,7 +259,7 @@ function resolveSkillName(
 }
 
 function resolvePath(
-  db: Database.Database,
+  ctx: RequestContext,
   parsed: ParsedPath,
   scopeByName: Map<string, { row: { scope_id: string; name: string }; info: ScopeInfo & { id: string } }>,
   canRead: (scopeId: string) => boolean,
@@ -263,6 +267,8 @@ function resolvePath(
   entries: EntryOut[],
   folders: FolderOut[],
 ): void {
+  const { db } = ctx;
+  const visible = (r: EntryRow): boolean => !isHiddenProposedSkill(ctx, r);
   if (parsed.type === "root") {
     const readableScopes = [...scopeByName.values()].filter((s) => canRead(s.row.scope_id) && s.info.kind !== "hold");
     folders.push({
@@ -282,9 +288,14 @@ function resolvePath(
     const scope = scopeByName.get(parsed.scope);
     if (!scope || !canRead(scope.row.scope_id)) return; // unreadable -> resolves to nothing
     if (parsed.type === "scope") {
+      // Another agent's proposed skill does not count toward the listing (SK-AC-3).
       const counts = db
-        .prepare("SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status NOT IN ('deleted','purged') GROUP BY kind")
-        .all(scope.row.scope_id) as { kind: Kind; n: number }[];
+        .prepare(
+          `SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status NOT IN ('deleted','purged')
+             AND NOT (kind = 'skill' AND status = 'proposed' AND ? = 0 AND created_by != ?)
+           GROUP BY kind`,
+        )
+        .all(scope.row.scope_id, ctx.vendor === "human" ? 1 : 0, ctx.clientId) as { kind: Kind; n: number }[];
       folders.push({
         path: `ctxd://${parsed.scope}/`,
         abstract: scope.row.name,
@@ -295,7 +306,8 @@ function resolvePath(
     }
     const kindRows = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.status IN ('active','proposed')`)
-      .all(scope.row.scope_id, parsed.kind) as EntryRow[];
+      .all(scope.row.scope_id, parsed.kind)
+      .filter((r) => visible(r as EntryRow)) as EntryRow[];
     const now = Date.now();
     const ranked = kindRows.map((r) => ({ r, imp: entryImportance(db, r, now) })).sort((a, b) => b.imp - a.imp).slice(0, 15);
     folders.push({
@@ -318,7 +330,7 @@ function resolvePath(
     const row = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.slug = ?`)
       .get(scope.row.scope_id, parsed.kind, parsed.slug) as EntryRow | undefined;
-    if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
+    if (row && visible(row)) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
     return;
   }
   if (parsed.type === "skill") {
