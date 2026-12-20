@@ -8,7 +8,7 @@ import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { upsertSession, eventTouchesSessionState } from "../../src/hooks/sessions.js";
 import { readStateFile, writeStateFileLocked } from "../../src/hooks/stateFile.js";
-import { dispatchWithDb, withDeadline, HOOK_HANDLERS } from "../../src/cli/hook.js";
+import { dispatchWithDb, withDeadline, HOOK_HANDLERS, HOOK_BUSY_TIMEOUT_MS, hookBusyTimeoutMs } from "../../src/cli/hook.js";
 import { CLAUDE_CODE_ADAPTER, CODEX_ADAPTER } from "../../src/hooks/adapters.js";
 
 function freshDb(): Database.Database {
@@ -177,6 +177,15 @@ describe("dispatchWithDb and withDeadline (SPEC v6 section 9.1, 9.2)", () => {
     expect(result).toBeUndefined();
     const row = f.db.prepare("SELECT state FROM sessions WHERE session_ref = ?").get("codex:xyz") as { state: string };
     expect(row.state).toBe("active");
+  });
+});
+
+describe("hookBusyTimeoutMs (LLD Hooks 9.1, HK-AC-3)", () => {
+  it("waits at most 100 ms for the store's write lock, and never longer than the dispatch budget left", () => {
+    expect(HOOK_BUSY_TIMEOUT_MS).toBe(100);
+    expect(hookBusyTimeoutMs(1000)).toBe(100);
+    expect(hookBusyTimeoutMs(50.7)).toBe(50);
+    expect(hookBusyTimeoutMs(0.4)).toBe(1); // 0 would mean "never wait", not "no budget"; dispatch is skipped at 0 anyway
   });
 });
 

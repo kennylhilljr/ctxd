@@ -1,4 +1,4 @@
-import { closeSync, mkdtempSync, openSync, writeSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -45,6 +45,49 @@ describe("openDatabase (SPEC v6 section 4)", () => {
     const row = second.prepare("SELECT name FROM nodes WHERE node_id = 'n1'").get() as { name: string } | undefined;
     expect(row?.name).toBe("air");
     second.close();
+  });
+
+  it("waits busyTimeoutMs for another connection's write lock, and 5 s when it is omitted (LLD Hooks 9.1, HK-AC-3)", () => {
+    const path = tmpDbPath();
+    openDatabase(path, { create: true }).close();
+
+    const fast = openDatabase(path, { busyTimeoutMs: 100 });
+    expect(fast.pragma("busy_timeout", { simple: true })).toBe(100);
+    const holder = new Database(path);
+    holder.exec("BEGIN IMMEDIATE");
+    try {
+      const started = Date.now();
+      expect(() => fast.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES ('n2','b','home','t')").run()).toThrow(/locked|busy/i);
+      expect(Date.now() - started).toBeLessThan(1000);
+    } finally {
+      holder.exec("ROLLBACK");
+      holder.close();
+      fast.close();
+    }
+
+    const plain = openDatabase(path);
+    expect(plain.pragma("busy_timeout", { simple: true })).toBe(5000);
+    plain.close();
+  });
+
+  it("closes the handle when a corrupt file fails initialization", () => {
+    const path = tmpDbPath();
+    writeFileSync(path, "not a database, and long enough to have a header to reject.".repeat(4));
+
+    const opened: Database.Database[] = [];
+    const proto = Database.prototype as unknown as { pragma: (...args: unknown[]) => unknown };
+    const original = proto.pragma;
+    proto.pragma = function (this: Database.Database, ...args: unknown[]) {
+      if (!opened.includes(this)) opened.push(this);
+      return original.apply(this, args);
+    };
+    try {
+      expect(() => openDatabase(path)).toThrow(/not a database/);
+    } finally {
+      proto.pragma = original;
+    }
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.open).toBe(false);
   });
 
   it("refuses to open a database at a newer or unknown schema version", () => {

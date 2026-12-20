@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADAPTERS, CTXD_HOOK_EVENTS } from "../../src/hooks/adapters.js";
@@ -367,13 +368,13 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
     expect(await healthy()).toBe(false);
 
-    // `ctxd hook` reads the store directly rather than through the server (LLD drift filed
-    // separately), so with the server gone each event still does its normal work.
+    // `ctxd hook` reads and writes the store directly and never calls the server (LLD Hooks v4
+    // 9.1), so with the server gone each event still does its normal work.
     expectExitZeroInTime(await replayEveryEvent("stop-1", install, { sequential: true, timing: true }));
   }, 120_000);
 
   it("the store becomes unreachable mid-session: every event exits 0 within its deadline, printing at most one line", async () => {
-    // The unreachable case a hook can actually hit, since it reaches ctxd through the store.
+    // An unreachable store is the failure a hook can actually hit, since it reaches ctxd only through the store.
     renameSync(join(install.dataDir, "ctxd.db"), join(install.dataDir, "ctxd.db.away"));
     writeFileSync(join(install.dataDir, "ctxd.db"), "not a database");
     try {
@@ -382,6 +383,38 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
       for (const r of results) expect(r.stdout.split("\n").filter((l) => l.length > 0).length, `${r.label} printed: ${r.stdout}`).toBeLessThanOrEqual(1);
     } finally {
       renameSync(join(install.dataDir, "ctxd.db.away"), join(install.dataDir, "ctxd.db"));
+    }
+  }, 120_000);
+
+  it("HK-AC-3: another process holds the store's write lock: every event exits 0 within its deadline, and SessionStart writes once it is released", async () => {
+    // Hooks write the store alongside the server and other hooks (SQLite WAL, one writer at a
+    // time). A lock wait is synchronous, so only the hook's short busy timeout keeps it inside the
+    // deadline; with better-sqlite3's 5 s default, SessionStart would overrun its 1 s budget.
+    const holder = new Database(join(install.dataDir, "ctxd.db"));
+    const sessionRows = (prefix: string): number =>
+      (holder.prepare("SELECT count(*) AS n FROM sessions WHERE session_ref LIKE ?").get(`%:${prefix}-%`) as { n: number }).n;
+    try {
+      holder.exec("BEGIN IMMEDIATE");
+      let results: Replay[];
+      try {
+        results = await replayEveryEvent("lock-1", install, { sequential: true, timing: true });
+        expect(sessionRows("lock-1"), "a SessionStart wrote while the store was locked").toBe(0);
+      } finally {
+        holder.exec("ROLLBACK");
+      }
+      expectExitZeroInTime(results);
+      for (const r of results) expect(r.stdout.split("\n").filter((l) => l.length > 0).length, `${r.label} printed: ${r.stdout}`).toBeLessThanOrEqual(1);
+
+      const start = await spawnCli(
+        ["hook", "session-start", "--client", "claude-code", "--config", install.config, "--data-dir", install.dataDir],
+        JSON.stringify({ session_id: "lock-2-claude-code", cwd: "/scratch/sample-app", source: "startup" }),
+        {},
+        REPO_ROOT,
+      );
+      expect(start.status).toBe(0);
+      expect(sessionRows("lock-2")).toBe(1);
+    } finally {
+      holder.close();
     }
   }, 120_000);
 });

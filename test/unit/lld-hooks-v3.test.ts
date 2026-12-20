@@ -3,11 +3,18 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { codexConfigToml } from "../../src/cli/install-hooks.js";
 
-/** LLD Hooks v3 records the Codex facts confirmed in Spec v11 section 16, items 1, 2 and 9 (#232). */
+/**
+ * LLD Hooks v3 recorded the Codex facts confirmed in Spec v11 section 16, items 1, 2 and 9 (#232).
+ * Later versions keep them, so this checks whichever Hooks LLD the documentation map lists.
+ */
 
-const lld = readFileSync(join(process.cwd(), "docs", "lld", "LLD-hooks-v3.md"), "utf8");
+const docs = join(process.cwd(), "docs");
+const map = readFileSync(join(docs, "README.md"), "utf8");
+const hooksPath = /\[Hooks v\d+\]\((lld\/LLD-hooks-v\d+\.md)\)/.exec(map)![1]!;
+const specPath = /\[Spec v\d+\]\((spec\/SPEC-v\d+\.md)\)/.exec(map)![1]!;
+const lld = readFileSync(join(docs, hooksPath), "utf8");
 
-describe("LLD Hooks v3 (Spec v11 section 16 items 1, 2 and 9)", () => {
+describe("LLD Hooks v3 and later (Spec v11 section 16 items 1, 2 and 9)", () => {
   it("drops the stale Codex claims and verify notes on input fields", () => {
     expect(lld).not.toContain("[[hooks.PostCompact]]");
     expect(lld).not.toContain("Codex clamps hook timeouts to 3 seconds");
@@ -24,8 +31,8 @@ describe("LLD Hooks v3 (Spec v11 section 16 items 1, 2 and 9)", () => {
     expect(match?.[1]).toBe(codexConfigToml());
   });
 
-  it("is the hooks LLD the documentation map and Spec v11 link to", () => {
-    expect(readFileSync(join(process.cwd(), "docs", "README.md"), "utf8")).toContain("lld/LLD-hooks-v3.md");
-    expect(readFileSync(join(process.cwd(), "docs", "spec", "SPEC-v11.md"), "utf8")).toContain("../lld/LLD-hooks-v3.md");
+  it("is at least v3, and the latest Spec links to the hooks LLD the documentation map lists", () => {
+    expect(Number(/-v(\d+)\.md$/.exec(hooksPath)![1])).toBeGreaterThanOrEqual(3);
+    expect(readFileSync(join(docs, specPath), "utf8")).toContain(`../${hooksPath}`);
   });
 });
