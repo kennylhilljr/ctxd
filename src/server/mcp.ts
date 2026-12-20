@@ -23,6 +23,7 @@ import type { SealedPoolStore } from "../sealed/store.js";
 import { accessLevel, atLeast } from "../access/level.js";
 import { loadAccessSnapshot, loadClient, loadScopeByName } from "../store/snapshot.js";
 import { parseRef } from "../model/refs.js";
+import { recordAccessDenied } from "../store/rejections.js";
 
 /**
  * MCP Streamable HTTP server on 127.0.0.1 (SPEC v6 sections 1 and 8): authenticates every
@@ -216,6 +217,8 @@ async function handleToolCall(ctx: RequestContext, toolName: string, rawArgs: Re
         const client = loadClient(ctx.db, ctx.clientId);
         const required = toolName === "context_brief" || toolName === "context_search" || toolName === "context_get" || toolName === "context_flag" ? "read" : "write";
         if (!client || !atLeast(accessLevel(client, scope, loadAccessSnapshot(ctx.db), Date.now(), ctx.assumedPools), required)) {
+          // Denied before dispatch, so the handler (which records its own denials) never runs: record it here (PA-AC-1).
+          if (AUDITED_DENIALS.has(toolName)) recordAccessDenied(ctx.db, ctx.clientId, scope.id, toolName);
           throw new CtxdError("SCOPE_FORBIDDEN", `No ${required} access to scope ${routedScope}`);
         }
         result = await ctx.sealedStore.forScope(scope.id, (routedDb) => handler({ ...ctx, db: routedDb }, validated));
@@ -233,6 +236,9 @@ async function handleToolCall(ctx: RequestContext, toolName: string, rawArgs: Re
   recordMetrics(ctx, toolName, scopeId, text, truncated);
   return { content: [{ type: "text", text }] };
 }
+
+/** Tools whose access denials are recorded as rejections (PA-AC-1); context_write records its own. */
+const AUDITED_DENIALS: ReadonlySet<string> = new Set(["context_get", "context_search", "context_brief", "context_claim"]);
 
 function scopeNameForCall(input: Record<string, unknown>): string | null {
   if (typeof input.scope === "string" && input.scope !== "*") return input.scope;

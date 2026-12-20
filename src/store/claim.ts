@@ -16,6 +16,7 @@ import { writeEntry, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { nextEventHlc } from "./hlc.js";
+import { recordAccessDenied } from "./rejections.js";
 
 /**
  * context_claim (SPEC v6 section 7.5): claims are events in the task entry's history; `leases`
@@ -96,11 +97,11 @@ export function handleClaim(ctx: WriteContext, input: ClaimInput): unknown {
   const snapshot = loadAccessSnapshot(db);
   const level = accessLevel(client, scope, snapshot, Date.now(), ctx.assumedPools);
 
-  if (input.action === "list") {
-    if (!atLeast(level, "read")) throw new CtxdError("SCOPE_FORBIDDEN", `No access to scope: ${scope.name}`);
-    return listClaims(db, scope);
+  if (!atLeast(level, input.action === "list" ? "read" : "propose")) {
+    recordAccessDenied(db, ctx.clientId, scope.id, "context_claim"); // PA-AC-1, before any task, event or lease change
+    throw new CtxdError("SCOPE_FORBIDDEN", `No access to scope: ${scope.name}`);
   }
-  if (!atLeast(level, "propose")) throw new CtxdError("SCOPE_FORBIDDEN", `No access to scope: ${scope.name}`);
+  if (input.action === "list") return listClaims(db, scope);
   return input.action === "claim" ? claimTask(ctx, input, scope, client) : releaseTask(ctx, input, scope, client);
 }
 

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { accessLevel, atLeast, visibleOrRestricted, type ScopeInfo } from "../access/level.js";
+import { recordAccessDenied } from "../store/rejections.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
 import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
@@ -53,13 +54,25 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     const s = scopeById.get(scopeId);
     return !!s && atLeast(accessLevel(client, s.info, snapshot, Date.now(), ctx.assumedPools), "read");
   };
+  // An explicitly named target in a scope the client cannot read still resolves to nothing, but the
+  // attempt is recorded once per scope per call (PA-AC-1). Root discovery and related-entry
+  // placeholders filter with canRead and record nothing.
+  const denied = new Set<string>();
+  const readOrDeny = (scopeId: string): boolean => {
+    if (canRead(scopeId)) return true;
+    if (!denied.has(scopeId)) {
+      denied.add(scopeId);
+      recordAccessDenied(db, ctx.clientId, scopeId, "context_get");
+    }
+    return false;
+  };
 
   const entries: EntryOut[] = [];
   const folders: FolderOut[] = [];
 
   for (const id of input.ids) {
     if (id.startsWith("skill:")) {
-      const row = resolveSkillName(db, id.slice("skill:".length), canRead);
+      const row = resolveSkillName(db, id.slice("skill:".length), canRead, readOrDeny);
       if (row) {
         const s = scopeById.get(row.scope_id)!;
         entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
@@ -73,13 +86,13 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       } catch (err) {
         throw err instanceof CtxdError ? err : new CtxdError("VALIDATION", "Invalid ctxd:// path", {}, "ids");
       }
-      resolvePath(db, parsed, scopeByName, canRead, entries, folders);
+      resolvePath(db, parsed, scopeByName, canRead, readOrDeny, entries, folders);
       continue;
     }
     const ref = parseRef(id);
     if (!ref) throw new CtxdError("VALIDATION", `Not a valid id, reference, path or skill name: ${id}`, {}, "ids");
     const row = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`).get(ref.id) as EntryRow | undefined;
-    if (!row || !canRead(row.scope_id)) continue; // unreadable or missing resolves to nothing, not an error
+    if (!row || !readOrDeny(row.scope_id)) continue; // unreadable or missing resolves to nothing, not an error
     const s = scopeById.get(row.scope_id)!;
     entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
   }
@@ -223,12 +236,20 @@ function toEntryOut(db: Database.Database, row: EntryRow, scope: string, scopeKi
   };
 }
 
-function resolveSkillName(db: Database.Database, name: string, canRead: (scopeId: string) => boolean): EntryRow | null {
+function resolveSkillName(
+  db: Database.Database,
+  name: string,
+  canRead: (scopeId: string) => boolean,
+  readOrDeny: (scopeId: string) => boolean,
+): EntryRow | null {
   const candidates = db
     .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.skill_name = ? AND e.status = 'active'`)
     .all(name) as EntryRow[];
   const readable = candidates.filter((c) => canRead(c.scope_id));
-  if (!readable.length) return null;
+  if (!readable.length) {
+    for (const c of candidates) readOrDeny(c.scope_id); // the skill exists only where the client cannot read: audit it
+    return null;
+  }
   readable.sort((a, b) => (a.created_hlc < b.created_hlc ? -1 : 1));
   return readable[0]!;
 }
@@ -238,6 +259,7 @@ function resolvePath(
   parsed: ParsedPath,
   scopeByName: Map<string, { row: { scope_id: string; name: string }; info: ScopeInfo & { id: string } }>,
   canRead: (scopeId: string) => boolean,
+  readOrDeny: (scopeId: string) => boolean,
   entries: EntryOut[],
   folders: FolderOut[],
 ): void {
@@ -253,7 +275,7 @@ function resolvePath(
   }
   if (parsed.type === "scope" || parsed.type === "folder") {
     const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return; // unreadable -> resolves to nothing
+    if (!scope || !readOrDeny(scope.row.scope_id)) return; // unreadable -> resolves to nothing
     if (parsed.type === "scope") {
       const counts = db
         .prepare("SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status NOT IN ('deleted','purged') GROUP BY kind")
@@ -287,7 +309,7 @@ function resolvePath(
   }
   if (parsed.type === "entry") {
     const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return;
+    if (!scope || !readOrDeny(scope.row.scope_id)) return;
     const row = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.slug = ?`)
       .get(scope.row.scope_id, parsed.kind, parsed.slug) as EntryRow | undefined;
@@ -296,7 +318,7 @@ function resolvePath(
   }
   if (parsed.type === "skill") {
     const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return;
+    if (!scope || !readOrDeny(scope.row.scope_id)) return;
     const row = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.skill_name = ? AND e.status = 'active'`)
       .get(scope.row.scope_id, parsed.name) as EntryRow | undefined;

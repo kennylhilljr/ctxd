@@ -95,4 +95,8 @@ describe("test plan traceability", () => {
     const ids = [13, 14, 15, 16, 17, 18, 19, 20, 21].map((n) => `RP-AC-${n}`);
     expect(ids.filter((id) => !new RegExp(`\\b${id}\\b`).test(tests))).toEqual([]);
   });
+
+  it("cites PA-AC-1 in both rejection-recording test files (issue 235)", () => {
+    for (const f of ["test/unit/access-rejections.test.ts", "test/unit/mcp-access-rejections.test.ts"]) expect(read(f), f).toMatch(/\bPA-AC-1\b/);
+  });
 });

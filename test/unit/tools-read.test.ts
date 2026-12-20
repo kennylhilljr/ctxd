@@ -119,9 +119,9 @@ describe("contextSearch (SPEC v6 section 11.2)", () => {
     expect(result.results).toHaveLength(0);
   });
 
-  // PA-AC-1: reads outside the persona are refused. The criterion's 'record the attempt as a
-  // rejection' clause is not built for reads, search or claims, and is noted in the test plan,
-  // so this test does not assert rejection rows.
+  // PA-AC-1: reads outside the persona are refused. The 'record the attempt as a rejection'
+  // clause is asserted in access-rejections.test.ts (handlers) and mcp-access-rejections.test.ts
+  // (the MCP listener), so this test checks only the refusal.
   it("refuses get, search and brief in a scope outside the persona (PA-AC-1)", async () => {
     const f = setup();
     const created = writeEntry(writeCtx(f, f.humanId), {

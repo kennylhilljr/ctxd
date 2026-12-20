@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: denied reads, searches, briefs and claims are recorded as rejections ([#235](https://github.com/kennylhilljr/ctxd/issues/235))
+
+PA-AC-1 says an access attempt outside the persona is refused and recorded as a rejection, but only writes and inbox pulls wrote a row to `rejections`. A get, search, brief or claim refused by access evaluation now writes one metadata-only row (client, scope, tool and `SCOPE_FORBIDDEN`, with no entry, detail or request text). The handlers record their own denials, once per scope per call, including any `ctxd://` path inside an unreadable scope; when a sealed store routes the call, the MCP check before dispatch records it instead, so a refusal is never counted twice. Responses do not change: a denied get or search still returns nothing, and a denied brief or claim still fails with `SCOPE_FORBIDDEN`. Root discovery, wildcard search and restricted related-entry placeholders filter silently, as before. [Test plan v32](docs/test/test-plan-v32.md) marks PA-AC-1 Covered.
+
 ### Fix: flags, unflags and synced events open and close signals right away ([#226](https://github.com/kennylhilljr/ctxd/issues/226))
 
 Signals were recomputed only by a local write and `ctxd rebuild`, so after `ctxd flag` the `flag` signal (and the brief's FLAGGED line) appeared only at the next write in the scope, an unflag left it open, and a flag, unflag, status change or relation arriving through sync changed nothing on the receiving node until a local write there. Signals are now materialized during apply, as Spec 11.4 says: both materialize entry points refresh the touched scope's signals after any content, status, relations or purge event. `ctxd rebuild` and the `ctxd show --as-of` replay skip the per-event refresh. New tests cover each path and a three-node convergence property; test plan v31.

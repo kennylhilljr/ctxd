@@ -21,6 +21,10 @@ import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadSc
 import { syncSignalsForScope } from "../journal/sync.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { nextEventHlc } from "./hlc.js";
+import { recordRejection } from "./rejections.js";
+
+/** Re-exported so write-adjacent paths (src/inbox/pull.ts) keep importing it from here. */
+export { recordRejection };
 
 /**
  * The single write path (SPEC v6 section 6): auth, idempotency, validation, redaction,
@@ -74,16 +78,6 @@ export function defaultReviewAfter(kind: Kind, createdAtMs: number): string | nu
 
 export function nextOriginSeq(db: Database.Database, nodeId: string): number {
   return allocateOriginSeq(db, nodeId);
-}
-
-/** Exported so other write-adjacent paths (src/inbox/pull.ts) that reject untrusted input before ever calling writeEntry can log through the same audit trail. */
-export function recordRejection(
-  db: Database.Database,
-  args: { clientId: string; scopeId?: string; entryId?: string; tool: string; code: string; detail?: string },
-): void {
-  db.prepare(
-    "INSERT INTO rejections (rejection_id, client_id, scope_id, entry_id, tool, code, detail, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run(newId(), args.clientId, args.scopeId ?? null, args.entryId ?? null, args.tool, args.code, args.detail ?? null, nowIso());
 }
 
 /** Reject with `err`, first recording a metadata-only rejection row (SPEC v6 section 6). */

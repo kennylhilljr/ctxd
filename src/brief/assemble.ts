@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { accessLevel, atLeast } from "../access/level.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
+import { recordAccessDenied } from "../store/rejections.js";
 import { isFlagOn } from "../config/flags.js";
 import { CtxdError } from "../core/errors.js";
 import { nowIso } from "../core/time.js";
@@ -115,6 +116,7 @@ export function assembleBriefParts(
   const named = scopes.find(({ row }) => row.name === input.scope);
   if (!named) throw new CtxdError("VALIDATION", `Unknown scope "${input.scope}"`, {}, "scope");
   if (!atLeast(accessLevel(client, named.info, snapshot, now, ctx.assumedPools), "read")) {
+    recordAccessDenied(db, ctx.clientId, named.row.scope_id, "context_brief"); // PA-AC-1
     throw new CtxdError("SCOPE_FORBIDDEN", `No read access to "${input.scope}"`, {}, "scope");
   }
 
