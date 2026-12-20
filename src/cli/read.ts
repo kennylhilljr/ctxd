@@ -8,8 +8,13 @@ import { contextGet } from "../tools/get.js";
 import { CtxdError } from "../core/errors.js";
 
 interface GetResult {
-  entries: { ref: string; path: string; kind: string; title: string; body: string; status: string }[];
+  entries: { ref: string; path: string; kind: string; title: string; body: string; status: string; superseded_by?: string | { ref: string; restricted: true } }[];
   folders?: { path: string; abstract: string; overview: string }[];
+}
+
+/** One line for a superseded entry's replacement (KM-AC-2), shared by `ctxd read` and `ctxd show`. */
+export function formatSupersededBy(value: string | { ref: string; restricted: true }): string {
+  return typeof value === "string" ? value : `${value.ref} (restricted)`;
 }
 
 export function printRead(db: Database.Database, path: string): number {
@@ -20,6 +25,7 @@ export function printRead(db: Database.Database, path: string): number {
     const e = result.entries[0]!;
     console.log(`${e.path}  (${e.kind}, ${e.status})`);
     console.log(`Title: ${e.title}`);
+    if (e.superseded_by) console.log(`Superseded by: ${formatSupersededBy(e.superseded_by)}`);
     console.log("");
     console.log(e.body);
     return 0;
