@@ -74,6 +74,21 @@ export interface RejectionSummary {
   count: number;
 }
 
+export interface OpenFlag {
+  problem: string;
+  reason: string;
+  flagged_by: string;
+  at: string;
+}
+
+/** An entry with at least one open flag (CH-3), with every open flag on it. */
+export interface FlaggedEntry {
+  ref: string;
+  kind: string;
+  title: string;
+  flags: OpenFlag[];
+}
+
 export interface ReviewReport {
   proposed: ReviewItem[];
   conflicted: ReviewItem[];
@@ -86,6 +101,8 @@ export interface ReviewReport {
   archive_requests: { path: string; ref: string; at: string }[];
   /** Open access requests (PA-14), decided with `ctxd hold decide`. */
   access_requests: AccessRequestView[];
+  /** Entries with open flags and each flag's problem, reason, author and time (CH-3, CH-AC-1). */
+  flagged: FlaggedEntry[];
 }
 
 function mirrorConflicts(db: Database.Database): ReviewReport["mirror_conflicts"] {
@@ -123,6 +140,28 @@ function itemsByStatus(db: Database.Database, status: string): ReviewItem[] {
     created_by: loadClientName(db, r.created_by),
     at: r.created_hlc,
   }));
+}
+
+/** Every open flag, grouped by entry in entry_id order, flags oldest first. Read only. */
+function flaggedEntries(db: Database.Database): FlaggedEntry[] {
+  const rows = db
+    .prepare(
+      `SELECT f.entry_id, e.scope_id, e.kind, e.title, f.problem, f.reason, f.flagged_by, f.flagged_hlc
+       FROM flags f JOIN entries e ON e.entry_id = f.entry_id
+       WHERE f.resolved IS NULL
+       ORDER BY f.entry_id, f.flagged_hlc, f.flag_id`,
+    )
+    .all() as { entry_id: string; scope_id: string; kind: string; title: string; problem: string; reason: string; flagged_by: string; flagged_hlc: string }[];
+  const byEntry = new Map<string, FlaggedEntry>();
+  for (const r of rows) {
+    let item = byEntry.get(r.entry_id);
+    if (!item) {
+      item = { ref: entryRef(db, r.scope_id, r.entry_id), kind: r.kind, title: r.title, flags: [] };
+      byEntry.set(r.entry_id, item);
+    }
+    item.flags.push({ problem: r.problem, reason: r.reason, flagged_by: loadClientName(db, r.flagged_by), at: r.flagged_hlc });
+  }
+  return [...byEntry.values()];
 }
 
 function autoResolved(db: Database.Database): { ref: string; at: string }[] {
@@ -222,6 +261,7 @@ export function buildReviewReport(db: Database.Database, rejectionWindowDays = 7
     mirror_conflicts: mirrorConflicts(db),
     archive_requests: archiveRequests(db),
     access_requests: listAccessRequests(db),
+    flagged: flaggedEntries(db),
   };
 }
 

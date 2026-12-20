@@ -2,13 +2,15 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { handleClaim } from "../../src/store/claim.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { addRule, buildReviewReport, listRules, removeRule, resolveEntry } from "../../src/store/review.js";
+import { flagEntry, unflagEntry } from "../../src/store/flag.js";
+import { FLAG_ACTIONS, printReport } from "../../src/cli/review.js";
 import { CtxdError } from "../../src/core/errors.js";
 
 /** Tests for `ctxd review` (SPEC v6 13, 10.4, 7.4, 7.5.4): the review report, approvals and rules. */
@@ -270,5 +272,79 @@ describe("review rules (SPEC v6 10.4, human only, narrow by construction)", () =
     };
     expect(result.status).toBe("proposed");
     expect(buildReviewReport(f.db).proposed).toHaveLength(1);
+  });
+});
+
+describe("flagged entries in review (CH-3, CH-AC-1)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function reviewOutput(f: Fixture): string {
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line?: unknown) => void lines.push(String(line ?? "")));
+    printReport(buildReviewReport(f.db));
+    vi.restoreAllMocks();
+    return lines.join("\n");
+  }
+
+  function humanDecision(f: Fixture, title: string): string {
+    const created = writeEntry(wctx(f, f.humanId, []), { scope: "sample-app", kind: "decision", title, body: "Body.", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    return created.ref;
+  }
+
+  it("is empty, and review prints no Flagged section, when nothing is flagged", () => {
+    const f = setup();
+    humanDecision(f, "Use SQLite");
+    expect(buildReviewReport(f.db).flagged).toEqual([]);
+    const out = reviewOutput(f);
+    expect(out).toContain("0 flagged");
+    expect(out).not.toContain("Flagged:");
+  });
+
+  it("CH-AC-1: a decision an agent flags as wrong is listed in ctxd review with the flag and its reason", () => {
+    const f = setup();
+    const ref = humanDecision(f, "Cache layer");
+    flagEntry(wctx(f, f.agentAId), { ref, problem: "wrong", reason: "Reads bypass the cache now.", request_id: newId() });
+
+    const flagged = buildReviewReport(f.db).flagged;
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0]).toMatchObject({ ref, kind: "decision", title: "Cache layer" });
+    expect(flagged[0]!.flags).toEqual([{ problem: "wrong", reason: "Reads bypass the cache now.", flagged_by: "agent-a", at: expect.any(String) }]);
+    const hlc = (f.db.prepare("SELECT flagged_hlc FROM flags").get() as { flagged_hlc: string }).flagged_hlc;
+    expect(flagged[0]!.flags[0]!.at).toBe(hlc);
+
+    const out = reviewOutput(f);
+    expect(out).toContain("1 flagged");
+    expect(out).toContain(`Flagged:\n  ${ref}  [decision] Cache layer\n    wrong: Reads bypass the cache now. (agent-a, ${hlc})`);
+    for (const action of FLAG_ACTIONS) expect(out).toContain(action);
+  });
+
+  it("lists every open flag from different agents, oldest first, and drops resolved ones", () => {
+    const f = setup();
+    const ref = humanDecision(f, "Cache layer");
+    const other = humanDecision(f, "Use SQLite");
+    flagEntry(wctx(f, f.agentAId), { ref, problem: "wrong", reason: "First.", request_id: newId() });
+    flagEntry(wctx(f, f.agentBId), { ref, problem: "stale", reason: "Second.", request_id: newId() });
+    flagEntry(wctx(f, f.agentBId), { ref: other, problem: "duplicate", reason: "Same as another.", request_id: newId() });
+
+    const report = buildReviewReport(f.db).flagged;
+    expect(report).toHaveLength(2);
+    const cache = report.find((i) => i.ref === ref)!;
+    expect(cache.flags.map((x) => [x.problem, x.reason, x.flagged_by])).toEqual([
+      ["wrong", "First.", "agent-a"],
+      ["stale", "Second.", "agent-b"],
+    ]);
+
+    unflagEntry(wctx(f, f.humanId, []), ref);
+    expect(buildReviewReport(f.db).flagged.map((i) => i.ref)).toEqual([other]);
+
+    flagEntry(wctx(f, f.agentAId), { ref, problem: "unsafe", reason: "Third.", request_id: newId() });
+    const again = buildReviewReport(f.db).flagged.find((i) => i.ref === ref)!;
+    expect(again.flags.map((x) => x.reason)).toEqual(["Third."]);
+
+    unflagEntry(wctx(f, f.humanId, []), ref);
+    unflagEntry(wctx(f, f.humanId, []), other);
+    expect(buildReviewReport(f.db).flagged).toEqual([]);
+    expect(reviewOutput(f)).not.toContain("Flagged:");
   });
 });

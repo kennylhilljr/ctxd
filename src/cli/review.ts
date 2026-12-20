@@ -17,7 +17,16 @@ import { isFlagOn } from "../config/flags.js";
 import { scheduleSkillSync } from "../skills/sync.js";
 import { formatRequest } from "./hold.js";
 
-function printReport(report: ReviewReport): void {
+/** How to resolve a flag with the mechanisms that exist today (CH-3); review itself only reports. */
+export const FLAG_ACTIONS = [
+  "unflag: ctxd flag <ref> --unflag",
+  "edit: update the entry with context_write, or edit its file in the Markdown mirror (decisions, journal, handoff and pointer entries are immutable)",
+  "supersede: write a new decision with context_write and supersedes: <ref>",
+  "archive: delete the entry's file in the Markdown mirror, then ctxd archive-request confirm <ref> --yes",
+  "purge: ctxd purge <ref> --reason <text> (previews; add --yes to erase)",
+];
+
+export function printReport(report: ReviewReport): void {
   const counts = [
     `${report.proposed.length} proposed`,
     `${report.conflicted.length} conflicted`,
@@ -28,6 +37,7 @@ function printReport(report: ReviewReport): void {
     `${report.mirror_conflicts.length} mirror conflict(s)`,
     `${report.archive_requests.length} archive request(s)`,
     `${report.access_requests.length} access request(s)`,
+    `${report.flagged.length} flagged`,
   ].join(", ");
   console.log(`ctxd review: ${counts}`);
 
@@ -62,6 +72,15 @@ function printReport(report: ReviewReport): void {
   if (report.access_requests.length) {
     console.log("\nAccess requests (ctxd hold decide <request> allow|grant|pool|deny):");
     for (const r of report.access_requests) console.log(formatRequest(r));
+  }
+  if (report.flagged.length) {
+    console.log("\nFlagged:");
+    for (const item of report.flagged) {
+      console.log(`  ${item.ref}  [${item.kind}] ${item.title}`);
+      for (const f of item.flags) console.log(`    ${f.problem}: ${f.reason} (${f.flagged_by}, ${f.at})`);
+    }
+    console.log("  Resolve with:");
+    for (const action of FLAG_ACTIONS) console.log(`    ${action}`);
   }
   if (report.mirror_conflicts.length) {
     console.log("\nMirror conflicts:");
