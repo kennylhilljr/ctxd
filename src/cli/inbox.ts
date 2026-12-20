@@ -21,7 +21,7 @@ function buildTransport(config: CtxdConfig, opts: KeychainOptions = {}): InboxTr
   if (config.inbox.transport === "cloudflare") {
     if (!config.inbox.endpoint) throw new Error("config.toml's [inbox] endpoint is not set");
     const token = readSecret(SERVICE, HUB_TOKEN_ACCOUNT, opts);
-    if (!token) throw new Error("no hub token stored; run `ctxd inbox set-token <token>` first");
+    if (!token) throw new Error("no hub token stored; run `ctxd inbox set-token < token-file` first");
     return new CloudflareInboxTransport(config.inbox.endpoint, token);
   }
   return new LocalDirInboxTransport(expandHome(config.inbox.dir));
@@ -62,28 +62,93 @@ export async function runStatus(config: CtxdConfig, transport: InboxTransport): 
   return 0;
 }
 
+/** Where `set-token` reads a token from; injected in tests. */
+export interface TokenInput {
+  isTTY: boolean;
+  read: () => Promise<string>;
+}
+
+function stdinTokenInput(): TokenInput {
+  return {
+    isTTY: Boolean(process.stdin.isTTY),
+    read: () =>
+      new Promise<string>((resolve, reject) => {
+        let data = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", (chunk: string) => (data += chunk));
+        process.stdin.on("end", () => resolve(data));
+        process.stdin.on("error", reject);
+        process.stdin.resume();
+      }),
+  };
+}
+
+/**
+ * `ctxd inbox set-token` (MI-10, #191): the hub token arrives on redirected stdin, so it never sits
+ * in the process arguments (`ps`) or shell history. A positional token still works for existing
+ * scripts but prints a warning. No message ever contains the token or an exception that could.
+ */
+export async function runSetToken(positionals: readonly string[], input: TokenInput = stdinTokenInput(), opts: KeychainOptions = {}): Promise<number> {
+  let token = positionals[0];
+  if (positionals.length > 1) {
+    console.error("Usage: ctxd inbox set-token < token-file");
+    return 1;
+  }
+  if (token !== undefined) {
+    console.error("ctxd inbox: warning: a token on the command line is visible in the process list and shell history; use `ctxd inbox set-token < token-file` instead.");
+  } else {
+    if (input.isTTY) {
+      console.error("ctxd inbox: set-token reads the hub token from stdin; redirect it, for example `ctxd inbox set-token < token-file`.");
+      return 1;
+    }
+    try {
+      token = (await input.read()).replace(/\r?\n$/, "");
+    } catch {
+      console.error("ctxd inbox: could not read the hub token from stdin.");
+      return 1;
+    }
+  }
+  if (token.trim() === "") {
+    console.error("ctxd inbox: the hub token is empty.");
+    return 1;
+  }
+  if (/[\x00-\x1f\x7f]/.test(token)) {
+    console.error("ctxd inbox: the hub token must not contain control characters.");
+    return 1;
+  }
+  try {
+    storeSecret(SERVICE, HUB_TOKEN_ACCOUNT, token, opts);
+  } catch {
+    // Fixed text only: an error from the Keychain path could quote what it was given.
+    console.error("ctxd inbox: could not store the hub token in the Keychain.");
+    return 1;
+  }
+  console.log("ctxd inbox: hub token stored in the Keychain.");
+  return 0;
+}
+
 export async function run(argv: string[]): Promise<number> {
   const [sub, ...rest] = argv;
-  const { values, positionals } = parseArgs({
-    args: rest,
-    options: { "data-dir": { type: "string" }, config: { type: "string" } },
-    allowPositionals: true,
-    strict: true,
-  });
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: rest,
+      options: { "data-dir": { type: "string" }, config: { type: "string" } },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err) {
+    // parseArgs quotes the offending argument, which for set-token may be the token itself.
+    if (sub !== "set-token") throw err;
+    console.error("Usage: ctxd inbox set-token [--config <path>] < token-file");
+    return 1;
+  }
+  const { values, positionals } = parsed;
   const configPath = resolveConfigPath({ configPath: values.config });
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const config = loadConfig(configPath);
 
-  if (sub === "set-token") {
-    const token = positionals[0];
-    if (!token) {
-      console.error("Usage: ctxd inbox set-token <hub-token>");
-      return 1;
-    }
-    storeSecret(SERVICE, HUB_TOKEN_ACCOUNT, token);
-    console.log("ctxd inbox: hub token stored in the Keychain.");
-    return 0;
-  }
+  if (sub === "set-token") return runSetToken(positionals);
 
   // Managing the launchd agent needs no database and no transport: it only writes, loads or
   // inspects a plist that runs `ctxd inbox pull` later, on its own. The installed job inherits
