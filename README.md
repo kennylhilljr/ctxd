@@ -180,21 +180,21 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 
 | Document | Purpose |
 |---|---|
-| [PRD v8](docs/prd/PRD-v8.md) (parent) | Vision, goals, scope, requirements, milestones, risks, and the index of component PRDs |
+| [PRD v9](docs/prd/PRD-v9.md) (parent) | Vision, goals, scope, requirements, milestones, risks, and the index of component PRDs |
 | [Knowledge model](docs/prd/components/PRD-knowledge-model-v4.md) | What is stored: kinds, statuses, versioned parts, references and paths, relationships, history |
 | [Persona pools and access](docs/prd/components/PRD-pools-access-v4.md) | Who sees and writes what: personas, tokens, sealed pools, holding scopes, access requests |
 | [Hooks and agent lifecycle](docs/prd/components/PRD-hooks-v6.md) | **When agents read and write**: hooks, the Stop-hook nudge, per-client behavior, crash sweep |
 | [Claims and write intent](docs/prd/components/PRD-claims-v4.md) | Task claims, write intent, overlap, drift, stale-claim takeover |
 | [Trust and safety](docs/prd/components/PRD-trust-safety-v5.md) | Redaction, capture filters, path guard, provenance, review queue, tokens |
-| [Context hygiene](docs/prd/components/PRD-context-hygiene-v2.md) | Flag, quarantine and revert, rollback, purge, tidy |
+| [Context hygiene](docs/prd/components/PRD-context-hygiene-v3.md) | Flag, quarantine and revert, rollback, purge, tidy |
 | [Replication and offline work](docs/prd/components/PRD-replication-v9.md) | Per-machine replicas, sync over Tailscale, per-part conflicts |
 | [Briefs and search](docs/prd/components/PRD-briefs-search-v5.md) | What agents receive: tiers, open signals, skill catalog, importance, caps, ergonomics |
 | [Filesystem view](docs/prd/components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing, the Markdown mirror |
 | [Skills](docs/prd/components/PRD-skills-v3.md) | Shared, approved, versioned procedures for every agent |
 | [Memory and journal](docs/prd/components/PRD-memory-journal-v2.md) | Preferences, the journal, digests, open signals, importance |
-| [Feature flags](docs/prd/components/PRD-feature-flags-v3.md) | Switching any optional behavior off per machine, live, without losing data |
+| [Feature flags](docs/prd/components/PRD-feature-flags-v4.md) | Switching any optional behavior off per machine, live, without losing data |
 | [Mobile inbox](docs/prd/components/PRD-mobile-inbox-v2.md) | Optional M7: phone capture through an outbound-only cloud inbox |
-| [Spec v10](docs/spec/SPEC-v10.md) | The system HLD: architecture and the section map to the LLDs and contracts |
+| [Spec v11](docs/spec/SPEC-v11.md) | The system HLD: architecture and the section map to the LLDs and contracts |
 | [Doc map](docs/README.md) | Every documentation layer and the latest version of each: LLDs, contracts, test plan, runbooks |
 | [Prior art v4](docs/research/prior-art-v4.md) | Related projects and what was adopted |
 | [ADRs](docs/adr/) | Key decisions |
