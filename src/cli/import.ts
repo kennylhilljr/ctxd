@@ -11,9 +11,10 @@ import { importMarkdown, importPreflightWarnings } from "../mirror/markdown.js";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
 
 // The import client's propose grant is a temporary client_grant (Spec 10.5) that only needs to outlive this command.
+// Each import starts with at least this much grant left, so it cannot run out partway through.
 const IMPORT_GRANT_MS = 3_600_000;
-// Re-grant when less than this is left, so the grant cannot run out partway through the import.
-const IMPORT_GRANT_MARGIN_MS = 60_000;
+// A human-granted write grant is kept (never downgraded) while at least this much of it is left.
+const WRITE_GRANT_MARGIN_MS = 60_000;
 
 export function run(argv: string[]): number {
   const { values, positionals } = parseArgs({ args: argv, options: { scope: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, "data-dir": { type: "string" }, config: { type: "string" } }, allowPositionals: true, strict: true });
@@ -42,7 +43,8 @@ export function run(argv: string[]): number {
     }
     const importId = values["dry-run"] ? resolveHumanWriteContext(db).clientId : ensureImportClient(db, node.node_id);
     const grant = db.prepare("SELECT level, expires_at FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id) as { level: string; expires_at: string } | undefined;
-    const grantUsable = grant !== undefined && grant.level !== "read" && Date.parse(grant.expires_at) > Date.now() + IMPORT_GRANT_MARGIN_MS;
+    const left = grant ? Date.parse(grant.expires_at) - Date.now() : Number.NaN;
+    const grantUsable = grant !== undefined && (grant.level === "write" ? left > WRITE_GRANT_MARGIN_MS : grant.level === "propose" && left >= IMPORT_GRANT_MS);
     if (!values["dry-run"] && !grantUsable) {
       const human = resolveHumanWriteContext(db); human.flags = flags;
       appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: new Date(Date.now() + IMPORT_GRANT_MS).toISOString(), granted_by: human.clientId });
