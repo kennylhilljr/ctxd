@@ -1,4 +1,7 @@
-/** `ctxd tree <ctxd://path> [--depth N]` (SPEC v6 section 4.2, 13): show the ctxd:// tree to a depth. */
+/**
+ * `ctxd tree <ctxd://path> [-L N | --depth N]` (SPEC v6 section 4.2, 13): show the ctxd:// tree to a depth,
+ * each child with its one-line summary (FS-AC-1). `-L` is the short spelling of `--depth`.
+ */
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -10,7 +13,7 @@ import { CtxdError } from "../core/errors.js";
 
 interface GetResult {
   entries: { path: string }[];
-  folders?: { path: string; children: { path: string }[] }[];
+  folders?: { path: string; children: { path: string; summary?: string }[] }[];
 }
 
 const DEFAULT_DEPTH = 2;
@@ -20,10 +23,10 @@ const DEFAULT_DEPTH = 2;
  * folder contextGet can't resolve yet (e.g. journal/, deferred past M1 per get.ts's own note)
  * must still show up as a line, not silently vanish because its own recursive call found nothing.
  */
-function walkChildren(ctx: RequestContext, children: readonly { path: string }[], maxDepth: number, level: number): void {
+function walkChildren(ctx: RequestContext, children: readonly { path: string; summary?: string }[], maxDepth: number, level: number): void {
   const indent = "  ".repeat(level);
   for (const c of children) {
-    console.log(`${indent}${c.path}`);
+    console.log(c.summary ? `${indent}${c.path}  ${c.summary}` : `${indent}${c.path}`);
     if (c.path.endsWith("/") && level < maxDepth) walk(ctx, c.path, maxDepth, level + 1);
   }
 }
@@ -57,14 +60,14 @@ export function printTree(db: Database.Database, path: string, depth: number): n
 export function run(argv: string[]): number {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { depth: { type: "string" }, "data-dir": { type: "string" }, config: { type: "string" } },
+    options: { depth: { type: "string", short: "L" }, "data-dir": { type: "string" }, config: { type: "string" } },
     allowPositionals: true,
     strict: true,
   });
   const path = positionals[0] ?? "ctxd://";
-  const depth = values.depth ? Number(values.depth) : DEFAULT_DEPTH;
+  const depth = values.depth === undefined ? DEFAULT_DEPTH : /^\d+$/.test(values.depth) ? Number(values.depth) : Number.NaN;
   if (!Number.isInteger(depth) || depth < 0) {
-    console.error("ctxd tree: --depth must be a non-negative integer.");
+    console.error("ctxd tree: -L/--depth must be a non-negative integer.");
     return 1;
   }
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
