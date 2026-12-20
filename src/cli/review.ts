@@ -16,6 +16,7 @@ import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
 import { scheduleSkillSync } from "../skills/sync.js";
 import { formatRequest } from "./hold.js";
+import { stripInvisible } from "../security/redact.js";
 
 /** How to resolve a flag with the mechanisms that exist today (CH-3); review itself only reports. */
 export const FLAG_ACTIONS = [
@@ -26,9 +27,9 @@ export const FLAG_ACTIONS = [
   "purge: ctxd purge <ref> --reason <text> (previews; add --yes to erase)",
 ];
 
-/** Agent-written text on one line: control, line-separator and bidi characters cannot forge review lines or reach the terminal. */
+/** Agent-written text on one line: line breaks become spaces and the shared sanitizer drops control, zero-width and bidi characters, so the text cannot forge review lines or reach the terminal. */
 function oneLine(text: string): string {
-  return text.replace(/[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu, " ");
+  return stripInvisible(text.replace(/[\t\n\r\u0085\u2028\u2029]+/g, " "));
 }
 
 export function printReport(report: ReviewReport): void {
@@ -82,7 +83,7 @@ export function printReport(report: ReviewReport): void {
     console.log("\nFlagged:");
     for (const item of report.flagged) {
       console.log(`  ${item.ref}  [${item.kind}] ${oneLine(item.title)}`);
-      for (const f of item.flags) console.log(`    ${f.problem}: ${oneLine(f.reason)} (${oneLine(f.flagged_by)}, ${f.at})`);
+      for (const f of item.flags) console.log(`    ${oneLine(f.problem)}: ${oneLine(f.reason)} (${oneLine(f.flagged_by)}, ${f.at})`);
       if (!item.flags.length) console.log("    no open flags (closed by an edit); unflag to restore its status");
     }
     console.log("  Resolve with:");

@@ -367,10 +367,10 @@ describe("flagged entries in review (CH-3, CH-AC-1)", () => {
   it("prints an agent's flag reason on one line, so it cannot forge review lines or send terminal escapes", () => {
     const f = setup();
     const ref = humanDecision(f, "Cache layer");
-    flagEntry(wctx(f, f.agentAId), { ref, problem: "wrong", reason: "Bad.\n  ctxd://sample-app/x  [decision] Fake\u001b[2J\u202eend", request_id: newId() });
+    flagEntry(wctx(f, f.agentAId), { ref, problem: "wrong", reason: "Bad.\n  ctxd://sample-app/x  [decision] Fake\u001b[2J\u202eend\u200b\ufeff\u2028!", request_id: newId() });
     const out = reviewOutput(f);
-    expect(out).not.toMatch(/[\u001b\u202e]/);
-    expect(out).toContain("    wrong: Bad.   ctxd://sample-app/x  [decision] Fake [2J end (agent-a,");
+    expect(out).not.toMatch(/[\u001b\u202e\u200b\ufeff\u2028]/);
+    expect(out).toContain("    wrong: Bad.   ctxd://sample-app/x  [decision] Fake[2Jend ! (agent-a,");
     expect(out.split("\n").filter((l) => l.includes("ctxd://sample-app/x"))).toHaveLength(1);
   });
 });
