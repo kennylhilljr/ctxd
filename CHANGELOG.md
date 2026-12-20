@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a long handoff is trimmed in the brief, not dropped ([#216](https://github.com/kennylhilljr/ctxd/issues/216))
+
+A handoff longer than its brief section cap (40% of a `micro` brief, 20% of `normal` and `full`) used to be left out entirely, so the brief showed an empty `Latest handoff:` heading. It now keeps its summary line and a body cut with the trimming marker, and the section ends with `(more: ctxd://<scope>/handoffs/)`, all within the same cap, so the brief stays within its budget. Handoffs that fit render exactly as before. Only handoffs actually shown count toward `read_stats.briefed`. [Test plan v24](docs/test/test-plan-v24.md) adds the new tests to BS-AC-1.
+
 ### Fix: `ctxd export` redacts in place through the 6.1 pipeline ([#209](https://github.com/kennylhilljr/ctxd/issues/209))
 
 `ctxd export --markdown` wrote entries as stored. Each exported file's title, body, tags and author now pass through sanitize and secret redaction before it is written, without truncation: a `<private>` block becomes `[private content removed]` (also when it is opened in one field and closed in another), invisible characters are removed, text is NFC normalized and each detected secret becomes `[REDACTED]`. The preflight warnings and confirmation are unchanged and still check the stored text, now reading tags and author names raw too. The Markdown mirror and stored entries are not redacted, so the mirror still round trips. [CLI reference v7](docs/contracts/cli-reference-v7.md) and [LLD: Operations v6](docs/lld/LLD-operations-v6.md) 12.1 record the contract; the new tests are tagged TS-9.

@@ -210,9 +210,10 @@ export function assembleBriefParts(
     const take = micro ? 1 : 2;
     const picked = [...perClient.values()].slice(0, take);
     if (picked.length) {
-      const lines = picked.map((r) => `- ${clientName(db, r.updated_by)}: ${r.summary}\n${r.body}`);
-      picked.forEach((r) => touchBriefed(r.entry_id));
-      push(5, ["Latest handoff:", ...fitLines(lines, cap(base, micro ? 40 : 20))].join("\n"));
+      const items = picked.map((r) => ({ head: `- ${clientName(db, r.updated_by)}: ${r.summary}`, body: r.body }));
+      const { lines, shown } = fitHandoffs(items, cap(base, micro ? 40 : 20), `ctxd://${input.scope}/handoffs/`);
+      picked.slice(0, shown).forEach((r) => touchBriefed(r.entry_id));
+      if (shown > 0) push(5, ["Latest handoff:", ...lines].join("\n"));
     }
   }
 
@@ -389,6 +390,36 @@ export function assembleBriefParts(
     notices,
     sections,
   };
+}
+
+/**
+ * Fit handoffs to a section budget (BS-AC-1). Each line costs its length plus a newline, as in
+ * buildCatalog. A handoff that does not fit whole keeps its summary line and a body cut with the
+ * trimSection marker; nothing after it is shown. When anything is cut or left out, the section
+ * ends with the folder to browse (SPEC 11.1), and that hint is paid for inside the budget.
+ */
+function fitHandoffs(items: readonly { head: string; body: string }[], maxChars: number, moreHint: string): { lines: string[]; shown: number } {
+  const whole = items.reduce((used, { head, body }) => used + head.length + body.length + 2, 0);
+  if (whole <= maxChars) return { lines: items.map(({ head, body }) => `${head}\n${body}`), shown: items.length };
+  const hint = `(more: ${moreHint})`;
+  const budget = maxChars - hint.length - 1;
+  const lines: string[] = [];
+  let used = 0;
+  for (const { head, body } of items) {
+    const remaining = budget - used;
+    const full = `${head}\n${body}`;
+    if (full.length + 1 <= remaining) {
+      lines.push(full);
+      used += full.length + 1;
+      continue;
+    }
+    // head, newline, at least one body character, the marker, then the line's own newline
+    if (head.length + 4 <= remaining) lines.push(`${head}\n${body.slice(0, remaining - head.length - 3)}…`);
+    break;
+  }
+  const shown = lines.length;
+  if (shown > 0) lines.push(hint);
+  return { lines, shown };
 }
 
 function trimSection(text: string, maxChars: number): string {

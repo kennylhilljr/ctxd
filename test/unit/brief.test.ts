@@ -172,6 +172,60 @@ describe("assembleBrief (SPEC v6 section 11.1)", () => {
     expect(result.brief.length).toBeLessThanOrEqual(9500);
   });
 
+  // BS-AC-1: a handoff longer than its section cap (40% of micro, 20% of normal and full) is
+  // trimmed to its summary line plus a cut body, not dropped, and the brief stays in budget.
+  it("keeps a handoff longer than its section cap as its summary plus a cut body, in micro, normal and full briefs (BS-AC-1)", () => {
+    const f = setup();
+    const body = `START-MARKER ${"x".repeat(10000)}`;
+    const created = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "handoff",
+      title: "Handoff",
+      summary: "Long handoff summary",
+      body,
+      request_id: newId(),
+    } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+
+    const budgets = { micro: 3000, normal: 9500, full: 28_500 } as const;
+    const caps = { micro: 1200, normal: 1900, full: 5700 } as const; // 40% of micro, 20% of normal and full
+    for (const size of ["micro", "normal", "full"] as const) {
+      const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size }) as { brief: string };
+      const s = brief.split("\n\n").find((x) => x.startsWith("Latest handoff:"));
+      expect(s, size).toBeDefined();
+      expect(s?.startsWith("Latest handoff:\n- human: Long handoff summary\nSTART-MARKER "), size).toBe(true);
+      expect(s?.endsWith("…\n(more: ctxd://notes/handoffs/)"), size).toBe(true);
+      // The cut uses the whole section cap and no more: heading line plus cap minus one newline.
+      expect(s?.length, size).toBe("Latest handoff:\n".length + caps[size] - 1);
+      expect(brief.length, size).toBeLessThanOrEqual(budgets[size]);
+    }
+    const row = f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(created.id) as { briefed: number };
+    expect(row.briefed).toBeGreaterThanOrEqual(1);
+  });
+
+  // BS-AC-1 with SPEC 11.1 "every entry included increments read_stats.briefed": a handoff left out
+  // after a trimmed one is not counted as briefed.
+  it("does not mark a handoff left out after a trimmed one as briefed (BS-AC-1)", () => {
+    const f = setup();
+    const otherId = newId();
+    f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'reviewer', 'human', ?, ?, ?)").run(
+      otherId,
+      f.nodeId,
+      newId(),
+      now(),
+    );
+    const older = writeEntry(writeCtx(f, otherId), { scope: "notes", kind: "handoff", title: "Short", summary: "Short handoff", body: "Short body.", request_id: newId() } as never);
+    const newer = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "handoff", title: "Long", summary: "Long handoff", body: "y".repeat(5000), request_id: newId() } as never);
+    if ("held" in older || "held" in newer) throw new Error("unexpected hold");
+
+    const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    expect(brief).toContain("- human: Long handoff\ny");
+    expect(brief).not.toContain("Short handoff");
+    const briefed = (id: string) => (f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(id) as { briefed: number } | undefined)?.briefed ?? 0;
+    expect(briefed(newer.id)).toBe(1);
+    expect(briefed(older.id)).toBe(0);
+  });
+
   // BS-AC-4 and MJ-AC-3: while a blocker signal is open, micro, normal and full briefs all list it
   // in the open-signals section; once a resolved link closes it, none of them do.
   it("shows an open blocker in micro, normal and full briefs, and drops it once resolved (BS-AC-4, MJ-AC-3)", () => {
