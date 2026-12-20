@@ -94,6 +94,19 @@ describe("nextEventHlc (Spec 7.3, RP-AC-1)", () => {
     edge.db.close();
   });
 
+  it("steps over a malformed legacy hlc instead of failing every local write", () => {
+    const f = setup();
+    writeEntry(ctxWith(f, 0), { scope: "notes", kind: "note", title: "valid", body: "b", request_id: newId() } as never);
+    const valid = maxStoredHlc(f.db);
+    writeEntry(ctxWith(f, 0), { scope: "notes", kind: "note", title: "corrupted", body: "b", request_id: newId() } as never);
+    // Sorts above every valid hlc but is not one; sync now refuses such an hlc before storage.
+    f.db.prepare("UPDATE events SET hlc = ? WHERE hlc > ?").run(`${decodeHlc(valid).physical.toString(16).padStart(13, "0")}-zzzz`, valid);
+    const next = nextEventHlc(f.db, new HlcClock(f.nodeId, () => Date.now() - HOUR));
+    expect(next > valid).toBe(true);
+    expect(decodeHlc(next).physical).toBe(decodeHlc(valid).physical);
+    f.db.close();
+  });
+
   it("counts deferred (unmaterialized) events in the bound", () => {
     const f = setup();
     writeEntry(ctxWith(f, HOUR), { scope: "notes", kind: "note", title: "deferred", body: "b", request_id: newId() } as never);

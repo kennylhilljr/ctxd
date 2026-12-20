@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { decodeHlc, encodeHlc, type HlcClock } from "../core/hlc.js";
+import { decodeHlc, encodeHlc, isCanonicalHlc, type HlcClock } from "../core/hlc.js";
 
 /**
  * How far ahead of this node's wall clock a stored hlc may be and still be merged: 24 hours, far
@@ -28,12 +28,20 @@ export function nextEventHlc(db: Database.Database, clock: HlcClock): string {
   return max ? clock.receive(max) : clock.tick();
 }
 
-/** The largest stored hlc whose physical time is at most `wall` + MAX_MERGED_HLC_AHEAD_MS, if any. */
+/**
+ * The largest stored canonical hlc whose physical time is at most `wall` + MAX_MERGED_HLC_AHEAD_MS,
+ * if any. Sync rejects a malformed hlc before storage; a malformed row already stored (legacy data)
+ * is stepped over rather than allowed to make every local write throw.
+ */
 function maxMergeableHlc(db: Database.Database, wall: number): string | null {
   // Every hlc whose physical part is at most wall + MAX_MERGED_HLC_AHEAD_MS sorts below this bound.
-  const bound = encodeHlc({ physical: wall + MAX_MERGED_HLC_AHEAD_MS + 1, counter: 0, node: "" });
-  const row = db.prepare("SELECT MAX(hlc) AS hlc FROM events WHERE hlc < ?").get(bound) as { hlc: string | null } | undefined;
-  return row?.hlc ?? null;
+  let below = encodeHlc({ physical: wall + MAX_MERGED_HLC_AHEAD_MS + 1, counter: 0, node: "" });
+  const next = db.prepare("SELECT MAX(hlc) AS hlc FROM events WHERE hlc < ?");
+  for (;;) {
+    const hlc = (next.get(below) as { hlc: string | null } | undefined)?.hlc ?? null;
+    if (hlc === null || isCanonicalHlc(hlc)) return hlc;
+    below = hlc;
+  }
 }
 
 /**

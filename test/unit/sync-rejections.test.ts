@@ -123,6 +123,23 @@ describe("rejected replicated events (#74)", () => {
     expect(checkSyncRejections(target.db)).toMatchObject({ ok: false, detail: expect.stringMatching(/hub: 1 rejected.*Payload hash mismatch/) });
   });
 
+  // RP-AC-1, #206 (Spec 7.3): a stored hlc bounds every later local write's clock, so a malformed one must
+  // never be stored; it would make the next local write throw.
+  it("rejects an event whose hlc is not canonical, before storage, and local writes keep working", async () => {
+    const hub = node("hub");
+    const target = node("target");
+    const [good, bad] = [wroteNote(hub, true), wroteNote(hub, true)];
+    const peerId = addPeer(target.db, hub.nodeId, good!.publicKey!);
+    const malformed = { ...bad!, hlc: `${(Date.now() + 60 * 60_000).toString(16)}-0000` }; // 13-character physical, no counter or node
+
+    const outcome = await pull(target, peerId, [good, malformed]);
+
+    expect(outcome).toMatchObject({ pulled: 1, rejected: 1 });
+    expect(stored(target, bad!.eventId)).toBe(false);
+    expect(rejections(target)).toEqual([expect.objectContaining({ event_id: bad!.eventId, reason: expect.stringMatching(/Invalid HLC/) })]);
+    expect(() => wroteNote(target, false, "after")).not.toThrow();
+  });
+
   it("does not stall when the peer serves the same bad event again; attempts go up instead of rows", async () => {
     const hub = node("hub");
     const target = node("target");

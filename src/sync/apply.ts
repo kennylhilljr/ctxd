@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { applyEvent as materializeEvent, applyReplicatedEvent as materializeReplicatedEvent, type EventForMaterialize } from "../store/materialize.js";
 import { verifyEventSignature } from "../security/event-signatures.js";
+import { isCanonicalHlc } from "../core/hlc.js";
 
 /**
  * Apply one incoming replicated event (Spec v8 7.3), idempotently: fast-forward, already-known,
@@ -292,6 +293,9 @@ function retryPendingFor(db: Database.Database, entryId: string): void {
 
 /** Apply one event idempotently (Spec 7.1's puller loop step 1; 7.3). */
 export function applyEvent(db: Database.Database, event: WireEvent): ApplyResult {
+  // A stored hlc bounds every later local write's clock (Spec 7.3), so a malformed one is refused
+  // here, before storage; the pull records it in sync_rejections like any other refused event.
+  if (!isCanonicalHlc(event.hlc)) throw new Error(`Invalid HLC on event ${String(event.eventId)}`);
   if (db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) {
     return { outcome: "already-known" };
   }
