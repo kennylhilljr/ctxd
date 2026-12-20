@@ -178,6 +178,51 @@ describe("runInboxPull", () => {
     expect(await transport.status()).toEqual({ pending: 0 });
   });
 
+  // MI-AC-3 (#240)
+  it("rejects a payload padded past 32 KB with an unknown field, which schema parsing would strip, without storing it (MI-AC-3)", async () => {
+    const f = setup();
+    const transport = new FakeInboxTransport();
+    const raw = capture({ padding: "x".repeat(33 * 1024) });
+    expect(Buffer.byteLength(JSON.stringify(raw), "utf8")).toBeGreaterThan(32 * 1024);
+    transport.seed("evt-1", raw);
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
+    const rejection = f.db.prepare("SELECT code FROM rejections").get() as { code: string };
+    expect(rejection.code).toBe("INBOX_PAYLOAD_TOO_LARGE");
+    expect(await transport.status()).toEqual({ pending: 0 });
+  });
+
+  // MI-AC-3 (#240)
+  it("accepts a delivered payload of exactly 32 KB and rejects one byte more, counting unknown fields in UTF-8 bytes (MI-AC-3)", async () => {
+    const limit = 32 * 1024;
+    // A capture whose serialized form is `targetBytes` long, padded with a multibyte (3-byte) unknown field plus ASCII to land exactly.
+    const sized = (targetBytes: number, title: string): unknown => {
+      const base = Buffer.byteLength(JSON.stringify(capture({ title, padding: "" })), "utf8");
+      const room = targetBytes - base;
+      const wide = Math.floor(room / 3) - 1;
+      const padding = "€".repeat(wide) + "x".repeat(room - wide * 3);
+      const raw = capture({ title, padding });
+      expect(Buffer.byteLength(JSON.stringify(raw), "utf8")).toBe(targetBytes);
+      return raw;
+    };
+
+    const f = setup();
+    const transport = new FakeInboxTransport();
+    transport.seed("evt-at-limit", sized(limit, "at the limit"));
+    transport.seed("evt-over-limit", sized(limit + 1, "over the limit"));
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 2, applied: 1, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT title FROM entries").all()).toEqual([{ title: "at the limit" }]);
+    const rejection = f.db.prepare("SELECT code, detail FROM rejections").get() as { code: string; detail: string };
+    expect(rejection.code).toBe("INBOX_PAYLOAD_TOO_LARGE");
+    expect(rejection.detail).toContain(`payload ${limit + 1}B`);
+    expect(await transport.status()).toEqual({ pending: 0 });
+  });
+
   // MI-AC-8
   it("rejects a local-only scope outright even when the inbox client has a grant for it (MI-AC-8)", async () => {
     const f = setup();

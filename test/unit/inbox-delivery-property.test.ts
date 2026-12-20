@@ -85,4 +85,36 @@ describe("inbox delivery property: duplicates and reordering never duplicate mat
       { numRuns: 50 },
     );
   });
+
+  // MI-AC-3 (#240)
+  it("oversized captures (padded past 32 KB with an unknown field) are never stored, however often or in whatever order they are delivered among valid ones (MI-AC-3)", async () => {
+    const isOversized = (n: number): boolean => n % 2 === 1;
+    const rawFor = (n: number, id: string): unknown =>
+      isOversized(n) ? { ...(captureFor(id) as object), padding: "x".repeat(33 * 1024) } : captureFor(id);
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.array(fc.integer({ min: 0, max: 7 }), { minLength: 0, maxLength: 6 }), { minLength: 1, maxLength: 5 }),
+        async (batches) => {
+          const f = setup();
+          const transport = new FakeInboxTransport();
+          const validIds = new Set<string>();
+
+          for (const batch of batches) {
+            for (const n of batch) {
+              const id = `evt-${n}`;
+              transport.seed(id, rawFor(n, id));
+              if (!isOversized(n)) validIds.add(id);
+            }
+            await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+          }
+          await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+
+          const titles = (f.db.prepare("SELECT title FROM entries").all() as { title: string }[]).map((r) => r.title).sort();
+          expect(titles).toEqual([...validIds].map((id) => `capture ${id}`).sort());
+          expect(await transport.status()).toEqual({ pending: 0 });
+        },
+      ),
+      { numRuns: 50 },
+    );
+  });
 });

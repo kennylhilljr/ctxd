@@ -103,4 +103,8 @@ describe("test plan traceability", () => {
   it("marks MI-AC-8 Covered, since the inbox excludes a sealed pool's scope (#234)", () => {
     expect(rows.find((r) => r.id === "MI-AC-8")?.status).toBe("Covered");
   });
+
+  it("marks MI-AC-3 Covered, since the inbox payload bound counts unknown fields (#240)", () => {
+    expect(rows.find((r) => r.id === "MI-AC-3")?.status).toBe("Covered");
+  });
 });
