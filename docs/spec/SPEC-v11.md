@@ -8,7 +8,7 @@
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
 | **Implements** | [PRD v9](../prd/PRD-v9.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v10](SPEC-v10.md) |
-| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v19](../test/test-plan-v19.md) |
+| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v20](../test/test-plan-v20.md) |
 
 ## Changes in v11
 
@@ -43,10 +43,10 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 10.2 to 10.7 | Tailscale exposure, detectors, review rules, access evaluation, sealed pools (and key transfer), traversal | [LLD: Security and access](../lld/LLD-security-access-v3.md) |
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md) |
 | 12 | Operations, mirror and import, native skill sync | [LLD: Operations](../lld/LLD-operations-v5.md); procedures in [runbooks](../runbooks/) |
-| 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v4.md) |
-| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v19.md) |
+| 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v5.md) |
+| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v20.md) |
 | 15, 16 | Repository layout, open issues | This document |
-| 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v1.md) |
+| 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v2.md) |
 
 **Rule for changes.** A change that alters system shape (a new listener, a new store, a new trust boundary, a new component) changes this HLD and usually needs an ADR. A change inside one component changes only its LLD or contract: create the next numbered version of that file and, in the same change, update the [documentation map](../README.md) and this HLD's links to it (the tables above and the section summaries below) in place; that does not need a new HLD version. Rows that record history keep their links. The documentation map is authoritative for which version is latest. Never edit a past version.
 
@@ -66,9 +66,9 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v5.md) |
 | [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v1.md), [LLD: Operations](../lld/LLD-operations-v5.md) |
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md), [LLD: Data model](../lld/LLD-data-model-v1.md) |
-| [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md), [Contract: CLI reference](../contracts/cli-reference-v4.md) |
+| [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md), [Contract: CLI reference](../contracts/cli-reference-v5.md) |
 
-Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v19.md).
+Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v20.md).
 
 Items marked **(verify)** depend on third-party behavior that must be confirmed against current client documentation during implementation. Section 16 records the ones confirmed so far; a **(verify)** note left in an LLD whose fact section 16 resolves is superseded by that resolution until the LLD's next version.
 
@@ -190,7 +190,7 @@ One launchd service per node, startup integrity checks, nightly encrypted backup
 
 ## 13. CLI reference
 
-Detail: [Contract: CLI reference](../contracts/cli-reference-v4.md).
+Detail: [Contract: CLI reference](../contracts/cli-reference-v5.md).
 
 ## 14. Testing
 
@@ -227,7 +227,7 @@ Detail: [Contract: CLI reference](../contracts/cli-reference-v4.md).
 | Search quality | Fixed benchmark: hybrid stays within 0.03 of its recorded MRR, nDCG and recall baseline and beats keyword-only on paraphrase queries (W6) | vitest, `npm run bench:search` |
 | End to end | Two real servers on different ports; Claude Code and Codex smoke scripts (manual, per release) | scripts |
 
-Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v19.md).
+Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v20.md).
 
 ## 15. Repository layout
 
@@ -287,7 +287,7 @@ Status as of v11. Items 1, 2, 9 and 13 were confirmed against the client sources
 
 ## 17. Mobile inbox
 
-A write-only cloud buffer that phone chat apps capture into, emptied by the hub over an outbound-only connection; nothing reaches into the home network (ADR 0003). Every captured entry goes through the single write path (6) as the restricted `mobile-inbox` client, so it lands `proposed` or held, with sealed, `home` and `local-only` scopes refused outright. Optional publishing sends allowlisted `micro` briefs back out. Both behaviors are off by default (`mobile_inbox`, `mobile_inbox.publish_briefs`). Detail: [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v1.md) sections 17.1 to 17.6.
+A write-only cloud buffer that phone chat apps capture into, emptied by the hub over an outbound-only connection; nothing reaches into the home network (ADR 0003). Every captured entry goes through the single write path (6) as the restricted `mobile-inbox` client, so it lands `proposed` or held, with sealed, `home` and `local-only` scopes refused outright. Optional publishing sends allowlisted `micro` briefs back out. Both behaviors are off by default (`mobile_inbox`, `mobile_inbox.publish_briefs`). Detail: [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md) sections 17.1 to 17.6.
 
 ## Appendix: M1 findings (condensed)
 

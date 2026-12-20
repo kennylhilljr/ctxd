@@ -36,8 +36,8 @@ flowchart TB
 | L2 Component PRDs | `prd/components/PRD-<component>-vN.md` | Table below | H and C, acceptance criteria A | the owner; `product-writer` |
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v11](spec/SPEC-v11.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
-| L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v4](contracts/cli-reference-v4.md) | A, human review at Gate 3 | `component-designer` |
-| L4 Test plan | `test/test-plan-vN.md` | [Test plan v19](test/test-plan-v19.md) | A | `test-architect` |
+| L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v5](contracts/cli-reference-v5.md) | A, human review at Gate 3 | `component-designer` |
+| L4 Test plan | `test/test-plan-vN.md` | [Test plan v20](test/test-plan-v20.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
 
@@ -47,7 +47,7 @@ Beside the stack:
 |---|---|---|---|
 | Research and prior art | `research/<topic>-vN.md` | [Prior art v4](research/prior-art-v4.md) | A (`analyst`) |
 | Decisions | `adr/NNNN-<decision>.md`, numbered once, superseded never versioned | [0001](adr/0001-local-first-replicated-store.md), [0002](adr/0002-event-log-sync.md), [0003](adr/0003-no-public-endpoint.md), [0004](adr/0004-embeddings-replicate.md) | C (`architect` drafts, the owner decides) |
-| Runbooks | `runbooks/<task>-vN.md` | [Hub migration v1](runbooks/hub-migration-v1.md), [Mobile inbox deployment v1](runbooks/mobile-inbox-deploy-v1.md) | A (`sre`) |
+| Runbooks | `runbooks/<task>-vN.md` | [Hub migration v1](runbooks/hub-migration-v1.md), [Mobile inbox deployment v2](runbooks/mobile-inbox-deploy-v2.md) | A (`sre`) |
 | Build guides | `build/<tool>-build-vN.md` | [Key helper build v2](build/ctxd-keyhelper-build-v2.md) | A (`sre`) |
 | Templates | `templates/<artifact>-template.md`, one per artifact, each section tagged H, C or A with its persona | [templates/](templates/) | H (the owner approves the sections) |
 | Standards | `standards/<topic>-vN.md` | [Spec-driven development v1](standards/spec-driven-development-v1.md), [Agent personas v1](standards/agent-personas-v1.md) | H |
@@ -70,7 +70,7 @@ Beside the stack:
 | Skills | [v3](prd/components/PRD-skills-v3.md) | SK-1 to SK-8 | SK-AC-n | [Operations v5](lld/LLD-operations-v5.md) 12.2 |
 | Memory and journal | [v2](prd/components/PRD-memory-journal-v2.md) | MJ-1 to MJ-10 | MJ-AC-n | [Briefs and search v1](lld/LLD-briefs-search-v1.md) |
 | Feature flags | [v4](prd/components/PRD-feature-flags-v4.md) | FF-1 to FF-8 | FF-AC-n | [Configuration v3](lld/LLD-configuration-v3.md), [Replication v9](lld/LLD-replication-v9.md) 7.7 |
-| Mobile inbox (M7) | [v2](prd/components/PRD-mobile-inbox-v2.md) | MI-1 to MI-12 | MI-AC-n | [Mobile inbox v1](lld/LLD-mobile-inbox-v1.md) |
+| Mobile inbox (M7) | [v2](prd/components/PRD-mobile-inbox-v2.md) | MI-1 to MI-12 | MI-AC-n | [Mobile inbox v2](lld/LLD-mobile-inbox-v2.md) |
 | Operations (cross-cutting) | Parent PRD NFRs | NFR-n | | [Operations v5](lld/LLD-operations-v5.md) |
 
 ## Conventions
