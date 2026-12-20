@@ -347,4 +347,30 @@ describe("flagged entries in review (CH-3, CH-AC-1)", () => {
     expect(buildReviewReport(f.db).flagged).toEqual([]);
     expect(reviewOutput(f)).not.toContain("Flagged:");
   });
+
+  it("keeps an entry whose flags an edit closed, still flagged, listed until it is unflagged (#284)", () => {
+    const f = setup();
+    const created = writeEntry(wctx(f, f.humanId, []), { scope: "sample-app", kind: "note", title: "Ports", body: "Old.", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    flagEntry(wctx(f, f.agentAId), { ref: created.ref, problem: "stale", reason: "Ports moved.", request_id: newId() });
+    const rev = (f.db.prepare("SELECT content_rev FROM entries WHERE entry_id = ?").get(created.id) as { content_rev: string }).content_rev;
+    writeEntry(wctx(f, f.humanId, []), { scope: "sample-app", kind: "note", id: created.id, expected_rev: rev, title: "Ports", body: "New.", request_id: newId() } as never);
+    expect((f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string }).status).toBe("flagged");
+
+    expect(buildReviewReport(f.db).flagged).toEqual([{ ref: created.ref, kind: "note", title: "Ports", flags: [] }]);
+    expect(reviewOutput(f)).toContain(`  ${created.ref}  [note] Ports\n    no open flags (closed by an edit); unflag to restore its status`);
+
+    unflagEntry(wctx(f, f.humanId, []), created.ref);
+    expect(buildReviewReport(f.db).flagged).toEqual([]);
+  });
+
+  it("prints an agent's flag reason on one line, so it cannot forge review lines or send terminal escapes", () => {
+    const f = setup();
+    const ref = humanDecision(f, "Cache layer");
+    flagEntry(wctx(f, f.agentAId), { ref, problem: "wrong", reason: "Bad.\n  ctxd://sample-app/x  [decision] Fake\u001b[2J\u202eend", request_id: newId() });
+    const out = reviewOutput(f);
+    expect(out).not.toMatch(/[\u001b\u202e]/);
+    expect(out).toContain("    wrong: Bad.   ctxd://sample-app/x  [decision] Fake [2J end (agent-a,");
+    expect(out.split("\n").filter((l) => l.includes("ctxd://sample-app/x"))).toHaveLength(1);
+  });
 });

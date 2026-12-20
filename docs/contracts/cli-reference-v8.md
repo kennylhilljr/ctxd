@@ -28,7 +28,7 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd node identity` | Print this node's id and public key, and the `add-peer` command another node runs to bind it |
 | `ctxd sync [--peer <name>]` | Pull now |
 | `ctxd brief <scope> [--size ...]` | Print a brief |
-| `ctxd review` | Report: proposed, conflicted, auto-resolved, drift, takeovers, and flagged entries (ref, kind and title, with each open flag's problem, reason, author and time). Review reports flags and does not resolve them; under the flagged list it names the existing mechanisms: `ctxd flag <ref> --unflag`; update the entry with `context_write` or its Markdown mirror file, then unflag it, since an edit closes the flags but leaves the entry flagged (decision, journal, handoff and pointer entries are immutable); supersede a decision with a new `context_write` decision carrying `supersedes`; archive by deleting the mirror file and running `ctxd mirror sync`, which files an archive request, then `ctxd archive-request confirm <ref> --yes`; `ctxd purge <ref> --reason <text>`, which previews until `--yes` |
+| `ctxd review` | Report: proposed, conflicted, auto-resolved, drift, takeovers, and flagged entries (ref, kind and title, with each open flag's problem, reason, author and time, printed on one line with control characters replaced; an entry still in flagged status after an edit closed its flags is listed with no flags until it is unflagged). Review reports flags and does not resolve them; under the flagged list it names the existing mechanisms: `ctxd flag <ref> --unflag`; update the entry with `context_write` or its Markdown mirror file, then unflag it, since an edit closes the flags but leaves the entry flagged (decision, journal, handoff and pointer entries are immutable); supersede a decision with a new `context_write` decision carrying `supersedes`; archive by deleting the mirror file and running `ctxd mirror sync`, which files an archive request, then `ctxd archive-request confirm <ref> --yes`; `ctxd purge <ref> --reason <text>`, which previews until `--yes` |
 | `ctxd claims [<scope>]` | List claims with state, paths, overlaps and drift |
 | `ctxd scope bind <scope> --repo <normalized origin>` / `unbind` | Bind a repository identity to a scope |
 | `ctxd history <ref>` | Every change to an entry with part, author, machine, prior and new values |
@@ -60,7 +60,7 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd ls <path> [--all]` / `tree <path> [-L <n>]` / `read <path>` | Browse the filesystem view (4.2) |
 | `ctxd grep <pattern> [<path>]` | Full-text search within a subtree |
 | `ctxd open <path>` | Open the entry's mirror file in `$EDITOR` |
-| `ctxd mirror start\|stop\|status` | Markdown mirror (12.1) |
+| `ctxd mirror start\|sync\|stop\|status` | Markdown mirror (12.1); `sync` runs one pass |
 | `ctxd import <dir> --scope <name> [--dry-run]` | Import Markdown files as proposed entries (12.1) |
 | `ctxd skills list\|show <name>\|sync [--client <id>]\|import --from <client>` | Skills (4.3, 12.2) |
 | `ctxd remember "<text>" [--kind preference\|convention\|fact] [--scope _me]` | Record memory directly as the human client |

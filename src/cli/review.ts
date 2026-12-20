@@ -26,6 +26,11 @@ export const FLAG_ACTIONS = [
   "purge: ctxd purge <ref> --reason <text> (previews; add --yes to erase)",
 ];
 
+/** Agent-written text on one line: control, line-separator and bidi characters cannot forge review lines or reach the terminal. */
+function oneLine(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu, " ");
+}
+
 export function printReport(report: ReviewReport): void {
   const counts = [
     `${report.proposed.length} proposed`,
@@ -76,8 +81,9 @@ export function printReport(report: ReviewReport): void {
   if (report.flagged.length) {
     console.log("\nFlagged:");
     for (const item of report.flagged) {
-      console.log(`  ${item.ref}  [${item.kind}] ${item.title}`);
-      for (const f of item.flags) console.log(`    ${f.problem}: ${f.reason} (${f.flagged_by}, ${f.at})`);
+      console.log(`  ${item.ref}  [${item.kind}] ${oneLine(item.title)}`);
+      for (const f of item.flags) console.log(`    ${f.problem}: ${oneLine(f.reason)} (${oneLine(f.flagged_by)}, ${f.at})`);
+      if (!item.flags.length) console.log("    no open flags (closed by an edit); unflag to restore its status");
     }
     console.log("  Resolve with:");
     for (const action of FLAG_ACTIONS) console.log(`    ${action}`);

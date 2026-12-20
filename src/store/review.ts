@@ -81,7 +81,7 @@ export interface OpenFlag {
   at: string;
 }
 
-/** An entry with at least one open flag (CH-3), with every open flag on it. */
+/** An entry with open flags or in `flagged` status (CH-3), with every open flag on it. */
 export interface FlaggedEntry {
   ref: string;
   kind: string;
@@ -142,26 +142,33 @@ function itemsByStatus(db: Database.Database, status: string): ReviewItem[] {
   }));
 }
 
-/** Every open flag, grouped by entry in entry_id order, flags oldest first. Read only. */
+/**
+ * Every entry with an open flag or still in `flagged` status, in entry_id order, open flags oldest
+ * first. An edit closes the open flags but keeps the status (#284), so such an entry is listed with
+ * no flags until it is unflagged. Read only.
+ */
 function flaggedEntries(db: Database.Database): FlaggedEntry[] {
-  const rows = db
+  const entries = db
     .prepare(
-      `SELECT f.entry_id, e.scope_id, e.kind, e.title, f.problem, f.reason, f.flagged_by, f.flagged_hlc
-       FROM flags f JOIN entries e ON e.entry_id = f.entry_id
-       WHERE f.resolved IS NULL
-       ORDER BY f.entry_id, f.flagged_hlc, f.flag_id`,
+      `SELECT entry_id, scope_id, kind, title FROM entries
+       WHERE status = 'flagged' OR entry_id IN (SELECT entry_id FROM flags WHERE resolved IS NULL)
+       ORDER BY entry_id`,
     )
-    .all() as { entry_id: string; scope_id: string; kind: string; title: string; problem: string; reason: string; flagged_by: string; flagged_hlc: string }[];
-  const byEntry = new Map<string, FlaggedEntry>();
-  for (const r of rows) {
-    let item = byEntry.get(r.entry_id);
-    if (!item) {
-      item = { ref: entryRef(db, r.scope_id, r.entry_id), kind: r.kind, title: r.title, flags: [] };
-      byEntry.set(r.entry_id, item);
-    }
-    item.flags.push({ problem: r.problem, reason: r.reason, flagged_by: loadClientName(db, r.flagged_by), at: r.flagged_hlc });
-  }
-  return [...byEntry.values()];
+    .all() as { entry_id: string; scope_id: string; kind: string; title: string }[];
+  const openFlags = db.prepare(
+    "SELECT problem, reason, flagged_by, flagged_hlc FROM flags WHERE entry_id = ? AND resolved IS NULL ORDER BY flagged_hlc, flag_id",
+  );
+  return entries.map((e) => ({
+    ref: entryRef(db, e.scope_id, e.entry_id),
+    kind: e.kind,
+    title: e.title,
+    flags: (openFlags.all(e.entry_id) as { problem: string; reason: string; flagged_by: string; flagged_hlc: string }[]).map((f) => ({
+      problem: f.problem,
+      reason: f.reason,
+      flagged_by: loadClientName(db, f.flagged_by),
+      at: f.flagged_hlc,
+    })),
+  }));
 }
 
 function autoResolved(db: Database.Database): { ref: string; at: string }[] {
