@@ -8,7 +8,7 @@
 | **Supersedes** | [PRD v8](PRD-v8.md) |
 | **Parent** | [Vision v1](../vision/vision-v1.md) (draft for the owner's review) |
 | **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v9.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md), [Mobile inbox](components/PRD-mobile-inbox-v2.md) |
-| **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v11](../spec/SPEC-v11.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v32](../test/test-plan-v32.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
+| **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v11](../spec/SPEC-v11.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v33](../test/test-plan-v33.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
 ## Changes in v9
 

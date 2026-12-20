@@ -178,7 +178,7 @@ describe("runInboxPull", () => {
     expect(await transport.status()).toEqual({ pending: 0 });
   });
 
-  // MI-AC-8: the sealed-scope clause is not built (src/inbox/scopeExclusion.ts does not exclude a sealed pool's scope) and is noted in the test plan.
+  // MI-AC-8
   it("rejects a local-only scope outright even when the inbox client has a grant for it (MI-AC-8)", async () => {
     const f = setup();
     const localOnlyScopeId = newId();
@@ -193,6 +193,25 @@ describe("runInboxPull", () => {
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
     const rejection = f.db.prepare("SELECT code, detail FROM rejections").get() as { code: string; detail: string };
     expect(rejection).toEqual({ code: "INBOX_SCOPE_EXCLUDED", detail: "scope is local-only" });
+  });
+
+  // MI-AC-8
+  it("rejects a sealed pool's scope outright even when the inbox client is a member with a grant (MI-AC-8)", async () => {
+    const f = setup();
+    const sealedScopeId = newId();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(sealedScopeId, now());
+    f.db.prepare("INSERT INTO pools (pool_id, name, storage, sealed_file, created_at) VALUES ('pool-notes', 'pool-notes', 'sealed', 'pool-notes.db', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-notes', ?)").run(`client:${f.clientId}`);
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-notes', ?, 'propose')").run(sealedScopeId);
+    const transport = new FakeInboxTransport();
+    transport.seed("evt-1", capture({ scope: "notes" }));
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 0, held: 0, rejected: 1, errored: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual({ n: 0 });
+    const rejection = f.db.prepare("SELECT code, detail FROM rejections").get() as { code: string; detail: string };
+    expect(rejection).toEqual({ code: "INBOX_SCOPE_EXCLUDED", detail: "scope is in a sealed pool" });
   });
 
   it("is idempotent: re-pulling the same inboxEntryId after it was applied is a no-op, not a duplicate", async () => {
