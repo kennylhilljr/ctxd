@@ -350,7 +350,7 @@ describe("contextGet (SPEC v6 section 4.2)", () => {
   });
 
   // KM-AC-2 (the cited-entry clause): a reference found in a commit message resolves to that entry.
-  // The superseded-to-replacement clause (`superseded_by`, LLD Data model 4) is not built yet; see the test plan's KM-AC-2 row.
+  // The superseded-to-replacement clause is covered by the "superseded_by" tests below.
   it("KM-AC-2: a reference cited in a commit message resolves to that entry", () => {
     const f = setup();
     const decision = writeEntry(writeCtx(f, f.humanId), {
@@ -429,5 +429,97 @@ describe("contextGet (SPEC v6 section 4.2)", () => {
     expect(result.truncated).toBe(true);
     expect(result.entries.length).toBeLessThan(5);
     expect(result.hint).toBeDefined();
+  });
+});
+
+/** Writes a decision in `scope`, superseding `previous` when given (no explicit supersedes link). */
+function decision(f: Fixture, scope: string, title: string, previous?: string): { id: string; ref: string } {
+  const created = writeEntry(writeCtx(f, f.humanId), {
+    scope,
+    kind: "decision",
+    title,
+    body: "Body.",
+    ...(previous ? { supersedes: previous } : {}),
+    request_id: newId(),
+  } as never);
+  if ("held" in created) throw new Error("unexpected hold");
+  return { id: created.id, ref: created.ref };
+}
+
+/** A chain of `length + 1` decisions in notes, each superseding the one before. */
+function chain(f: Fixture, length: number): { id: string; ref: string }[] {
+  const out = [decision(f, "notes", "Step 0")];
+  for (let i = 1; i <= length; i++) out.push(decision(f, "notes", `Step ${i}`, out[i - 1]!.ref));
+  return out;
+}
+
+type GetEntries = { entries: { id: string; ref: string; path: string; status: string; title: string; superseded_by?: unknown }[] };
+
+describe("context_get superseded_by (KM-AC-2, LLD Data model 4)", () => {
+  const humanGet = (f: Fixture, ids: string[], related = false) =>
+    contextGet(requestCtx(f, f.humanId, "human", "human"), { ids, related, max_tokens: 8000 }) as GetEntries;
+
+  it("KM-AC-2: a reference cited in a commit message resolves through a two-step chain to its replacement", () => {
+    const f = setup();
+    const [first, second, third] = chain(f, 2);
+    const cited = findRefs(`Revert the cache\n\nSee ${first!.ref}.`).map((r) => formatRef(r.scope, r.id));
+    const result = humanGet(f, cited);
+    expect(result.entries).toHaveLength(1);
+    // The original entry is returned unchanged, with the end of the chain beside it.
+    expect(result.entries[0]).toMatchObject({ id: first!.id, ref: first!.ref, status: "superseded", title: "Step 0", superseded_by: third!.ref });
+    // The middle entry also resolves to the end, not to its immediate replacement.
+    expect(humanGet(f, [second!.ref]).entries[0]!.superseded_by).toBe(third!.ref);
+  });
+
+  it("KM-AC-2: resolves by ULID, by entry path and by a reference with a stale scope spelling", () => {
+    const f = setup();
+    const [first, , third] = chain(f, 2);
+    const path = humanGet(f, [first!.ref]).entries[0]!.path;
+    for (const id of [first!.id, path, `ctxd:old-name/${first!.id}`]) {
+      const result = humanGet(f, [id]);
+      expect(result.entries[0]!.superseded_by, id).toBe(third!.ref);
+    }
+    expect(humanGet(f, [first!.ref], true).entries[0]!.superseded_by).toBe(third!.ref);
+  });
+
+  it("KM-AC-2: leaves active entries and superseded entries without a replacement row unchanged", () => {
+    const f = setup();
+    const [first, second] = chain(f, 1);
+    expect(humanGet(f, [second!.ref]).entries[0]).not.toHaveProperty("superseded_by");
+    // The replacement's row is gone (for example never synced here): no superseded_by, no error.
+    f.db.prepare("UPDATE entries SET supersedes = NULL WHERE entry_id = ?").run(second!.id);
+    const result = humanGet(f, [first!.ref]);
+    expect(result.entries[0]).toMatchObject({ status: "superseded" });
+    expect(result.entries[0]).not.toHaveProperty("superseded_by");
+  });
+
+  it("KM-AC-2: stops at a cycle without revisiting an entry", () => {
+    const f = setup();
+    const [first, second, third] = chain(f, 2);
+    // Corrupt the chain into a loop: the first entry now claims to supersede the last.
+    f.db.prepare("UPDATE entries SET supersedes = ?, status = 'superseded' WHERE entry_id = ?").run(third!.ref, first!.id);
+    f.db.prepare("UPDATE entries SET status = 'superseded' WHERE entry_id = ?").run(third!.id);
+    expect(humanGet(f, [first!.ref]).entries[0]!.superseded_by).toBe(third!.ref);
+    expect(humanGet(f, [second!.ref]).entries[0]!.superseded_by).toBe(first!.ref);
+  });
+
+  it("KM-AC-2: follows exactly 20 hops to the end, and stops at the twentieth past that", () => {
+    const f = setup();
+    const twenty = chain(f, 20);
+    expect(humanGet(f, [twenty[0]!.ref]).entries[0]!.superseded_by).toBe(twenty[20]!.ref);
+    const longer = chain(f, 22);
+    expect(humanGet(f, [longer[0]!.ref]).entries[0]!.superseded_by).toBe(longer[20]!.ref);
+  });
+
+  it("KM-AC-2: an unreadable replacement comes back restricted, and nothing past it is revealed", () => {
+    const f = setup();
+    const first = decision(f, "notes", "Readable");
+    const hidden = decision(f, "private-a", "Private", first.ref);
+    const last = decision(f, "notes", "Readable again", hidden.ref);
+    const agent = contextGet(requestCtx(f, f.agentId, f.agentName, "openai", ["pool-dev"]), { ids: [first.ref], related: false, max_tokens: 8000 }) as GetEntries;
+    expect(agent.entries[0]!.superseded_by).toEqual({ ref: hidden.ref, restricted: true });
+    expect(JSON.stringify(agent)).not.toContain(last.id);
+    // The human can read every hop and gets the end of the chain.
+    expect(humanGet(f, [first.ref]).entries[0]!.superseded_by).toBe(last.ref);
   });
 });

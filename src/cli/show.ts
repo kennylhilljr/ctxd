@@ -3,7 +3,9 @@
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { resolveDataDir } from "./common.js";
+import { resolveDataDir, resolveHumanRequestContext } from "./common.js";
+import { formatSupersededBy } from "./read.js";
+import { resolveSupersededBy } from "../tools/get.js";
 import { openDatabase } from "../store/db.js";
 import { applyEvent } from "../store/materialize.js";
 import { parseRef } from "../model/refs.js";
@@ -74,6 +76,12 @@ export function printShow(db: Database.Database, ref: string, asOf?: string, why
   const by = (clientId: string) => (db.prepare("SELECT name FROM clients WHERE client_id = ?").get(clientId) as { name: string } | undefined)?.name ?? clientId;
   console.log(`${ref} (${row.kind})${asOf ? ` as of ${asOf}` : ""}`);
   console.log(`  status: ${row.status}  rev: ${row.content_rev}${row.purged_at ? "  PURGED" : ""}`);
+  // KM-AC-2: a superseded entry names the end of its replacement chain. Current state only: an
+  // --as-of view shows the entry as it was, so present-day replacements are not attached to it.
+  if (!asOf && row.status === "superseded") {
+    const replacement = resolveSupersededBy(resolveHumanRequestContext(db), row.entry_id);
+    if (replacement) console.log(`  superseded by: ${formatSupersededBy(replacement)}`);
+  }
   console.log(`  title: ${row.title}`);
   console.log(`  summary: ${row.summary}`);
   console.log(`  created by ${by(row.created_by)} at ${row.created_hlc}`);

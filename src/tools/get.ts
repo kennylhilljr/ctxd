@@ -84,6 +84,12 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
   }
 
+  for (const e of entries) {
+    if (e.status !== "superseded" || typeof e.id !== "string") continue;
+    const replacement = resolveSupersededBy(ctx, e.id);
+    if (replacement) e.superseded_by = replacement;
+  }
+
   if (input.related) {
     for (const e of entries) {
       const entryId = e.id as string | undefined;
@@ -145,6 +151,45 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     truncated,
     ...(truncated ? { hint: "Fetch fewer ids, or use context_search to find what you need first." } : {}),
   };
+}
+
+/** The most hops resolveSupersededBy follows (LLD Data model 4). */
+export const SUPERSESSION_MAX_HOPS = 20;
+
+/**
+ * KM-AC-2, LLD Data model 4: the end of a superseded entry's replacement chain, as a ctxd:
+ * reference. A replacement is an entry whose persisted `supersedes` names this entry's ULID (the
+ * scope spelling in that reference is not trusted, matching parseRef's rule). Follows at most
+ * SUPERSESSION_MAX_HOPS edges and never revisits an entry; when several entries claim the same
+ * predecessor (possible after sync), the earliest by created_hlc, then entry_id, wins. Every hop is
+ * checked against the caller's read access: the first unreadable replacement comes back as
+ * `{ ref, restricted: true }` and nothing past it is revealed. Returns null when there is no
+ * replacement.
+ */
+export function resolveSupersededBy(ctx: RequestContext, entryId: string): string | { ref: string; restricted: true } | null {
+  const { db } = ctx;
+  const snapshot = loadAccessSnapshot(db);
+  const client = clientInfoOf(ctx);
+  const scopeById = new Map(loadScopeInfos(db).map(({ row, info }) => [row.scope_id, { row, info }]));
+  const successor = db.prepare(
+    "SELECT entry_id, scope_id FROM entries WHERE supersedes LIKE ? AND entry_id != ? ORDER BY created_hlc, entry_id LIMIT 1",
+  );
+  const visited = new Set([entryId]);
+  let current = entryId;
+  let end: string | null = null;
+  for (let hop = 0; hop < SUPERSESSION_MAX_HOPS; hop++) {
+    // ULIDs use only [0-9A-Z], so the id never contains a LIKE wildcard.
+    const next = successor.get(`%/${current}`, current) as { entry_id: string; scope_id: string } | undefined;
+    if (!next || visited.has(next.entry_id)) break;
+    const scope = scopeById.get(next.scope_id);
+    if (!scope) break;
+    const visible = visibleOrRestricted({ ref: formatRef(scope.row.name, next.entry_id) }, scope.info, client, snapshot, ctx.assumedPools, undefined, Date.now());
+    if ("restricted" in visible) return visible;
+    end = visible.ref;
+    visited.add(next.entry_id);
+    current = next.entry_id;
+  }
+  return end;
 }
 
 function toEntryOut(db: Database.Database, row: EntryRow, scope: string, scopeKind: ScopeKind): EntryOut {

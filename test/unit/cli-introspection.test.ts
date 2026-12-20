@@ -175,6 +175,52 @@ describe("ctxd show (CLI)", () => {
   });
 });
 
+describe("ctxd read/show superseded_by (CLI, KM-AC-2)", () => {
+  function supersedeTwice(f: Fixture): { id: string; ref: string }[] {
+    const out: { id: string; ref: string }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const created = writeEntry(writeCtx(f, f.humanId), {
+        scope: "notes",
+        kind: "decision",
+        title: `Step ${i}`,
+        body: `Body ${i}.`,
+        ...(i ? { supersedes: out[i - 1]!.ref } : {}),
+        request_id: newId(),
+      } as never);
+      if ("held" in created) throw new Error("unexpected hold");
+      out.push({ id: created.id, ref: created.ref });
+    }
+    return out;
+  }
+
+  it("KM-AC-2: read prints the original entry and the end of its replacement chain", () => {
+    const f = setup();
+    const [first, , last] = supersedeTwice(f);
+    for (const id of [first!.ref, first!.id]) {
+      lines = [];
+      printRead(f.db, id);
+      const out = lines.join("\n");
+      expect(out).toContain("Title: Step 0");
+      expect(out).toContain("Body 0.");
+      expect(out).toContain(`Superseded by: ${last!.ref}`);
+    }
+  });
+
+  it("KM-AC-2: show prints the end of the replacement chain for the current state only", () => {
+    const f = setup();
+    const [first, second, last] = supersedeTwice(f);
+    printShow(f.db, first!.ref);
+    expect(lines.join("\n")).toContain(`superseded by: ${last!.ref}`);
+    expect(lines.join("\n")).toContain("title: Step 0");
+    lines = [];
+    printShow(f.db, last!.ref);
+    expect(lines.join("\n")).not.toContain("superseded by");
+    lines = [];
+    printShow(f.db, second!.id, new Date(Date.now() + 3600_000).toISOString());
+    expect(lines.join("\n")).not.toContain("superseded by");
+  });
+});
+
 describe("ctxd stats (CLI)", () => {
   it("prints nothing recorded when tool_metrics is empty", () => {
     const f = setup();
