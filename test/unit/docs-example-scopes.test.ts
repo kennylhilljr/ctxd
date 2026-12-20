@@ -24,6 +24,8 @@ const filesWithExamples = [
   "docs/lld/LLD-briefs-search-v1.md",
   "docs/contracts/mcp-tools-v1.md",
   "docs/lld/LLD-hooks-v1.md",
+  "docs/lld/LLD-hooks-v2.md",
+  "docs/lld/LLD-hooks-v3.md",
   "docs/lld/LLD-configuration-v1.md",
   "docs/lld/LLD-configuration-v2.md",
   "docs/lld/LLD-configuration-v3.md",
