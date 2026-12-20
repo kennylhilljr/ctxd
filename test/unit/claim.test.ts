@@ -153,17 +153,56 @@ describe("handleClaim (SPEC v6 section 7.5)", () => {
     expect(result.overlaps[0]!.holder).toBe("agent-a");
   });
 
-  it("refuses an overlapping claim under the strict policy, writing nothing", () => {
+  // CL-AC-2: a refused strict claim writes nothing, including the task entry a `title` claim would create.
+  it("refuses an overlapping claim under the strict policy, writing nothing (CL-AC-2)", () => {
     const f = setup("strict");
     handleClaim(wctx(f, f.agentAId, ["pool-dev"]), claim({ scope: "sample-app", action: "claim", title: "Task A", paths: ["src/foo/*.ts"] }));
-    try {
-      handleClaim(wctx(f, f.agentBId, ["pool-dev"]), claim({ scope: "sample-app", action: "claim", title: "Task B", paths: ["src/foo/bar.ts"] }));
-      expect.fail("expected CLAIM_OVERLAP");
-    } catch (err) {
-      expect((err as CtxdError).code).toBe("CLAIM_OVERLAP");
+    const counts = (): Record<string, number> =>
+      Object.fromEntries(
+        ["events", "entries", "leases", "claim_overlaps"].map((t) => [t, (f.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n]),
+      );
+    const before = counts();
+
+    for (const takeOver of [false, true]) {
+      try {
+        handleClaim(
+          wctx(f, f.agentBId, ["pool-dev"]),
+          claim({ scope: "sample-app", action: "claim", title: "Task B", paths: ["src/foo/bar.ts"], take_over: takeOver }),
+        );
+        expect.fail("expected CLAIM_OVERLAP");
+      } catch (err) {
+        expect(err).toBeInstanceOf(CtxdError);
+        expect((err as CtxdError).code).toBe("CLAIM_OVERLAP");
+      }
+      expect(counts()).toEqual(before);
+      expect(f.db.prepare("SELECT 1 FROM entries WHERE title = 'Task B'").get()).toBeUndefined();
     }
-    const count = (f.db.prepare("SELECT COUNT(*) AS n FROM leases WHERE holder != ?").get(f.agentAId) as { n: number }).n;
-    expect(count).toBe(0);
+
+    // A later non-overlapping title claim still goes through, and replaying its request_id writes nothing more.
+    const requestId = newId();
+    const input = claim({ scope: "sample-app", action: "claim", title: "Task C", paths: ["src/other.ts"], request_id: requestId });
+    const first = handleClaim(wctx(f, f.agentBId, ["pool-dev"]), input) as { lease: { task_id: string; state: string } };
+    expect(first.lease.state).toBe("active");
+    const afterClaim = counts();
+    expect(afterClaim.leases).toBe(before.leases! + 1);
+    const replay = handleClaim(wctx(f, f.agentBId, ["pool-dev"]), input) as { lease: { task_id: string } };
+    expect(replay.lease.task_id).toBe(first.lease.task_id);
+    expect(counts()).toEqual(afterClaim);
+  });
+
+  // #213: the write path refuses the new task entry before the overlap check, and its rejection row survives the claim's rollback.
+  it("refuses an overlapping title claim carrying a secret with REDACTED_SECRET, keeping the rejection row", () => {
+    const f = setup("strict");
+    handleClaim(wctx(f, f.agentAId, ["pool-dev"]), claim({ scope: "sample-app", action: "claim", title: "Task A", paths: ["src/foo/*.ts"] }));
+    const events = (f.db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
+    expect(() =>
+      handleClaim(
+        wctx(f, f.agentBId, ["pool-dev"]),
+        claim({ scope: "sample-app", action: "claim", title: "AKIAABCDEFGHIJKLMNOP is our access key", paths: ["src/foo/bar.ts"] }),
+      ),
+    ).toThrow(expect.objectContaining({ code: "REDACTED_SECRET" }));
+    expect(f.db.prepare("SELECT code FROM rejections").all()).toEqual([{ code: "REDACTED_SECRET" }]);
+    expect((f.db.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n).toBe(events);
   });
 
   // CL-AC-3: the human client's take_over wins in a strict scope; an agent's take_over does not.

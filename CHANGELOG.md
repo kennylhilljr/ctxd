@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a refused strict claim made with `title` writes nothing ([#213](https://github.com/kennylhilljr/ctxd/issues/213))
+
+CL-AC-2 says a claim refused with `CLAIM_OVERLAP` in a `strict` scope writes nothing, but a claim that passed `title` instead of `task_id` created its task entry (an event and an entry row) before the overlap check, so the refusal left an orphan task behind. Creating the task and the rest of the claim now run in one immediate transaction, so a refusal rolls the new task back, and no other connection can claim in between. The write path's own refusals (a secret in the title, for example) still come first, and their rejection rows are kept. The CL-AC-2 test now counts events, entries, leases and claim_overlaps across a refused title claim, with and without an agent `take_over`, and [test plan v26](docs/test/test-plan-v26.md) records it.
+
 ### Fix: a long handoff is trimmed in the brief, not dropped ([#216](https://github.com/kennylhilljr/ctxd/issues/216))
 
 A handoff longer than its brief section cap (40% of a `micro` brief, 20% of `normal` and `full`) used to be left out entirely, so the brief showed an empty `Latest handoff:` heading. It now keeps its summary line and a body cut with the trimming marker, and the section ends with `(more: ctxd://<scope>/handoffs/)`, all within the same cap, so the brief stays within its budget. Handoffs that fit render exactly as before. Only handoffs actually shown count toward `read_stats.briefed`. [Test plan v24](docs/test/test-plan-v24.md) adds the new tests to BS-AC-1.
