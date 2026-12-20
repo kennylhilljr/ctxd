@@ -95,6 +95,15 @@ export function bumpBriefed(db: Database.Database, entryId: string): void {
   ).run(entryId, nowIso());
 }
 
+/**
+ * SK-AC-3, SK-6: an agent-written skill stays proposed and hidden from other agents until a human
+ * reviews it. True when `row` is such a skill and the caller is neither its author nor a human.
+ * Every read path (search, context_get, folder listings, briefs) applies this same rule.
+ */
+export function isHiddenProposedSkill(ctx: Pick<RequestContext, "vendor" | "clientId">, row: Pick<EntryRow, "kind" | "status" | "created_by">): boolean {
+  return row.kind === "skill" && row.status === "proposed" && ctx.vendor !== "human" && row.created_by !== ctx.clientId;
+}
+
 export function clientInfoOf(ctx: RequestContext): ClientInfo {
   return { id: ctx.clientId, vendor: ctx.vendor, tags: [] };
 }

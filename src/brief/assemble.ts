@@ -370,7 +370,9 @@ export function assembleBriefParts(
   if (!micro) {
     const rows = db
       .prepare(
-        `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${inList(workingIds)}) AND e.kind = 'skill' AND e.status IN ${activeStatuses}`,
+        // SK-3, SK-6, SK-AC-3: the catalog lists active skills only at every size; a proposed skill
+        // never appears in it, not even in a full brief or for its author.
+        `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${inList(workingIds)}) AND e.kind = 'skill' AND e.status = 'active'`,
       )
       .all(...workingIds) as EntryRow[];
     const listed: string[] = [];
