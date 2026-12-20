@@ -144,7 +144,7 @@ Every write, from MCP, a hook or the CLI, goes through one function: authenticat
 
 Pull-based, per-origin event replication over the sync listener, exposed to the tailnet only; per-part apply with conflict policies by part and kind; convergence is a tested property. Detail:
 
-- 7.1 to 7.4 and 7.7 (protocol, policy filter, apply, conflict policies, signed events): [LLD: Replication](../lld/LLD-replication-v11.md)
+- 7.1 to 7.4 and 7.7 (protocol, policy filter, apply, conflict policies, signed events): [LLD: Replication](../lld/LLD-replication-v12.md)
 - 7.5 (claims and write intent): [LLD: Claims](../lld/LLD-claims-v2.md)
 - 7.6 (flag, quarantine, revert, release, rollback, purge, review-by and tidy): [LLD: Context hygiene](../lld/LLD-context-hygiene-v2.md)
 
