@@ -80,9 +80,13 @@ export function nextOriginSeq(db: Database.Database, nodeId: string): number {
   return allocateOriginSeq(db, nodeId);
 }
 
+/** Rejections reject() recorded, so a caller whose transaction rolled the row back can record it again (#238). */
+const recordedRejections = new WeakMap<CtxdError, { entryId?: string; code: string; detail?: string }>();
+
 /** Reject with `err`, first recording a metadata-only rejection row (SPEC v6 section 6). */
 function reject(db: Database.Database, clientId: string, scopeId: string | undefined, entryId: string | undefined, err: CtxdError): never {
   recordRejection(db, { clientId, scopeId, entryId, tool: "context_write", code: err.code, detail: err.hint });
+  recordedRejections.set(err, { entryId, code: err.code, detail: err.hint });
   throw err;
 }
 
@@ -253,8 +257,7 @@ function performDirectWrite(
   }
 
   if (existing && input.expected_rev !== existing.content_rev) {
-    recordRejection(db, { clientId: ctx.clientId, scopeId: scope.id, entryId: existing.entry_id, tool: "context_write", code: "REV_CONFLICT" });
-    throw new CtxdError("REV_CONFLICT", "Entry changed since you read it", { current_rev: existing.content_rev }, "expected_rev");
+    reject(db, ctx.clientId, scope.id, existing.entry_id, new CtxdError("REV_CONFLICT", "Entry changed since you read it", { current_rev: existing.content_rev }, "expected_rev"));
   }
 
   // The human-client override takes precedence over the agent-only "always reviewed" rule
@@ -526,7 +529,9 @@ function performHeldWrite(
   const { db } = ctx;
   const holdingName = `_hold.${loadClientName(db, client.id)}`;
 
-  const result = db.transaction(() => {
+  let result: { heldWrite: Exclude<WriteResult, { held: true }>; requestId: string };
+  try {
+  result = db.transaction(() => {
     let holding = loadScopeByName(db, holdingName);
     if (!holding) {
       if (isValidScopeName(holdingName)) {
@@ -589,6 +594,14 @@ function performHeldWrite(
 
     return { heldWrite, requestId };
   })();
+  } catch (err) {
+    // The transaction rolled back the rejection row performDirectWrite recorded (#238, TS-AC-2).
+    // Record it again now, against the scope the client asked for: a holding scope created
+    // inside the transaction no longer exists, and the forbidden path records the target too.
+    const r = err instanceof CtxdError ? recordedRejections.get(err) : undefined;
+    if (r) recordRejection(db, { clientId: ctx.clientId, scopeId: targetScope.id, entryId: r.entryId, tool: "context_write", code: r.code, detail: r.detail });
+    throw err;
+  }
 
   return {
     held: true,

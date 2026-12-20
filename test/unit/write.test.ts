@@ -315,6 +315,45 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     expect(request.attempts).toBe(1);
   });
 
+  it("TS-AC-2: records one REDACTED_SECRET rejection for a held write that carries a secret and stores the secret nowhere (#238)", () => {
+    const f = setup();
+    const secret = "ghp_" + "b".repeat(36);
+    try {
+      writeEntry(ctxFor(f, f.agentId), {
+        scope: "private-a",
+        kind: "note",
+        title: "Deploy notes",
+        body: "use token " + secret,
+        request_id: requestId(),
+      } as never);
+      expect.fail("expected REDACTED_SECRET");
+    } catch (err) {
+      expect((err as CtxdError).code).toBe("REDACTED_SECRET");
+    }
+    expect(f.db.prepare("SELECT client_id, scope_id, tool, code FROM rejections").all()).toEqual([
+      { client_id: f.agentId, scope_id: f.privateAScopeId, tool: "context_write", code: "REDACTED_SECRET" },
+    ]);
+    const tables = f.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
+    for (const { name } of tables) {
+      expect(JSON.stringify(f.db.prepare(`SELECT * FROM "${name}"`).all()), name).not.toContain(secret);
+    }
+    expect((f.db.prepare("SELECT COUNT(*) AS n FROM access_requests").get() as { n: number }).n).toBe(0);
+    expect((f.db.prepare("SELECT COUNT(*) AS n FROM scopes WHERE name LIKE '\\_hold.%' ESCAPE '\\'").get() as { n: number }).n).toBe(0);
+  });
+
+  it("records the rejection for a held write rejected for a missing body (#238)", () => {
+    const f = setup();
+    try {
+      writeEntry(ctxFor(f, f.agentId), { scope: "private-a", kind: "note", title: "No body", request_id: requestId() } as never);
+      expect.fail("expected VALIDATION");
+    } catch (err) {
+      expect((err as CtxdError).code).toBe("VALIDATION");
+    }
+    expect(f.db.prepare("SELECT client_id, scope_id, code FROM rejections").all()).toEqual([
+      { client_id: f.agentId, scope_id: f.privateAScopeId, code: "VALIDATION" },
+    ]);
+  });
+
   it("holds a write to a scope that belongs to no pool, opening an access_requests row with pool_ids '[]' (SPEC v7 section 6 step 1)", () => {
     const f = setup();
     const noPoolScopeId = newId();
