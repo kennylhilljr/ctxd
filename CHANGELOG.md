@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: sealed pools open on a real node ([#144](https://github.com/kennylhilljr/ctxd/issues/144))
+
+`better-sqlite3-multiple-ciphers` is now an optional dependency, so `ctxd pool seal`, unlock, `ctxd pool rekey` and the server's sealed routes work instead of failing with "sealed pools require better-sqlite3-multiple-ciphers". It is optional because `sealed_pools` ships off: a failed install leaves the rest of ctxd working, and a sealed operation then says to reinstall with optional dependencies. The package ships prebuilt binaries for macOS, Linux and Windows on arm64 and x64, and sqlite-vec loads into it. Sealed files are now written in SQLCipher 4 format, the SQLCipher compatibility mode that [LLD: Security and access v3](docs/lld/LLD-security-access-v3.md) 10.6 asks for. The `cipher_compatibility` pragma used before is ignored by this library, which would have written its default ChaCha20 format instead. ctxd has had no release and the driver was never a dependency, so there is no older sealed file to migrate. A wrong key now fails at open with a clear error and closes the handle. The sealed tests run over both the test provider and the production one, and [test plan v19](docs/test/test-plan-v19.md) maps them to PA-AC-7 and PA-AC-13.
+
 ### Tests: the mobile inbox Worker is typechecked and tested ([#145](https://github.com/kennylhilljr/ctxd/issues/145))
 
 `cloud/mobile-inbox-worker` has a `typecheck` script and a lockfile, and its `fetch` handler has tests that the root `npm test` runs with no Cloudflare account: token roles (a client token can only append and read allowlisted briefs; the hub token can only pull, ack, report status and publish briefs), the MI-5 bounds, the rate limit and queue cap, ack deletes, brief publishing, the status codes and required fields in `openapi.yaml`, and the hub's own `CloudflareInboxTransport` against the real handler. [Test plan v18](docs/test/test-plan-v18.md) adds the Worker's edge-side bound tests to MI-AC-3, which stays Partial for #240. No behavior changes.

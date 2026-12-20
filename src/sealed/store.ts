@@ -19,31 +19,51 @@ export interface SealedDatabaseProvider {
   rekey(db: Database.Database, newKey: Buffer): void;
 }
 
+/**
+ * Production provider (Spec 10.6): `better-sqlite3-multiple-ciphers`, an optional dependency because
+ * `sealed_pools` ships off. The file is SQLCipher 4 format (`cipher = 'sqlcipher'`, `legacy = 4`), so a
+ * stock SQLCipher 4 build opens it with the same raw key. `cipher_compatibility` is a SQLCipher pragma
+ * this library ignores; without the two pragmas below the file would be its default ChaCha20 format.
+ */
 export class SqlCipherDatabaseProvider implements SealedDatabaseProvider {
   open(path: string, key: Buffer, create: boolean): Database.Database {
     const require = createRequire(import.meta.url);
     let Driver: typeof BetterSqlite3;
     try { Driver = require("better-sqlite3-multiple-ciphers") as typeof BetterSqlite3; }
-    catch { throw new Error("sealed pools require better-sqlite3-multiple-ciphers 13.0.3"); }
+    catch { throw new Error("sealed pools require the optional dependency better-sqlite3-multiple-ciphers (^13.2.0); reinstall with optional dependencies enabled"); }
+    if (key.length !== 32) throw new Error("sealed pool key must be 32 bytes");
     if (!create && !existsSync(path)) throw new Error(`sealed database not found: ${path}`);
     mkdirSync(dirname(path), { recursive: true });
     const db = new Driver(path);
-    db.pragma("cipher_compatibility = 4");
-    db.pragma(`key = "x'${key.toString("hex")}'"`);
-    loadVecExtension(db);
-    if (create && (db.pragma("user_version", { simple: true }) as number) === 0) {
-      db.exec(SCHEMA_SQL);
-      db.exec(VEC0_TABLE_SQL);
-      db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    try {
+      db.pragma("cipher = 'sqlcipher'");
+      db.pragma("legacy = 4");
+      db.pragma(`key = "x'${key.toString("hex")}'"`);
+      // The first read is where a wrong key (or a plaintext file) shows up.
+      try { db.pragma("user_version", { simple: true }); }
+      catch (err) {
+        if ((err as { code?: unknown }).code !== "SQLITE_NOTADB") throw err;
+        throw new Error(`sealed database could not be decrypted (wrong key or not a sealed database): ${path}`, { cause: err });
+      }
+      loadVecExtension(db);
+      if (create && (db.pragma("user_version", { simple: true }) as number) === 0) {
+        db.exec(SCHEMA_SQL);
+        db.exec(VEC0_TABLE_SQL);
+        db.pragma(`user_version = ${SCHEMA_VERSION}`);
+      }
+      // Walk the same migration chain the main database gets: a sealed file created at an older
+      // schema would otherwise stay there forever (see migrateSchema).
+      migrateSchema(db);
+      return db;
+    } catch (err) {
+      db.close(); // never leave a handle open on a file this call refused
+      throw err;
     }
-    // Walk the same migration chain the main database gets: a sealed file created at an older
-    // schema would otherwise stay there forever (see migrateSchema).
-    migrateSchema(db);
-    return db;
   }
 
   /** SQLCipher's own in-place re-encryption. Same quoted-hex form `open` uses for `key`, so a rekeyed file reopens identically with the new key. */
   rekey(db: Database.Database, newKey: Buffer): void {
+    if (newKey.length !== 32) throw new Error("sealed pool key must be 32 bytes");
     db.pragma(`rekey = "x'${newKey.toString("hex")}'"`);
   }
 }
