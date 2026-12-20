@@ -275,9 +275,8 @@ describe("ctxd ls/tree/read (CLI, reusing context_get)", () => {
     expect(lines.join("\n")).toContain("notes");
   });
 
-  // FS-AC-1: the folder list. The one-line summaries and the `-L` spelling are not built (`ctxd tree`
-  // prints paths only and takes --depth); filed separately, see the test plan's FS-AC-1 row.
-  it("tree of ctxd://_me at depth 2 lists the preference, convention, lesson, skill and journal folders (FS-AC-1)", () => {
+  // FS-AC-1: the folder list with each folder's one-line summary; the `-L` spelling is in cli-tree.test.ts.
+  it("tree of ctxd://_me at depth 2 lists the preference, convention, lesson, skill and journal folders with their summaries (FS-AC-1)", () => {
     const f = setup();
     f.db.prepare("INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, created_at) VALUES ('_me', '_me', 'me', 'all', 'any', ?)").run(now());
     const ctx = writeCtx(f, f.humanId);
@@ -289,7 +288,13 @@ describe("ctxd ls/tree/read (CLI, reusing context_get)", () => {
     printTree(f.db, "ctxd://_me", 2);
     expect(lines[0]).toBe("ctxd://_me/");
     const folders = lines.filter((l) => /^ {2}ctxd:\/\//.test(l)).map((l) => l.trim()).sort();
-    expect(folders).toEqual(["ctxd://_me/conventions/", "ctxd://_me/journal/", "ctxd://_me/lessons/", "ctxd://_me/preferences/", "ctxd://_me/skills/"]);
+    expect(folders).toEqual([
+      "ctxd://_me/conventions/  1 convention entries",
+      "ctxd://_me/journal/  1 journal entries",
+      "ctxd://_me/lessons/  1 lesson entries",
+      "ctxd://_me/preferences/  1 preference entries",
+      "ctxd://_me/skills/  1 skill entries",
+    ]);
   });
 
   it("still prints a child folder's line even when contextGet can't resolve it yet (regression: journal/ silently vanishing)", () => {
