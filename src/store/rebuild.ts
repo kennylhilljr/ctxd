@@ -103,7 +103,7 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
       hlc: e.hlc,
       payload: JSON.parse(e.payload) as Record<string, unknown>,
       prev: e.prev ? (JSON.parse(e.prev) as Record<string, unknown>) : null,
-    }, { skipFts: true });
+    }, { skipFts: true, skipSignals: true });
     touchedScopes.add(e.scope_id);
   }
 

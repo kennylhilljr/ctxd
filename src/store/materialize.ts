@@ -8,6 +8,7 @@ import { isHumanAuthored } from "./event-author.js";
 import { removeFromVecIndex, upsertVecIndex } from "../embed/vec.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
+import { syncSignalsForScope } from "../journal/sync.js";
 
 /**
  * Turns one already-appended event into its effect on `entries` and `relations` (SPEC v6
@@ -353,6 +354,22 @@ interface CreatePayload {
 export interface ApplyEventOptions {
   /** Skip the incremental per-event FTS sync. `ctxd rebuild` sets this and does one bulk FTS5 rebuild instead. */
   skipFts?: boolean;
+  /**
+   * Skip the per-event `signals` refresh (Spec 11.4). `ctxd rebuild` sets this and recomputes
+   * every touched scope once at the end; the `ctxd show --as-of` scratch replay sets it because
+   * its throwaway database has no signals to keep.
+   */
+  skipSignals?: boolean;
+}
+
+/** Event parts that can change a scope's signals: entries' status/significance, relations, flags and purge. Claim, embedding and acl events cannot. */
+function affectsSignals(e: EventForMaterialize): boolean {
+  return e.part === "content" || e.part === "status" || e.part === "relations" || (e.part === "meta" && e.op === "purge");
+}
+
+/** Spec 11.4: "the `signals` table is materialized during apply, so every node derives the same rows from the same events." */
+function refreshSignals(db: Database.Database, e: EventForMaterialize, opts: ApplyEventOptions): void {
+  if (!opts.skipSignals && affectsSignals(e)) syncSignalsForScope(db, e.scopeId);
 }
 
 /**
@@ -366,12 +383,17 @@ export interface ApplyEventOptions {
 export function applyEvent(db: Database.Database, e: EventForMaterialize, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
   applyEventCore(db, e, opts.skipFts ?? false);
+  refreshSignals(db, e, opts);
 }
 
 /** Apply a possibly-concurrent event (Spec 7.3, 7.4): checks `parentRevs` against the current head for content/status/claim parts and resolves a genuine conflict before falling through to the same core every other event goes through. */
 export function applyReplicatedEvent(db: Database.Database, e: ReplicatedEvent, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
-  const skipFts = opts.skipFts ?? false;
+  applyReplicatedEventInner(db, e, opts.skipFts ?? false);
+  refreshSignals(db, e, opts);
+}
+
+function applyReplicatedEventInner(db: Database.Database, e: ReplicatedEvent, skipFts: boolean): void {
 
   if (e.part === "content" && e.op === "update") {
     const current = currentRevFor(db, e.entryId, "content");
