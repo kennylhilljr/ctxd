@@ -41,15 +41,17 @@ export function run(argv: string[]): number {
       }
     }
     const importId = values["dry-run"] ? resolveHumanWriteContext(db).clientId : ensureImportClient(db, node.node_id);
-    const grant = db.prepare("SELECT expires_at FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id) as { expires_at: string } | undefined;
-    if (!values["dry-run"] && (!grant || !(Date.parse(grant.expires_at) > Date.now() + IMPORT_GRANT_MARGIN_MS))) {
+    const grant = db.prepare("SELECT level, expires_at FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id) as { level: string; expires_at: string } | undefined;
+    const grantUsable = grant !== undefined && grant.level !== "read" && Date.parse(grant.expires_at) > Date.now() + IMPORT_GRANT_MARGIN_MS;
+    if (!values["dry-run"] && !grantUsable) {
       const human = resolveHumanWriteContext(db); human.flags = flags;
       appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: new Date(Date.now() + IMPORT_GRANT_MS).toISOString(), granted_by: human.clientId });
     }
     const result = importMarkdown({ db, clock: new HlcClock(node.node_id), nodeId: node.node_id, clientId: importId, flags }, dir, values.scope, values["dry-run"] ?? false, values.yes ?? false);
     for (const warning of result.warnings) console.log(`  warning ${warning}`);
     if (result.confirmationRequired) {
-      console.error("ctxd import: sanitizer warnings require --yes after review; no database writes were made.");
+      // Only reachable when files changed after the preflight above; the grant may already be written.
+      console.error("ctxd import: files changed during import and now need --yes after review; no entries were imported.");
       return 1;
     }
     console.log(`ctxd import: ${result.imported} ${values["dry-run"] ? "would be imported" : "imported"}, ${result.skipped.length} skipped.`);

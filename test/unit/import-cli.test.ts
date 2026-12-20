@@ -6,6 +6,7 @@ import { runInit } from "../../src/cli/init.js";
 import { run as runScope } from "../../src/cli/scope.js";
 import { run as runImport } from "../../src/cli/import.js";
 import { resolveHumanWriteContext } from "../../src/cli/common.js";
+import { ensureImportClient } from "../../src/skills/importSkills.js";
 import { appendAclEvent } from "../../src/store/acl.js";
 import { openDatabase } from "../../src/store/db.js";
 
@@ -78,6 +79,19 @@ describe("ctxd import CLI (issue #208)", () => {
     const gamma = inspect(s, (db, scopeId) => db.prepare("SELECT status FROM entries WHERE scope_id = ? AND title = 'Gamma'").get(scopeId));
     expect(gamma).toEqual({ status: "proposed" });
     expect(Date.parse(grants(s)[0]!.expires_at)).toBeGreaterThan(Date.now());
+  });
+
+  it("upgrades an unexpired read grant to propose", () => {
+    const s = sandbox();
+    inspect(s, (db, scopeId) => {
+      const { node_id } = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string };
+      const human = resolveHumanWriteContext(db);
+      appendAclEvent(human, ensureImportClient(db, node_id), { action: "client_grant", scope_id: scopeId, level: "read", expires_at: new Date(Date.now() + 3_600_000).toISOString(), granted_by: human.clientId });
+    });
+    expect(runImport(importArgs(s))).toBe(0);
+    expect(grants(s)[0]!.level).toBe("propose");
+    const statuses = inspect(s, (db, scopeId) => db.prepare("SELECT status FROM entries WHERE scope_id = ?").all(scopeId));
+    expect(statuses).toEqual([{ status: "proposed" }, { status: "proposed" }]);
   });
 
   it("writes no import client or grant when sanitizer warnings need --yes", () => {
