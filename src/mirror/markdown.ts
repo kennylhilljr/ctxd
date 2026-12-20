@@ -807,19 +807,26 @@ function walkMarkdown(dir: string): string[] {
   return out;
 }
 
-export function importMarkdown(ctx: WriteContext, dir: string, scope: string, dryRun = false, confirmed = false): { imported: number; skipped: string[]; warnings: string[]; confirmationRequired: boolean } {
+/** Sanitizer preflight for `importMarkdown`: one warning per file that would change or carries a secret pattern. Reads files only. */
+export function importPreflightWarnings(dir: string): string[] {
   const root = resolve(dir);
-  let imported = 0;
-  const skipped: string[] = [];
-  const files = walkMarkdown(root);
   const warnings: string[] = [];
-  for (const path of files) {
+  for (const path of walkMarkdown(root)) {
     const text = readFileSync(path, "utf8");
     const changed = sanitize(text) !== text;
     const secrets = detectSecrets(sanitize(text));
     if (changed) warnings.push(`${relative(root, path)}: sanitizer will remove private or invisible content`);
     if (secrets.length) warnings.push(`${relative(root, path)}: rejected secret patterns: ${secrets.join(", ")}`);
   }
+  return warnings;
+}
+
+export function importMarkdown(ctx: WriteContext, dir: string, scope: string, dryRun = false, confirmed = false): { imported: number; skipped: string[]; warnings: string[]; confirmationRequired: boolean } {
+  const root = resolve(dir);
+  let imported = 0;
+  const skipped: string[] = [];
+  const files = walkMarkdown(root);
+  const warnings = importPreflightWarnings(root);
   if (warnings.length && !dryRun && !confirmed) return { imported: 0, skipped, warnings, confirmationRequired: true };
   for (const path of files) {
     try {

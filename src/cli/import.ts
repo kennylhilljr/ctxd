@@ -7,8 +7,14 @@ import { appendAclEvent } from "../store/acl.js";
 import { openDatabase } from "../store/db.js";
 import { loadScopeByName } from "../store/snapshot.js";
 import { ensureImportClient } from "../skills/importSkills.js";
-import { importMarkdown } from "../mirror/markdown.js";
+import { importMarkdown, importPreflightWarnings } from "../mirror/markdown.js";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
+
+// The import client's propose grant is a temporary client_grant (Spec 10.5) that only needs to outlive this command.
+// Each import starts with at least this much grant left, so it cannot run out partway through.
+const IMPORT_GRANT_MS = 3_600_000;
+// A human-granted write grant is kept (never downgraded) while at least this much of it is left.
+const WRITE_GRANT_MARGIN_MS = 60_000;
 
 export function run(argv: string[]): number {
   const { values, positionals } = parseArgs({ args: argv, options: { scope: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, "data-dir": { type: "string" }, config: { type: "string" } }, allowPositionals: true, strict: true });
@@ -26,15 +32,28 @@ export function run(argv: string[]): number {
        WHERE pg.scope_id = ? AND p.storage = 'sealed' LIMIT 1`,
     ).get(scope.id);
     if (sealed) throw new Error(`Import into sealed scope ${values.scope} is refused; use an unlocked sealed-aware write path.`);
+    // Sanitizer confirmation comes before any write, the import client and its grant included.
+    if (!values["dry-run"] && !values.yes) {
+      const warnings = importPreflightWarnings(dir);
+      if (warnings.length) {
+        for (const warning of warnings) console.log(`  warning ${warning}`);
+        console.error("ctxd import: sanitizer warnings require --yes after review; no database writes were made.");
+        return 1;
+      }
+    }
     const importId = values["dry-run"] ? resolveHumanWriteContext(db).clientId : ensureImportClient(db, node.node_id);
-    if (!values["dry-run"] && !db.prepare("SELECT 1 FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id)) {
+    const grant = db.prepare("SELECT level, expires_at FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id) as { level: string; expires_at: string } | undefined;
+    const left = grant ? Date.parse(grant.expires_at) - Date.now() : Number.NaN;
+    const grantUsable = grant !== undefined && (grant.level === "write" ? left > WRITE_GRANT_MARGIN_MS : grant.level === "propose" && left >= IMPORT_GRANT_MS);
+    if (!values["dry-run"] && !grantUsable) {
       const human = resolveHumanWriteContext(db); human.flags = flags;
-      appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: null, granted_by: human.clientId });
+      appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: new Date(Date.now() + IMPORT_GRANT_MS).toISOString(), granted_by: human.clientId });
     }
     const result = importMarkdown({ db, clock: new HlcClock(node.node_id), nodeId: node.node_id, clientId: importId, flags }, dir, values.scope, values["dry-run"] ?? false, values.yes ?? false);
     for (const warning of result.warnings) console.log(`  warning ${warning}`);
     if (result.confirmationRequired) {
-      console.error("ctxd import: sanitizer warnings require --yes after review; no database writes were made.");
+      // Only reachable when files changed after the preflight above; the grant may already be written.
+      console.error("ctxd import: files changed during import and now need --yes after review; no entries were imported.");
       return 1;
     }
     console.log(`ctxd import: ${result.imported} ${values["dry-run"] ? "would be imported" : "imported"}, ${result.skipped.length} skipped.`);
