@@ -146,6 +146,11 @@ pool does not open, its handle is closed, and neither pin is replaced. Promotion
 missing from the main database, the rule that a main cutoff is never lowered, and the exclusion of
 other nodes' pins apply unchanged. The in-memory key does not outlive the process, so a sealed pool
 pinned by one process is refused by a later one with a new in-memory main database.
+**Security review (#241).** `security-reviewer`, run by a different agent than the author, reviewed
+this paragraph against `reconcileLocalPin` and `test/unit/sealed-signing.test.ts` and found no P0 to
+P2 findings: a mismatch fails closed without replacing either pin, cutoffs are kept, and no key file
+is read or adopted. Two P3 findings on behavior shared with a file-backed main database are tracked in
+[#289](https://github.com/kennylhilljr/ctxd/issues/289).
 
 The signed value is a SHA-256 hash of canonical JSON containing the event payload and prior value.
 Replication verifies the hash and signature before storing or materializing an event. Rebuild

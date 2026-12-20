@@ -105,6 +105,15 @@ describe("doc map is authoritative for latest LLD, contract and test plan versio
     expect(missing).toEqual([]);
   });
 
+  it("the mapped Replication LLD's 7.7 states how a main database in memory reconciles a sealed pin (#241)", () => {
+    const lld = links(map).find((link) => link.name === "LLD-replication");
+    expect(lld).toBeDefined();
+    const text = read(`docs/${lld!.path}`);
+    const signed = text.slice(text.indexOf("### 7.7 Signed events"));
+    expect(signed).toContain("**A main database in memory (#241).**");
+    expect(signed).toMatch(/No key file is read, created or\s+adopted/);
+  });
+
   it("AGENTS.md states the rule without a new HLD version per LLD version", () => {
     const agents = read("AGENTS.md");
     const rule = agents.split("\n").find((line) => line.includes("is authoritative for which version of each document is latest"));
