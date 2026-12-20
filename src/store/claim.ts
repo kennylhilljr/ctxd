@@ -169,6 +169,45 @@ function claimTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; na
   const claimHash = (): string =>
     requestHash({ scope: input.scope, action: "claim", task_id: input.task_id, title: input.title, paths: input.paths, ttl_minutes: input.ttl_minutes });
 
+  // CL-AC-2: a refused claim writes nothing. A `title` claim creates its task entry (Spec 7.5.3
+  // step 1) before the overlap check, so the whole claim runs in one transaction and a refusal rolls
+  // that entry back. IMMEDIATE takes the write lock up front, so no other connection can add an
+  // overlapping lease between the check and the claim. Rejection rows the write path records while
+  // refusing the task entry are kept: they are re-inserted after the rollback. Writes outside this
+  // database (a sealed scope's origin sequence counter and key pin in the main database) survive a
+  // rollback by design: neither is an event nor content (src/security/event-signatures.ts).
+  let recorded: Record<string, unknown>[] = [];
+  try {
+    return db
+      .transaction(() => {
+        // Read inside the transaction, under the write lock, so only this claim's rows count.
+        const rejectionsBefore = (db.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM rejections").get() as { n: number }).n;
+        try {
+          return claimTaskInTransaction(ctx, input, scope, client, claimHash);
+        } catch (err) {
+          recorded = db.prepare("SELECT * FROM rejections WHERE rowid > ? ORDER BY rowid").all(rejectionsBefore) as Record<string, unknown>[];
+          throw err;
+        }
+      })
+      .immediate();
+  } catch (err) {
+    for (const row of recorded) {
+      const cols = Object.keys(row);
+      db.prepare(`INSERT INTO rejections (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => row[c]));
+    }
+    throw err;
+  }
+}
+
+function claimTaskInTransaction(
+  ctx: WriteContext,
+  input: ClaimInput,
+  scope: { id: string; name: string },
+  client: ClientInfo,
+  claimHash: () => string,
+): unknown {
+  const { db } = ctx;
+  // The request_id replay check runs under the write lock too, so a concurrent identical request replays instead of colliding.
   if (input.request_id) {
     const existing = db
       .prepare("SELECT entry_id, request_hash FROM events WHERE client_id = ? AND request_id = ?")
@@ -235,34 +274,32 @@ function claimTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; na
   };
   const rev = makeRev(1, eventId);
 
-  db.transaction(() => {
-    db.prepare(
-      `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'claim', 'claim', ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-    ).run(
-      eventId,
-      ctx.nodeId,
-      nextOriginSeq(db, ctx.nodeId),
-      hlc,
-      scope.id,
-      task.id,
-      canonicalJson(parentRevs),
-      rev,
-      ctx.clientId,
-      sessionRef,
-      input.request_id ?? null,
-      input.request_id ? claimHash() : null,
-      canonicalJson(payload),
-      nowIso(),
-    );
-    signStoredEvent(db, eventId, ctx.flags);
-    applyEvent(db, { eventId, scopeId: scope.id, entryId: task.id, op: "claim", part: "claim", rev, clientId: ctx.clientId, hlc, payload, prev: null });
-    // Persisted here too, not just when a replicated claim finds the same thing (Spec 7.4,
-    // src/store/materialize.ts's recordClaimOverlaps): so `ctxd rebuild`, which replays every
-    // event through the replicated path regardless of where it first originated, reproduces
-    // these same rows instead of creating ones this live claim never wrote.
-    persistOverlaps(db, task.id, hlc, intentPolicy, scan.overlaps, "claim");
-  })();
+  db.prepare(
+    `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'claim', 'claim', ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+  ).run(
+    eventId,
+    ctx.nodeId,
+    nextOriginSeq(db, ctx.nodeId),
+    hlc,
+    scope.id,
+    task.id,
+    canonicalJson(parentRevs),
+    rev,
+    ctx.clientId,
+    sessionRef,
+    input.request_id ?? null,
+    input.request_id ? claimHash() : null,
+    canonicalJson(payload),
+    nowIso(),
+  );
+  signStoredEvent(db, eventId, ctx.flags);
+  applyEvent(db, { eventId, scopeId: scope.id, entryId: task.id, op: "claim", part: "claim", rev, clientId: ctx.clientId, hlc, payload, prev: null });
+  // Persisted here too, not just when a replicated claim finds the same thing (Spec 7.4,
+  // src/store/materialize.ts's recordClaimOverlaps): so `ctxd rebuild`, which replays every
+  // event through the replicated path regardless of where it first originated, reproduces
+  // these same rows instead of creating ones this live claim never wrote.
+  persistOverlaps(db, task.id, hlc, intentPolicy, scan.overlaps, "claim");
 
   const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id) as LeaseRow;
   return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: intentUnknown };
