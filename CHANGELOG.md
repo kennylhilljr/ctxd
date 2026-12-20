@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: `ctxd export` redacts in place through the 6.1 pipeline ([#209](https://github.com/kennylhilljr/ctxd/issues/209))
+
+`ctxd export --markdown` wrote entries as stored. Each exported file's title, body, tags and author now pass through sanitize and secret redaction before it is written, without truncation: a `<private>` block becomes `[private content removed]` (also when it is opened in one field and closed in another), invisible characters are removed, text is NFC normalized and each detected secret becomes `[REDACTED]`. The preflight warnings and confirmation are unchanged and still check the stored text, now reading tags and author names raw too. The Markdown mirror and stored entries are not redacted, so the mirror still round trips. [CLI reference v7](docs/contracts/cli-reference-v7.md) and [LLD: Operations v6](docs/lld/LLD-operations-v6.md) 12.1 record the contract; the new tests are tagged TS-9.
+
 ### Fix: `ctxd import` works on a fresh scope ([#208](https://github.com/kennylhilljr/ctxd/issues/208))
 
 `ctxd import` granted its import client `propose` with no expiry, which `client_grants.expires_at NOT NULL` rejected, so a non-dry-run import into a scope without a grant failed. Client grants are temporary (Spec 10.5): the import client now gets a one-hour `propose` grant, refreshed at the start of each import when it is missing, expired, read-only or has less than an hour left; a human `write` grant with more than a minute left is kept, not downgraded. The sanitizer check now runs before the import client or its grant is written, so an import refused for `--yes` changes nothing. A new CLI test runs `ctxd import` against a fresh data dir.

@@ -1,6 +1,7 @@
 /**
- * Export preflight categories (TS-9, TS-AC-7; LLD Operations 12.1). `ctxd export` checks the text it
- * is about to write and prints a warning per category, so the owner can review before sharing.
+ * Export preflight categories (TS-9, TS-AC-7; LLD Operations 12.1). `ctxd export` checks each entry
+ * as rendered from storage, before it redacts the text in place, and prints a warning per category,
+ * so the owner can review before sharing.
  * Personal-data markers (email, phone) wait for the owner's answer to TQ-3 and are not checked yet.
  */
 import { homedir } from "node:os";
@@ -28,7 +29,7 @@ export function hasHomePath(text: string, home: string = homedir()): boolean {
 /**
  * The warning categories that apply to `text`, in print order. Empty means clean. Invisible
  * characters are stripped first, so they cannot split a secret, but `<private>` blocks are kept:
- * the export writes them as they are, so what they hold is checked too.
+ * the export removes them, yet a secret or path stored inside one is still worth the owner's notice.
  */
 export function exportWarningCategories(text: string, home: string = homedir()): ExportWarningCategory[] {
   const clean = stripInvisible(text).normalize("NFC");

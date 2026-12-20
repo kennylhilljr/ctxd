@@ -6,7 +6,7 @@ import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
-import { exportPreflight, planExport } from "../../src/mirror/markdown.js";
+import { exportMarkdown, exportPreflight, parseMarkdown, planExport } from "../../src/mirror/markdown.js";
 import { exportWarningCategories, hasHomePath } from "../../src/security/export-warnings.js";
 import { run, type ExportPrompt } from "../../src/cli/export.js";
 
@@ -143,7 +143,7 @@ describe("export plan (TS-9)", () => {
     f.db.close();
   });
 
-  it("TS-9: checks what a <private> block holds, since the export writes it as it is", () => {
+  it("TS-9: checks what a <private> block holds before the export removes it, since it is stored", () => {
     expect(exportWarningCategories("<private>/Users/sample-user/notes</private>", "/nonexistent-home")).toEqual(["private path"]);
   });
 });
@@ -172,5 +172,141 @@ describe("home-directory path detection (TS-9)", () => {
   it("flags this machine's own home directory, wherever it is", () => {
     expect(hasHomePath("logs in /srv/people/sample-user/logs", "/srv/people/sample-user")).toBe(true);
     expect(exportWarningCategories("logs in /srv/people/sample-user/logs", "/srv/people/sample-user")).toEqual(["private path"]);
+  });
+});
+
+/** Every file under `dir`, read as text, in path order. */
+function exported(dir: string): string[] {
+  return (readdirSync(dir, { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[])
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort()
+    .map((path) => readFileSync(path, "utf8"));
+}
+
+/** A synthetic token the 6.1 detectors match (built at runtime, so no fixture holds one). */
+const TOKEN = `ghp_${"b".repeat(36)}`;
+
+describe("export redacts in place through the 6.1 pipeline (TS-9)", () => {
+  /** Stores text that agent writes would refuse, as an older node or a sync could have (TS-9). */
+  function legacy(f: ReturnType<typeof fixture>, id: string, fields: { title?: string; body?: string; tags?: string[] }) {
+    if (fields.title !== undefined) f.db.prepare("UPDATE entries SET title = ? WHERE entry_id = ?").run(fields.title, id);
+    if (fields.body !== undefined) f.db.prepare("UPDATE entries SET body = ? WHERE entry_id = ?").run(fields.body, id);
+    if (fields.tags !== undefined) f.db.prepare("UPDATE entries SET tags = ? WHERE entry_id = ?").run(JSON.stringify(fields.tags), id);
+  }
+
+  function snapshot(f: ReturnType<typeof fixture>) {
+    return JSON.stringify([
+      f.db.prepare("SELECT * FROM entries ORDER BY entry_id").all(),
+      f.db.prepare("SELECT * FROM events ORDER BY event_id").all(),
+    ]);
+  }
+
+  it("TS-9: redacts secrets in the body, title and tags, removes <private> blocks and invisible characters, and normalizes", () => {
+    const f = fixture();
+    const id = f.note("Placeholder", "placeholder");
+    const split = `${TOKEN.slice(0, 10)}\u200b${TOKEN.slice(10)}`;
+    legacy(f, id, {
+      title: `Title ${TOKEN}`,
+      body: `Body ${split} end.\n<private>keep this out</private>\nCafe\u0301 notes.`,
+      tags: [`tag-${TOKEN}`, "plain"],
+    });
+    const before = snapshot(f);
+    expect(exportMarkdown(f.db, f.out)).toEqual({ written: 1 });
+    const [text] = exported(f.out);
+    expect(text).not.toContain(TOKEN.slice(10));
+    expect(exportWarningCategories(text!, "/nonexistent-home")).toEqual([]);
+    expect(text).toContain('title: "Title [REDACTED]"');
+    expect(text).toContain("# Title [REDACTED]");
+    expect(text).toContain('tags: ["tag-[REDACTED]","plain"]');
+    expect(text).toContain("Body [REDACTED] end.");
+    expect(text).toContain("[private content removed]");
+    expect(text).not.toContain("keep this out");
+    expect(text).not.toContain("\u200b");
+    expect(text).toContain("Caf\u00e9 notes.");
+    expect(snapshot(f)).toBe(before);
+    f.db.close();
+  });
+
+  it("TS-9: does not truncate long content that holds no secret", () => {
+    const f = fixture();
+    const body = "safe ".repeat(20_000).trim();
+    f.note("Long note", body);
+    exportMarkdown(f.db, f.out);
+    expect(exported(f.out)[0]).toContain(body);
+    f.db.close();
+  });
+
+  it("TS-9: the confirmed write redacts too, and an entry changed after the check is still skipped", () => {
+    const f = fixture();
+    const kept = f.note("Kept", "placeholder");
+    const changed = f.note("Changed", "placeholder");
+    legacy(f, kept, { body: `token ${TOKEN}` });
+    legacy(f, changed, { body: `other ${TOKEN}` });
+    const plan = planExport(f.db, undefined, "/nonexistent-home");
+    expect(plan.warnings.map((w) => w.category)).toEqual(["possible secret"]);
+    // Changed to text that redacts to the same output: still unchecked, so not written.
+    legacy(f, changed, { body: `other ghp_${"c".repeat(36)}` });
+    expect(plan.write(f.out)).toEqual({ written: 1 });
+    const files = exported(f.out);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toContain("token [REDACTED]");
+    expect(files[0]).toContain(`ctxd:sample-app/${kept}`);
+    f.db.close();
+  });
+
+  it("TS-9: ctxd export --yes prints the category, never the secret, and writes the redacted file", async () => {
+    const f = fixture();
+    const id = f.note("Token note", "placeholder");
+    legacy(f, id, { body: `token ${TOKEN}` });
+    const refused = await exportCli(f, prompt(false));
+    expect(refused.code).toBe(1);
+    expect(existsSync(f.out)).toBe(false);
+    const yes = await exportCli({ ...f, db: openDatabase(join(f.root, "ctxd.db")) }, prompt(false), "--yes");
+    expect(yes.code).toBe(0);
+    expect(yes.output).toContain("possible secret: 1 entry");
+    expect(yes.output).not.toContain(TOKEN);
+    const [text] = exported(f.out);
+    expect(text).toContain("token [REDACTED]");
+    expect(text).not.toContain(TOKEN);
+  });
+  it("TS-9: a <private> block opened in the title and closed in the body is removed, never written", () => {
+    const f = fixture();
+    const id = f.note("Placeholder", "placeholder");
+    legacy(f, id, { title: "token=<private>hidden title", body: "kept local</private> after", tags: ["a</private>b</PRIVATE>c"] });
+    exportMarkdown(f.db, f.out);
+    const [text] = exported(f.out);
+    expect(text).not.toMatch(/hidden title|kept local|<\/?private>/i);
+    // The frontmatter envelope survives: every field is still there, one per line.
+    const parsed = parseMarkdown(text!, "fallback");
+    expect(parsed.meta.ref).toBe(`ctxd:sample-app/${id}`);
+    // The whole-file pass may still redact a detector match into the marker, but never past it.
+    expect(parsed.title).not.toMatch(/hidden|title/);
+    expect(parsed.meta.tags).toEqual(["[private content removed]c"]);
+    expect(parsed.body).toBe("[private content removed] after");
+    f.db.close();
+  });
+
+  it("TS-9: a home path split by a control character in a tag or author name warns before the export joins it", () => {
+    const f = fixture();
+    const id = f.note("Placeholder", "placeholder");
+    legacy(f, id, { tags: ["/Us\u0000ers/sample-user"] });
+    expect(exportPreflight(f.db, undefined, "/nonexistent-home")).toEqual([{ category: "private path", refs: [`ctxd:sample-app/${id}`] }]);
+    legacy(f, id, { tags: [] });
+    expect(exportPreflight(f.db, undefined, "/nonexistent-home")).toEqual([]);
+    f.db.prepare("UPDATE clients SET name = ?").run("/ho\u0001me/sample-user");
+    expect(exportPreflight(f.db, undefined, "/nonexistent-home")).toEqual([{ category: "private path", refs: [`ctxd:sample-app/${id}`] }]);
+    f.db.close();
+  });
+
+  it("TS-9: the author name is redacted in the exported file", () => {
+    const f = fixture();
+    f.note("Author note", "placeholder");
+    f.db.prepare("UPDATE clients SET name = ?").run(`agent-${TOKEN}`);
+    exportMarkdown(f.db, f.out);
+    const [text] = exported(f.out);
+    expect(text).toContain('by: "agent-[REDACTED]"');
+    expect(text).not.toContain(TOKEN);
+    f.db.close();
   });
 });

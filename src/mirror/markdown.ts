@@ -18,7 +18,7 @@ import { applyEvent } from "../store/materialize.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { setEntryStatus } from "../store/tidy.js";
 import { isFlagOn } from "../config/flags.js";
-import { detectSecrets, sanitize, sanitizeCapture } from "../security/redact.js";
+import { detectSecrets, redactSecrets, sanitize, sanitizeCapture } from "../security/redact.js";
 import { EXPORT_WARNING_CATEGORIES, exportWarningCategories, type ExportWarningCategory } from "../security/export-warnings.js";
 
 interface MarkdownRow extends EntryRow {
@@ -217,8 +217,10 @@ export interface ExportWarning {
 }
 
 /**
- * The export preflight (TS-9, TS-AC-7): checks each file the export would write, as rendered, and
- * returns one warning per category that any of them falls in (empty means clean), with `write`.
+ * The export preflight (TS-9, TS-AC-7): checks each entry as stored and rendered, before the export
+ * redacts it (see `renderExport`), and returns one warning per category that any of them falls in
+ * (empty means clean), with `write`. A secret the export will redact still warns, so the owner
+ * learns it is stored; so does one inside a `<private>` block, which the export removes.
  * `write` reads the entries again and writes those that were checked and are still exportable at
  * their checked revision: an entry added or edited while the human reads the warnings is left for
  * the next export (nothing unchecked is written), and one purged, archived or sealed meanwhile is
@@ -229,7 +231,7 @@ export function planExport(db: Database.Database, scopeName?: string, home?: str
   const selected = rows(db, scopeName);
   const byCategory = new Map<ExportWarningCategory, string[]>();
   for (const row of selected) {
-    for (const category of exportWarningCategories(renderMarkdown(row), home)) {
+    for (const category of exportWarningCategories(preflightText(row), home)) {
       const refs = byCategory.get(category) ?? [];
       refs.push(formatRef(row.scope_name, row.entry_id));
       byCategory.set(category, refs);
@@ -240,16 +242,67 @@ export function planExport(db: Database.Database, scopeName?: string, home?: str
   return { warnings, write: (outputDir) => writeExport(rows(db, scopeName).filter((row) => checked.get(row.entry_id) === renderMarkdown(row)), outputDir) };
 }
 
+/**
+ * What the preflight checks for `row`: its rendering, then its tags and author name raw. The
+ * rendering escapes control characters in those two (JSON), so only the raw copy lets the check
+ * strip them as the export does, and a path split by one still warns before the export joins it.
+ */
+function preflightText(row: MarkdownRow): string {
+  return [renderMarkdown(row), ...(JSON.parse(row.tags) as string[]), row.author_name].join("\n");
+}
+
 /** The warnings `ctxd export` would print for this export (see `planExport`). */
 export function exportPreflight(db: Database.Database, scopeName?: string, home?: string): ExportWarning[] {
   return planExport(db, scopeName, home).warnings;
+}
+
+/** The 6.1 pipeline in redact-in-place mode, without truncation: sanitize, then redact secrets. */
+function redactInPlace(text: string): string {
+  return redactSecrets(sanitize(text));
+}
+
+/**
+ * One exported field through the pipeline. A `<private>` block may be split across fields (opened in
+ * the title, closed in the body): what follows an unclosed opener and what precedes an unopened
+ * closer is removed within this field, so no block reaches across the frontmatter.
+ */
+function redactField(text: string): string {
+  const removed = "[private content removed]";
+  const paired = sanitize(text);
+  const closer = paired.toLowerCase().lastIndexOf("</private>");
+  const rest = closer < 0 ? paired : paired.slice(closer + "</private>".length);
+  const opener = rest.toLowerCase().indexOf("<private>");
+  // Boundaries first and secrets only in the kept text, so a detector match can neither swallow a
+  // boundary (exposing what follows it) nor run into the marker.
+  const kept = redactSecrets(opener < 0 ? rest : rest.slice(0, opener));
+  return `${closer < 0 ? "" : removed}${kept}${opener < 0 ? "" : removed}`;
+}
+
+/**
+ * The file `ctxd export` writes for `row` (TS-9, Spec 12.1): its rendering with every free-text
+ * field (title, body, tags, author name) passed through the 6.1 pipeline in redact-in-place mode,
+ * so a `<private>` block becomes `[private content removed]`, invisible characters go, text is NFC
+ * normalized and each detected secret becomes `[REDACTED]`. Nothing is truncated. Fields are
+ * redacted one by one, so the frontmatter stays one JSON value per line, and the whole file passes
+ * through the pipeline once more for anything that spans fields. Export only: the mirror writes
+ * `renderMarkdown` unchanged, since it must round trip, and stored entries are never changed.
+ */
+export function renderExport(row: MarkdownRow): string {
+  const tags = (JSON.parse(row.tags) as string[]).map(redactField);
+  return redactInPlace(renderMarkdown({
+    ...row,
+    title: redactField(row.title),
+    body: redactField(row.body),
+    author_name: redactField(row.author_name),
+    tags: JSON.stringify(tags),
+  }));
 }
 
 function writeExport(selected: MarkdownRow[], outputDir: string): { written: number } {
   let written = 0;
   const { pathOf } = mirrorPaths(selected);
   for (const row of selected) {
-    atomicWrite(insideRoot(outputDir, pathOf.get(row.entry_id)!), renderMarkdown(row));
+    atomicWrite(insideRoot(outputDir, pathOf.get(row.entry_id)!), renderExport(row));
     written++;
   }
   return { written };
