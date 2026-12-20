@@ -42,6 +42,9 @@ source of truth for them.
    left implicit, per this repository's own rule to raise a spec/implementation gap instead of
    silently diverging from it.
 4. Move the `tailscale serve` configuration (the command above) to the new machine.
-5. Update each peer's recorded URL for this node (`ctxd node add-peer <name> <url>` again with the
-   new address), or give the new machine a stable MagicDNS name on a dedicated tailnet machine name
-   so peers never need updating at all.
+5. On each peer, update the URL it records for this node:
+   `ctxd node add-peer <this node's name> <new url> --role <this node's role>`. Without `--token`,
+   `--node-id` or `--public-key` that call changes only the URL; the peer's tokens and key binding
+   stay as they were. Do not revoke and re-pair instead: add-peer refuses a revoked name, so
+   re-pairing would force a new peer name. Alternatively, give the new machine a stable MagicDNS
+   name on a dedicated tailnet machine name so peers never need updating at all.

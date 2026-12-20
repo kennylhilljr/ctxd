@@ -51,7 +51,10 @@ export interface AddPeerOptions {
  * function's update path: an existing peer with `--token` given updates its `outgoing_token` (the
  * already-issued `incoming_token_hash` is never regenerated, so it never invalidates a token
  * already handed to that peer). An existing unbound peer given `--node-id` and `--public-key` is
- * bound, with or without `--token`; an existing peer with nothing to change is refused.
+ * bound, with or without `--token`. On an existing peer a `url` that differs from the stored one
+ * replaces it (#195), in the same transaction as any token or binding change, and that alone counts
+ * as something to change; an existing peer with nothing to change is refused. A revoked peer's name
+ * is refused outright: revoke is final, and the name stays taken by the revoked row.
  */
 export function addPeer(db: Database.Database, name: string, url: string, opts: AddPeerOptions, configPath: string): number {
   if ((opts.nodeId === undefined) !== (opts.publicKey === undefined)) {
@@ -75,15 +78,21 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     console.error("ctxd node: --insecure-unbound cannot be combined with --node-id and --public-key.");
     return 1;
   }
-  const existing = db.prepare("SELECT peer_id, role, remote_node_id, remote_public_key, outgoing_token FROM peers WHERE name = ?").get(name) as { peer_id: string; role: string; remote_node_id: string | null; remote_public_key: string | null; outgoing_token: string | null } | undefined;
+  const existing = db.prepare("SELECT peer_id, url, role, remote_node_id, remote_public_key, outgoing_token, revoked_at FROM peers WHERE name = ?").get(name) as { peer_id: string; url: string; role: string; remote_node_id: string | null; remote_public_key: string | null; outgoing_token: string | null; revoked_at: string | null } | undefined;
+  if (existing?.revoked_at) {
+    // Checked before anything else so a revoked row, the keychain and the token files stay untouched (#195).
+    console.error(`ctxd node: peer "${name}" was revoked at ${existing.revoked_at}; a revoked peer name cannot be reused. Add the machine under a different name.`);
+    return 1;
+  }
   if (existing) {
     const wasUnbound = existing.remote_node_id === null && existing.remote_public_key === null;
-    if (!opts.token && !(binding && wasUnbound)) {
-      console.error(`ctxd node: peer "${name}" already exists. Pass --token to update its outgoing token${wasUnbound ? ", or --node-id and --public-key to bind it" : ""}.`);
+    const urlChanged = existing.url !== url;
+    if (!opts.token && !(binding && wasUnbound) && !urlChanged) {
+      console.error(`ctxd node: peer "${name}" already exists at ${existing.url}. Pass a different <url> to change its address, or --token to update its outgoing token${wasUnbound ? ", or --node-id and --public-key to bind it" : ""}.`);
       return 1;
     }
     if (existing.role !== opts.role) {
-      console.error(`ctxd node: peer "${name}" is registered as "${existing.role}", not "${opts.role}". This call only updates its outgoing token; role is not mutable here.`);
+      console.error(`ctxd node: peer "${name}" is registered as "${existing.role}", not "${opts.role}". Role is not mutable through add-peer.`);
       return 1;
     }
     if (existing.remote_node_id && opts.nodeId && existing.remote_node_id !== opts.nodeId) {
@@ -96,8 +105,8 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     }
     const update = (ref: string | null): boolean => {
       db.transaction(() => {
-        db.prepare("UPDATE peers SET outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
-          .run(ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id);
+        db.prepare("UPDATE peers SET url = ?, outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
+          .run(url, ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id);
         if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
       })();
       return true;
@@ -108,6 +117,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     } else {
       update(null);
     }
+    if (urlChanged) console.log(`ctxd node: peer ${name}: url changed from ${existing.url} to ${url}.`);
     if (binding && wasUnbound) {
       console.log(`ctxd node: peer ${name}: bound to node ${opts.nodeId}; every event it delivers must now be signed.`);
       if (opts.signing === false && !localNodeHasSigned(db)) console.error(signingOffWarning());
@@ -317,7 +327,7 @@ export async function run(argv: string[]): Promise<number> {
       if (!name || !url) {
         console.error(
           "Usage: ctxd node add-peer <name> <url> --role <home|roaming> (--node-id <id> --public-key <key> | --insecure-unbound) [--token <token>]\n" +
-            "       ctxd node add-peer <existing peer> <url> --role <its role> [--token <token>] [--node-id <id> --public-key <key>]  (at least one)",
+            "       ctxd node add-peer <existing peer> <url> --role <its role> [--token <token>] [--node-id <id> --public-key <key>]  (a new url, a token or a binding)",
         );
         return 1;
       }
