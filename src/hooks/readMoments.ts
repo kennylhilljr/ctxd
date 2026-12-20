@@ -34,6 +34,8 @@ import { accessLevel, atLeast, poolsOf, type ClientInfo } from "../access/level.
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
+import { kindsForRefs, recordSources } from "./sourcesCard.js";
+import { findRefs } from "../model/refs.js";
 
 /** SPEC v6 9.1's stated SessionStart fallback text, used for any failure building the brief. */
 const UNAVAILABLE_NOTICE = "ctxd unavailable; proceeding without shared context.";
@@ -168,4 +170,21 @@ export async function promptSearchHandler(ctx: HookContext): Promise<HookResult>
   } catch {
     return undefined;
   }
+}
+
+/** R1 to R4 with sources recording (HK-20): a brief sized by SessionStart variant, with any ctxd references in it recorded to the session's sources file. */
+export async function sessionStartBriefWithSources(ctx: HookContext): Promise<HookResult> {
+  const result = sessionStartBrief(ctx);
+  if (result?.text && result.text !== UNAVAILABLE_NOTICE) {
+    try {
+      const refs = findRefs(result.text);
+      if (refs.length > 0) {
+        const refStrs = refs.map((r) => `ctxd:${r.scope}/${r.id}`);
+        await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, refStrs));
+      }
+    } catch {
+      // never break a hook over sources recording
+    }
+  }
+  return result;
 }
