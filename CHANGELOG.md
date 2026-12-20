@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Fix: `ctxd import` works on a fresh scope ([#208](https://github.com/kennylhilljr/ctxd/issues/208))
 
-`ctxd import` granted its import client `propose` with no expiry, which `client_grants.expires_at NOT NULL` rejected, so a non-dry-run import into a scope without a grant failed. Client grants are temporary (Spec 10.5): the import client now gets a one-hour `propose` grant, refreshed at the start of each import when it is missing, expired, read-only or has less than an hour left; an unexpired human `write` grant is kept. The sanitizer check now runs before the import client or its grant is written, so an import refused for `--yes` changes nothing. A new CLI test runs `ctxd import` against a fresh data dir.
+`ctxd import` granted its import client `propose` with no expiry, which `client_grants.expires_at NOT NULL` rejected, so a non-dry-run import into a scope without a grant failed. Client grants are temporary (Spec 10.5): the import client now gets a one-hour `propose` grant, refreshed at the start of each import when it is missing, expired, read-only or has less than an hour left; a human `write` grant with more than a minute left is kept, not downgraded. The sanitizer check now runs before the import client or its grant is written, so an import refused for `--yes` changes nothing. A new CLI test runs `ctxd import` against a fresh data dir.
 
 ### Purge replaces the title-derived slug with a neutral placeholder ([#204](https://github.com/kennylhilljr/ctxd/issues/204), [#205](https://github.com/kennylhilljr/ctxd/issues/205))
 

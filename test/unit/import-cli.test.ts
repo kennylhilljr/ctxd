@@ -93,6 +93,18 @@ describe("ctxd import CLI (issue #208)", () => {
     expect(Date.parse(grants(s)[0]!.expires_at)).toBeGreaterThan(Date.now() + 3_000_000);
   });
 
+  it("keeps a human write grant that has more than a minute left", () => {
+    const s = sandbox();
+    const expires = new Date(Date.now() + 600_000).toISOString();
+    inspect(s, (db, scopeId) => {
+      const { node_id } = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string };
+      const human = resolveHumanWriteContext(db);
+      appendAclEvent(human, ensureImportClient(db, node_id), { action: "client_grant", scope_id: scopeId, level: "write", expires_at: expires, granted_by: human.clientId });
+    });
+    expect(runImport(importArgs(s))).toBe(0);
+    expect(grants(s)).toEqual([{ level: "write", expires_at: expires }]);
+  });
+
   it("upgrades an unexpired read grant to propose", () => {
     const s = sandbox();
     inspect(s, (db, scopeId) => {
