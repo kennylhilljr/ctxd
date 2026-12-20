@@ -36,7 +36,7 @@ flowchart TB
 | L2 Component PRDs | `prd/components/PRD-<component>-vN.md` | Table below | H and C, acceptance criteria A | the owner; `product-writer` |
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v11](spec/SPEC-v11.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
-| L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v5](contracts/cli-reference-v5.md) | A, human review at Gate 3 | `component-designer` |
+| L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v6](contracts/cli-reference-v6.md) | A, human review at Gate 3 | `component-designer` |
 | L4 Test plan | `test/test-plan-vN.md` | [Test plan v20](test/test-plan-v20.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
