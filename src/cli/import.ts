@@ -10,6 +10,11 @@ import { ensureImportClient } from "../skills/importSkills.js";
 import { importMarkdown } from "../mirror/markdown.js";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
 
+// The import client's propose grant is a temporary client_grant (Spec 10.5) that only needs to outlive this command.
+const IMPORT_GRANT_MS = 3_600_000;
+// Re-grant when less than this is left, so the grant cannot run out partway through the import.
+const IMPORT_GRANT_MARGIN_MS = 60_000;
+
 export function run(argv: string[]): number {
   const { values, positionals } = parseArgs({ args: argv, options: { scope: { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" }, "data-dir": { type: "string" }, config: { type: "string" } }, allowPositionals: true, strict: true });
   const dir = positionals[0];
@@ -27,9 +32,10 @@ export function run(argv: string[]): number {
     ).get(scope.id);
     if (sealed) throw new Error(`Import into sealed scope ${values.scope} is refused; use an unlocked sealed-aware write path.`);
     const importId = values["dry-run"] ? resolveHumanWriteContext(db).clientId : ensureImportClient(db, node.node_id);
-    if (!values["dry-run"] && !db.prepare("SELECT 1 FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id)) {
+    const grant = db.prepare("SELECT expires_at FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id) as { expires_at: string } | undefined;
+    if (!values["dry-run"] && (!grant || !(Date.parse(grant.expires_at) > Date.now() + IMPORT_GRANT_MARGIN_MS))) {
       const human = resolveHumanWriteContext(db); human.flags = flags;
-      appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: null, granted_by: human.clientId });
+      appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: new Date(Date.now() + IMPORT_GRANT_MS).toISOString(), granted_by: human.clientId });
     }
     const result = importMarkdown({ db, clock: new HlcClock(node.node_id), nodeId: node.node_id, clientId: importId, flags }, dir, values.scope, values["dry-run"] ?? false, values.yes ?? false);
     for (const warning of result.warnings) console.log(`  warning ${warning}`);

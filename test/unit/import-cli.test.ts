@@ -1,0 +1,80 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runInit } from "../../src/cli/init.js";
+import { run as runScope } from "../../src/cli/scope.js";
+import { run as runImport } from "../../src/cli/import.js";
+import { openDatabase } from "../../src/store/db.js";
+
+// `ctxd import` end to end against a fresh data dir (issue #208): the import client's propose
+// grant is a temporary client_grant (Spec 10.5), so it carries a bounded expiry.
+
+interface Sandbox { configPath: string; dataDir: string; notesDir: string }
+
+function sandbox(): Sandbox {
+  const root = mkdtempSync(join(tmpdir(), "ctxd-import-cli-"));
+  const configPath = join(root, "config.toml");
+  const dataDir = join(root, "data");
+  expect(runInit({ configPath, dataDir, name: "air", role: "home" })).toBe(0);
+  expect(runScope(["add", "sample-app", "--data-dir", dataDir, "--config", configPath])).toBe(0);
+  const notesDir = join(root, "notes");
+  mkdirSync(notesDir);
+  writeFileSync(join(notesDir, "alpha.md"), "# Alpha\n\nFirst note.\n");
+  writeFileSync(join(notesDir, "beta.md"), "# Beta\n\nSecond note.\n");
+  return { configPath, dataDir, notesDir };
+}
+
+function importArgs(s: Sandbox, ...extra: string[]): string[] {
+  return [s.notesDir, "--scope", "sample-app", "--data-dir", s.dataDir, "--config", s.configPath, ...extra];
+}
+
+function inspect<T>(s: Sandbox, fn: (db: ReturnType<typeof openDatabase>, scopeId: string) => T): T {
+  const db = openDatabase(join(s.dataDir, "ctxd.db"));
+  try {
+    const { scope_id } = db.prepare("SELECT scope_id FROM scopes WHERE name = 'sample-app'").get() as { scope_id: string };
+    return fn(db, scope_id);
+  } finally { db.close(); }
+}
+
+function grants(s: Sandbox): { level: string; expires_at: string }[] {
+  return inspect(s, (db, scopeId) => db.prepare("SELECT level, expires_at FROM client_grants WHERE scope_id = ?").all(scopeId) as { level: string; expires_at: string }[]);
+}
+
+describe("ctxd import CLI (issue #208)", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("imports into a fresh scope with a bounded propose grant", () => {
+    const s = sandbox();
+    expect(runImport(importArgs(s))).toBe(0);
+    const rows = inspect(s, (db, scopeId) => db.prepare("SELECT title, status FROM entries WHERE scope_id = ? ORDER BY title").all(scopeId));
+    expect(rows).toEqual([{ title: "Alpha", status: "proposed" }, { title: "Beta", status: "proposed" }]);
+    const g = grants(s);
+    expect(g).toHaveLength(1);
+    expect(g[0]!.level).toBe("propose");
+    const expires = Date.parse(g[0]!.expires_at);
+    expect(expires).toBeGreaterThan(Date.now());
+    expect(expires).toBeLessThanOrEqual(Date.now() + 2 * 3_600_000);
+  });
+
+  it("re-grants after the previous import grant expired", () => {
+    const s = sandbox();
+    expect(runImport(importArgs(s))).toBe(0);
+    inspect(s, (db, scopeId) => db.prepare("UPDATE client_grants SET expires_at = ? WHERE scope_id = ?").run(new Date(Date.now() - 3_600_000).toISOString(), scopeId));
+    writeFileSync(join(s.notesDir, "gamma.md"), "# Gamma\n\nThird note.\n");
+    expect(runImport(importArgs(s))).toBe(0);
+    const gamma = inspect(s, (db, scopeId) => db.prepare("SELECT status FROM entries WHERE scope_id = ? AND title = 'Gamma'").get(scopeId));
+    expect(gamma).toEqual({ status: "proposed" });
+    expect(Date.parse(grants(s)[0]!.expires_at)).toBeGreaterThan(Date.now());
+  });
+
+  it("--dry-run writes no grant", () => {
+    const s = sandbox();
+    expect(runImport(importArgs(s, "--dry-run"))).toBe(0);
+    expect(grants(s)).toHaveLength(0);
+  });
+});
