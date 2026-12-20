@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ADAPTERS, CTXD_HOOK_EVENTS } from "../../src/hooks/adapters.js";
+import { hookBudgetMs } from "../../src/cli/hook.js";
+import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent } from "../../src/hooks/adapters.js";
 import { FIXTURES, type ConformanceFixture } from "./fixtures.js";
 
 /**
@@ -296,11 +297,10 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
 
   const ctl = (args: string[]): { stdout: string; stderr: string; status: number } => run([...args, "--config", install.config, "--data-dir", install.dataDir]);
 
-  /** An event's deadline (LLD Hooks 9.1, 9.7): 80% of the adapter's own timeout, and never more than 1 second for SessionStart and Stop. */
+  /** An event's deadline (LLD Hooks 9.1, 9.7): 80% of the timeout the hook runs under, and never more than 1 second for SessionStart and Stop. */
   function deadlineMs(r: Replay): number {
     const [client, event] = r.label.split(" ") as [string, string];
-    const limit = ADAPTERS[client]!.limits.defaultTimeoutMs;
-    return event === "session-start" || event === "stop" ? Math.min(1000, Math.round(limit * 0.8)) : Math.round(limit * 0.8);
+    return hookBudgetMs(event as CtxdHookEvent, ADAPTERS[client]!);
   }
 
   /** Timed by test/fixtures/hook-timing.mjs from reading the hook input to exit, so tsx's startup on a loaded runner does not count. */

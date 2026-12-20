@@ -8,8 +8,8 @@ import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import "../../src/hooks/handlers.js"; // registers HOOK_HANDLERS for dispatchWithDb
-import { dispatchWithDb } from "../../src/cli/hook.js";
-import { CODEX_ADAPTER } from "../../src/hooks/adapters.js";
+import { dispatchWithDb, hookBudgetMs } from "../../src/cli/hook.js";
+import { CLAUDE_CODE_ADAPTER, CODEX_ADAPTER } from "../../src/hooks/adapters.js";
 import { upsertSession } from "../../src/hooks/sessions.js";
 
 /**
@@ -80,6 +80,17 @@ describe("Codex adapter fields (Spec v11 section 16 items 1 and 9)", () => {
     expect(CODEX_ADAPTER.limits.defaultTimeoutMs).toBe(600_000);
     expect(CODEX_ADAPTER.limits.sessionEndBudgetMs).toBe(3000);
     expect(CODEX_ADAPTER.limits.asyncSupported).toBe(false);
+  });
+
+  it("budgets each Codex hook against ctxd's installed 3 s timeout, not Codex's 600 s default (LLD Hooks 9.1)", () => {
+    expect(CODEX_ADAPTER.limits.installedTimeoutMs).toBe(3000);
+    for (const event of ["pre-compact", "pre-tool-use", "post-tool-use", "session-end", "user-prompt-submit", "subagent-start"] as const) {
+      expect(hookBudgetMs(event, CODEX_ADAPTER)).toBe(2400);
+    }
+    expect(hookBudgetMs("session-start", CODEX_ADAPTER)).toBe(1000);
+    expect(hookBudgetMs("stop", CODEX_ADAPTER)).toBe(1000);
+    // Claude Code is unchanged: 80% of its 600 s default.
+    expect(hookBudgetMs("pre-compact", CLAUDE_CODE_ADAPTER)).toBe(480_000);
   });
 
   it("control: SessionStart startup prints the full brief", async () => {
