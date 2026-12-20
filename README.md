@@ -194,7 +194,7 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 | [Memory and journal](docs/prd/components/PRD-memory-journal-v2.md) | Preferences, the journal, digests, open signals, importance |
 | [Feature flags](docs/prd/components/PRD-feature-flags-v4.md) | Switching any optional behavior off per machine, live, without losing data |
 | [Mobile inbox](docs/prd/components/PRD-mobile-inbox-v2.md) | Optional M7: phone capture through an outbound-only cloud inbox |
-| [Spec v11](docs/spec/SPEC-v11.md) | The system HLD: architecture and the section map to the LLDs and contracts |
+| [Spec v12](docs/spec/SPEC-v12.md) | The system HLD: architecture and the section map to the LLDs and contracts |
 | [Doc map](docs/README.md) | Every documentation layer and the latest version of each: LLDs, contracts, test plan, runbooks |
 | [Prior art v4](docs/research/prior-art-v4.md) | Related projects and what was adopted |
 | [ADRs](docs/adr/) | Key decisions |

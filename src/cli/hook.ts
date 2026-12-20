@@ -189,6 +189,19 @@ export function dispatchBudgetMs(event: CtxdHookEvent, adapter: HookAdapter, ela
   return adapter.limits.hookBudgetMs === undefined ? budget : Math.max(0, budget - elapsedMs);
 }
 
+/**
+ * How long a hook statement waits for another process's write lock (LLD Hooks 9.1). Hooks write
+ * the store alongside the server and other hooks (SQLite WAL, one writer at a time), and a
+ * better-sqlite3 wait is synchronous, so the deadline race cannot cut it short: without this bound
+ * the 5 s default would outlast every hook budget. Well below the shortest budget (1 s).
+ */
+export const HOOK_BUSY_TIMEOUT_MS = 100;
+
+/** The busy timeout for one call: HOOK_BUSY_TIMEOUT_MS, or less when less dispatch budget is left. */
+export function hookBusyTimeoutMs(budgetMs: number): number {
+  return Math.max(1, Math.min(HOOK_BUSY_TIMEOUT_MS, Math.floor(budgetMs)));
+}
+
 async function dispatch(
   event: CtxdHookEvent,
   adapter: HookAdapter,
@@ -197,16 +210,19 @@ async function dispatch(
   processCwd: string,
   input: Record<string, unknown>,
   config: CtxdConfig | undefined,
+  deadline: number,
 ): Promise<HookResult> {
   const dataDir = resolveDataDir({ dataDir: args["data-dir"], configPath: args.config });
   const configPath = resolveConfigPath({ configPath: args.config });
   let db: Database.Database;
   try {
-    db = openDatabase(join(dataDir, "ctxd.db"));
+    db = openDatabase(join(dataDir, "ctxd.db"), { busyTimeoutMs: hookBusyTimeoutMs(deadline - Date.now()) });
   } catch {
-    return undefined; // no ctxd data yet (e.g. before `ctxd init`): nothing to do, never breaks the session
+    return undefined; // no ctxd data yet (e.g. before `ctxd init`), or a corrupt or locked store: nothing to do, never breaks the session
   }
   try {
+    // Opening may have used some of the budget; re-cap the lock wait to what is left now.
+    db.pragma(`busy_timeout = ${hookBusyTimeoutMs(deadline - Date.now())}`);
     // dispatchWithDb derives flags from config itself (its own default parameter); config is
     // already the single source dispatch needs to pass down, so flags is not threaded separately.
     return await dispatchWithDb(db, event, adapter, clientName, args.scope, processCwd, input, config?.scope_map ?? {}, dataDir, config, undefined, configPath);
@@ -225,7 +241,7 @@ export async function run(argv: string[]): Promise<number> {
   });
 
   // Bypass is checked first, before reading stdin fully or opening the database (SPEC 9.9): a
-  // bypassed session must make zero server calls.
+  // bypassed session never touches the store.
   const cwd = process.cwd();
   let config: CtxdConfig | undefined;
   try {
@@ -257,7 +273,7 @@ export async function run(argv: string[]): Promise<number> {
   const budgetMs = dispatchBudgetMs(event, adapter, Date.now() - startedAt);
 
   // No budget left: skip dispatch rather than start database and Git work past the deadline.
-  const result = budgetMs <= 0 ? undefined : await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config)));
+  const result = budgetMs <= 0 ? undefined : await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config, Date.now() + budgetMs)));
 
   if (result?.block && adapter.events[event]?.canBlock) {
     process.stdout.write(JSON.stringify({ decision: "block", reason: result.block.reason }));

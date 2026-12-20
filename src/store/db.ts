@@ -7,6 +7,12 @@ import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 export interface OpenDatabaseOptions {
   /** Allow initializing a fresh database. Only `ctxd init` passes true (SPEC v6 section 12). */
   create?: boolean;
+  /**
+   * How long a statement waits for another connection's write lock before failing with
+   * SQLITE_BUSY. Omit for better-sqlite3's default (5 s). `ctxd hook` passes a short value so a
+   * locked store fails fast inside the hook's deadline (LLD Hooks 9.1).
+   */
+  busyTimeoutMs?: number;
 }
 
 /**
@@ -199,11 +205,21 @@ export function migrateSchema(db: Database.Database): void {
   }
 }
 
-export function openDatabase(path: string, { create = false }: OpenDatabaseOptions = {}): Database.Database {
+export function openDatabase(path: string, { create = false, busyTimeoutMs }: OpenDatabaseOptions = {}): Database.Database {
   if (!create && !existsSync(path)) {
     throw new Error(`Database not found at ${path}. Run "ctxd init" to create one.`);
   }
-  const db = new Database(path);
+  const db = new Database(path, busyTimeoutMs === undefined ? {} : { timeout: busyTimeoutMs });
+  try {
+    initializeDatabase(db, path, create);
+  } catch (err) {
+    if (db.open) db.close();
+    throw err;
+  }
+  return db;
+}
+
+function initializeDatabase(db: Database.Database, path: string, create: boolean): void {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   // Loaded unconditionally, independent of semantic_search.compute: every node must be able to
@@ -223,5 +239,4 @@ export function openDatabase(path: string, { create = false }: OpenDatabaseOptio
     })();
   }
   migrateSchema(db);
-  return db;
 }
