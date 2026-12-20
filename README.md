@@ -68,7 +68,7 @@ Mid-session, agents use seven small MCP tools (`context_brief`, `context_search`
 
 ### The big picture
 
-Each Mac runs one `ctxd server`. Agents reach it only on `127.0.0.1`; replicas reach each other only through `tailscale serve` on the tailnet.
+Each Mac runs one `ctxd server`. MCP clients reach it only on `127.0.0.1`; replicas reach each other only through `tailscale serve` on the tailnet. Lifecycle hooks (`ctxd hook <event>`) open the local database directly, so they keep working when the server is stopped.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/overview-dark.svg">
@@ -151,26 +151,26 @@ ctxd://
 
 ## Security and privacy
 
-- **No public endpoint, ever.** Listeners bind to `127.0.0.1`, and sync is exposed only to the tailnet with `tailscale serve`. Never `0.0.0.0`, never Funnel ([ADR 0003](docs/adr/0003-no-public-endpoint.md)).
-- **Secrets never land.** A sanitization pipeline strips `<private>` blocks and hidden or bidirectional characters, then rejects agent writes that look like secrets and redacts them from hook captures.
-- **Review before trust.** Agent-written decisions, conventions, preferences and skills stay proposed until you approve them; skills and preferences can never be approved automatically.
-- **Peers are paired by key.** `ctxd node add-peer` needs the other machine's node id and public key (run `ctxd node identity` there), and every event a paired peer delivers must carry a valid signature, so a peer cannot pass off forged events as another machine's. `--insecure-unbound` keeps the older unpaired mode for a peer you choose to trust; ctxd warns about each one. See the [changelog](CHANGELOG.md) for upgrading existing peers.
-- **Every write is attributed** to an agent, a session and a machine, with full history and prior values.
-- **Retrieved text is data, not instructions.** Agents are told so, and every entry carries a provenance line.
-- **Names stay local.** Repositories hold no ctxd files, and this repository uses only invented project and pool names.
+- No public endpoint, ever. Listeners bind to `127.0.0.1`, and sync is exposed only to the tailnet with `tailscale serve`. Never `0.0.0.0`, never Funnel ([ADR 0003](docs/adr/0003-no-public-endpoint.md)).
+- Secrets never land. A sanitization pipeline strips `<private>` blocks and hidden or bidirectional characters, then rejects agent writes that look like secrets and redacts them from hook captures.
+- Review before trust. Agent-written decisions, conventions, preferences and skills stay proposed until you approve them; skills and preferences can never be approved automatically.
+- Peers are paired by key. `ctxd node add-peer` needs the other machine's node id and public key (run `ctxd node identity` there), and every event a paired peer delivers must carry a valid signature, so a peer cannot pass off forged events as another machine's. `--insecure-unbound` keeps the older unpaired mode for a peer you choose to trust; ctxd warns about each one. See the [changelog](CHANGELOG.md) for upgrading existing peers.
+- Every write is attributed to an agent, a session and a machine, with full history and prior values.
+- Retrieved text is data, not instructions. Agents are told so, and every entry carries a provenance line.
+- Names stay local. Repositories hold no ctxd files, and this repository uses only invented project and pool names.
 
 ## Roadmap
 
 | Milestone | Scope | Status |
 |---|---|---|
-| M0 | PRD, spec, ADRs, scaffold | ✅ Done |
-| M1 | Single-node core: event log, MCP tools, search, persona pools, redaction, flag and purge | ✅ Built, including holding-scope commands (`ctxd hold`) |
-| M2 | Hooks for Claude Code and Codex, claims, cleanup, journal from hooks, open signals, skill catalog | ✅ Built; a few gaps tracked |
-| M3 | Feature flags, then replication between Macs over Tailscale | ✅ Built; partition suite passes; real two-Mac convergence pending |
-| M4 | Hub deployment: launchd, backups and backup schedule, phone SSH, status line, sync observability | ✅ Built; two-week unattended run pending |
-| M5 | Semantic search, Desktop chats, rollback, tidy, importance ranking, digests, native skill sync | ✅ Built; search benchmark runs in CI |
-| M6 | Signed events, Markdown mirror and export, Mac Studio with a local model, sealed pools, key transfer and rotation | 🚧 Built behind flags; sealed pools need their encryption driver and key helper `store`; Mac Studio move pending |
-| M7 (optional) | Mobile inbox: phone capture through an outbound-only cloud inbox, scheduled pulls | ✅ Built, off by default; deployment is the owner's step |
+| M0 | PRD, spec, ADRs, scaffold | Done |
+| M1 | Single-node core: event log, MCP tools, search, persona pools, redaction, flag and purge | Built, including holding-scope commands (`ctxd hold`) |
+| M2 | Hooks for Claude Code and Codex, claims, cleanup, journal from hooks, open signals, skill catalog | Built; a few gaps tracked |
+| M3 | Feature flags, then replication between Macs over Tailscale | Built; partition suite passes; real two-Mac convergence pending |
+| M4 | Hub deployment: launchd, backups and backup schedule, phone SSH, status line, sync observability | Built; two-week unattended run pending |
+| M5 | Semantic search, Desktop chats, rollback, tidy, importance ranking, digests, native skill sync | Built; search benchmark runs in CI |
+| M6 | Signed events, Markdown mirror and export, Mac Studio with a local model, sealed pools, key transfer and rotation | Built behind flags; sealed pools need their encryption driver and key helper `store`; Mac Studio move pending |
+| M7 (optional) | Mobile inbox: phone capture through an outbound-only cloud inbox, scheduled pulls | Built, off by default; deployment is the owner's step |
 
 What is left, built or for the owner, is tracked in the [roadmap tracker](https://github.com/kennylhilljr/ctxd/issues/180). Milestone plans and handoffs are in [docs/build/](docs/build/).
 
@@ -183,7 +183,7 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 | [PRD v9](docs/prd/PRD-v9.md) (parent) | Vision, goals, scope, requirements, milestones, risks, and the index of component PRDs |
 | [Knowledge model](docs/prd/components/PRD-knowledge-model-v4.md) | What is stored: kinds, statuses, versioned parts, references and paths, relationships, history |
 | [Persona pools and access](docs/prd/components/PRD-pools-access-v4.md) | Who sees and writes what: personas, tokens, sealed pools, holding scopes, access requests |
-| [Hooks and agent lifecycle](docs/prd/components/PRD-hooks-v6.md) | **When agents read and write**: hooks, the Stop-hook nudge, per-client behavior, crash sweep |
+| [Hooks and agent lifecycle](docs/prd/components/PRD-hooks-v6.md) | When agents read and write: hooks, the Stop-hook nudge, per-client behavior, crash sweep |
 | [Claims and write intent](docs/prd/components/PRD-claims-v4.md) | Task claims, write intent, overlap, drift, stale-claim takeover |
 | [Trust and safety](docs/prd/components/PRD-trust-safety-v5.md) | Redaction, capture filters, path guard, provenance, review queue, tokens |
 | [Context hygiene](docs/prd/components/PRD-context-hygiene-v3.md) | Flag, quarantine and revert, rollback, purge, tidy |
@@ -199,11 +199,24 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 | [Prior art v4](docs/research/prior-art-v4.md) | Related projects and what was adopted |
 | [ADRs](docs/adr/) | Key decisions |
 
+## Quick start
+
+ctxd has no packaged release yet: `package.json` is version 0.0.1 and marked `private`, and the repository has no licence file, so nothing here grants reuse rights. You build it from source. CI runs Node 24 (`.nvmrc`); `package.json` allows Node 22 or newer. macOS is the supported platform: CI runs on `macos-latest`, and the default data folder is under `~/Library/Application Support/ctxd`.
+
+```bash
+nvm use                 # Node 24
+npm ci
+npm run build           # writes dist/, the target of the "ctxd" bin
+npm run dev -- --help   # lists every command, run from source with tsx
+```
+
+Commands this README names, checked against `src/cli/`: `ctxd init` (creates the config, data folder, node identity and the human client), `ctxd server`, `ctxd install-hooks --client claude-code|codex [--dry-run|--uninstall]`, `ctxd brief`, `ctxd ls`, `ctxd tree`, `ctxd read`, `ctxd node` and `ctxd hold`. The full command list is in the `ctxd --help` output. Runbooks and deployment examples are in [docs/runbooks/](docs/runbooks/) and [deploy/](deploy/).
+
 ## Development
 
 ```bash
 nvm use        # Node 24
-npm install
+npm ci
 npm run typecheck
 npm test
 ```
@@ -240,7 +253,3 @@ tools/       the ctxd-build Claude Code mod
 ```
 
 </details>
-
-## Privacy of names
-
-Repositories never contain ctxd configuration, and nothing in this repository uses real project, scope or pool names. Bindings between repositories and scopes live only in ctxd's local data. All examples here are invented.
