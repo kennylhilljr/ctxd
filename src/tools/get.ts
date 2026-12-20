@@ -273,9 +273,14 @@ function resolvePath(
     });
     return;
   }
+  // Any path inside a scope the client cannot read is a denied read (PA-AC-1), including path
+  // types resolved below or not yet resolved at all (brief.md, skills/, journal, summaries).
+  const target = parsed.type === "summary" ? (parsed.of.at === "root" ? undefined : parsed.of.scope) : parsed.scope;
+  const targetScope = target === undefined ? undefined : scopeByName.get(target);
+  if (targetScope && !readOrDeny(targetScope.row.scope_id)) return;
   if (parsed.type === "scope" || parsed.type === "folder") {
     const scope = scopeByName.get(parsed.scope);
-    if (!scope || !readOrDeny(scope.row.scope_id)) return; // unreadable -> resolves to nothing
+    if (!scope || !canRead(scope.row.scope_id)) return; // unreadable -> resolves to nothing
     if (parsed.type === "scope") {
       const counts = db
         .prepare("SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status NOT IN ('deleted','purged') GROUP BY kind")
@@ -309,7 +314,7 @@ function resolvePath(
   }
   if (parsed.type === "entry") {
     const scope = scopeByName.get(parsed.scope);
-    if (!scope || !readOrDeny(scope.row.scope_id)) return;
+    if (!scope || !canRead(scope.row.scope_id)) return;
     const row = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.slug = ?`)
       .get(scope.row.scope_id, parsed.kind, parsed.slug) as EntryRow | undefined;
@@ -318,7 +323,7 @@ function resolvePath(
   }
   if (parsed.type === "skill") {
     const scope = scopeByName.get(parsed.scope);
-    if (!scope || !readOrDeny(scope.row.scope_id)) return;
+    if (!scope || !canRead(scope.row.scope_id)) return;
     const row = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.skill_name = ? AND e.status = 'active'`)
       .get(scope.row.scope_id, parsed.name) as EntryRow | undefined;

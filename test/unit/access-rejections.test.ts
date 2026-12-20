@@ -114,7 +114,7 @@ describe("denied reads are recorded as rejections (PA-AC-1)", () => {
     const f = setup();
     humanWrite(f, "private-a", "Private plan", "body");
     const ctx = agentCtx(f);
-    for (const id of ["ctxd://private-a/", "ctxd://private-a/notes/", "ctxd://private-a/notes/private-plan.md", "ctxd://private-a/skills/hidden-skill/SKILL.md"]) {
+    for (const id of ["ctxd://private-a/", "ctxd://private-a/notes/", "ctxd://private-a/notes/private-plan.md", "ctxd://private-a/skills/hidden-skill/SKILL.md", "ctxd://private-a/brief.md", "ctxd://private-a/skills/", "ctxd://private-a/journal/", "ctxd://private-a/notes/.overview", "ctxd://private-a/.abstract"]) {
       f.db.exec("DELETE FROM rejections");
       const got = contextGet(ctx, { ids: [id], related: false, max_tokens: 3000 }) as { entries: unknown[]; folders: unknown[] };
       expect(got.entries, id).toHaveLength(0);
