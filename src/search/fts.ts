@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { accessLevel, atLeast, type AccessSnapshot, type ScopeInfo } from "../access/level.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
+import { recordAccessDenied } from "../store/rejections.js";
 import { isFlagOn } from "../config/flags.js";
 import type { Kind, Status } from "../core/kinds.js";
 import {
@@ -87,7 +88,10 @@ function candidateScopes(
 
   const named = scopes.find(({ row }) => row.name === scopeName);
   if (!named) return [];
-  if (!atLeast(accessLevel(client, named.info, snapshot, Date.now(), ctx.assumedPools), "read")) return [];
+  if (!atLeast(accessLevel(client, named.info, snapshot, Date.now(), ctx.assumedPools), "read")) {
+    recordAccessDenied(db, ctx.clientId, named.row.scope_id, "context_search"); // PA-AC-1: still an empty result, but audited
+    return [];
+  }
 
   const workingIds = sessionWorkingSet(db, ctx, named.row.scope_id);
   return workingIds.map((id) => {
