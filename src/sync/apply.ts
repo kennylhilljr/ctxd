@@ -293,12 +293,12 @@ function retryPendingFor(db: Database.Database, entryId: string): void {
 
 /** Apply one event idempotently (Spec 7.1's puller loop step 1; 7.3). */
 export function applyEvent(db: Database.Database, event: WireEvent): ApplyResult {
-  // A stored hlc bounds every later local write's clock (Spec 7.3), so a malformed one is refused
-  // here, before storage; the pull records it in sync_rejections like any other refused event.
-  if (!isCanonicalHlc(event.hlc)) throw new Error(`Invalid HLC on event ${String(event.eventId)}`);
   if (db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) {
     return { outcome: "already-known" };
   }
+  // A stored hlc bounds every later local write's clock (Spec 7.3), so a malformed one is refused
+  // here, before storage; the pull records it in sync_rejections like any other refused event.
+  if (!isCanonicalHlc(event.hlc)) throw new Error(`Invalid HLC on event ${String(event.eventId)}`);
   const decision = decide(db, event);
   const schemaVersion = event.schemaVersion ?? 1;
   if (event.payloadStripped && event.signature != null && decision !== "purged") throw new Error(`Untrusted purge stripping on event ${event.eventId}`);

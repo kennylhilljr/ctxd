@@ -138,6 +138,9 @@ describe("rejected replicated events (#74)", () => {
     expect(stored(target, bad!.eventId)).toBe(false);
     expect(rejections(target)).toEqual([expect.objectContaining({ event_id: bad!.eventId, reason: expect.stringMatching(/Invalid HLC/) })]);
     expect(() => wroteNote(target, false, "after")).not.toThrow();
+    // A duplicate of an event already stored is ignored (Spec 7.1), whatever hlc it carries.
+    await pull(target, peerId, [{ ...good!, hlc: "not-an-hlc" }]);
+    expect(rejections(target).map((r) => r.event_id)).toEqual([bad!.eventId]);
   });
 
   it("does not stall when the peer serves the same bad event again; attempts go up instead of rows", async () => {
@@ -295,8 +298,13 @@ describe("rejected replicated events (#74)", () => {
       pinPublicKey(target.db, third.nodeId, keys.get(third.nodeId)!, 0);
       return { target, peerId };
     };
-    // Malformed events of three kinds, each on its own entry so none shares an id with a valid one.
+    // Malformed events of four kinds, each on its own entry so none shares an id with a valid one.
+    // A non-canonical hlc (#206, Spec 7.3) is one of them: it must never be stored, since a stored
+    // hlc bounds every later local write's clock.
+    const badHlc = (event: WireEvent): WireEvent => ({ ...event, hlc: `${event.hlc.slice(0, 13)}-ZZ` });
     const malformed: ((target: Node) => WireEvent)[] = [
+      () => badHlc(wroteNote(hub, true, "Bad hlc")),
+      () => badHlc(wroteNote(third, true, "Bad hlc")),
       () => tampered(wroteNote(hub, true, "Tampered")),
       () => tampered(wroteNote(third, true, "Tampered")),
       (target) => unsignedGrant(target, hub.nodeId),
