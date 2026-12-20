@@ -11,3 +11,7 @@ storing tokens.
 - `migrations/0001_init.sql`: the D1 schema.
 - `wrangler.toml`: Worker and D1 binding configuration.
 - `openapi.yaml`: the client-facing capture endpoint, for a ChatGPT Action or an iOS Shortcut.
+- `test/worker.test.ts`: tests for the Worker's `fetch` handler, run by ctxd's root `npm test`
+  with no Cloudflare account (D1 is stubbed by in-memory SQLite running `migrations/0001_init.sql`).
+
+Typecheck this project on its own with `npm ci && npm run typecheck` in this directory.

@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Tests: the mobile inbox Worker is typechecked and tested ([#145](https://github.com/kennylhilljr/ctxd/issues/145))
+
+`cloud/mobile-inbox-worker` has a `typecheck` script and a lockfile, and its `fetch` handler has tests that the root `npm test` runs with no Cloudflare account: token roles (a client token can only append and read allowlisted briefs; the hub token can only pull, ack, report status and publish briefs), the MI-5 bounds, the rate limit and queue cap, ack deletes, brief publishing, the status codes and required fields in `openapi.yaml`, and the hub's own `CloudflareInboxTransport` against the real handler. [Test plan v18](docs/test/test-plan-v18.md) adds the Worker's edge-side bound tests to MI-AC-3, which stays Partial for #240. No behavior changes.
+
 ### Docs: PRD v9 records the owner's decisions after M7 ([#157](https://github.com/kennylhilljr/ctxd/issues/157))
 
 [PRD v9](docs/prd/PRD-v9.md) section 13 records the owner's answers: the default for D5, D6, D7 and D9 of the [completion kickoff](docs/build/completion-kickoff-v1.md), for open questions Q2 to Q16 except Q7 and Q9, and for TQ-3; D8 (nudge thresholds and claim lease, Q7 and Q9) is deferred until two weeks of use, with the current defaults in force. Section 10 marks M7 as built behind `mobile_inbox`, off. Gate 1 review and the W7 team memory scope stay open for the owner as Q17 and Q18. The doc map, `README.md` and the [Spec v11](docs/spec/SPEC-v11.md) "Implements" link now point to PRD v9, and Spec v11 marks open issues 5 (Beads) and 11 (automatic quarantine) resolved by these decisions. No behavior changes.
