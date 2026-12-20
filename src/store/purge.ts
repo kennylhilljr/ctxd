@@ -10,6 +10,7 @@ import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { purgedSlug } from "../fsview/paths.js";
+import { nextEventHlc } from "./hlc.js";
 
 /**
  * `ctxd purge <ref> --reason <text>` (SPEC v7 section 7.6.6): human only, confirmed. Erases
@@ -75,7 +76,7 @@ export function purgeEntry(ctx: WriteContext, ref: string, reason: string): Purg
   const fingerprint = requestHash({ title: row.title, body: row.body });
 
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const nextOriginSeq = allocateOriginSeq(db, ctx.nodeId);
   // scope_id, kind and slug travel in the payload (not just fingerprint/reason) so a replay of
   // this event alone -- e.g. a rebuild, where the entry's create event has already been neutered

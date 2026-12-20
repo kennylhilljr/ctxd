@@ -19,6 +19,7 @@ import { appendAclEvent } from "./acl.js";
 import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadScopeById } from "./snapshot.js";
 import { syncSignalsForScope } from "../journal/sync.js";
 import { signStoredEvent } from "../security/event-signatures.js";
+import { nextEventHlc } from "./hlc.js";
 
 /**
  * The single write path (SPEC v6 section 6): auth, idempotency, validation, redaction,
@@ -291,7 +292,7 @@ function performDirectWrite(
     if (existing) {
       entryId = existing.entry_id;
       const eventId = newId();
-      const hlc = ctx.clock.tick();
+      const hlc = nextEventHlc(ctx.db, ctx.clock);
       contentRev = makeRev(revVersion(existing.content_rev) + 1, eventId);
       const payload: Record<string, unknown> = { title };
       // "prev... prior values of the changed fields of this part" (schema.ts): recorded so a
@@ -321,7 +322,7 @@ function performDirectWrite(
     } else {
       entryId = newId();
       const eventId = newId();
-      const hlc = ctx.clock.tick();
+      const hlc = nextEventHlc(ctx.db, ctx.clock);
       contentRev = makeRev(1, eventId);
       const slug = slugify(title, entryId, input.kind);
 
@@ -376,7 +377,7 @@ function performDirectWrite(
 /** Marks the superseded entry via its own status event (the new entry's `supersedes` column is set from its own create payload). */
 function markSuperseded(db: Database.Database, ctx: WriteContext, target: NonNullable<ReturnType<typeof resolveEntry>>, allocSeq: () => number, touchedScopes: Set<string>): void {
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(target.statusRev) + 1, eventId);
   const payload = { status: "superseded" };
   const prev = { status: target.status };
@@ -395,7 +396,7 @@ function addRelation(
   touchedScopes: Set<string>,
 ): void {
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   // Each relate event bumps relations_rev from whatever it currently is, so multiple links on
   // one entry (several addRelation calls in a row) don't all collide on version 1.
   const current = db.prepare("SELECT relations_rev FROM entries WHERE entry_id = ?").get(entryId) as { relations_rev: string };

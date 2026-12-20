@@ -5,6 +5,7 @@ import { canonicalJson } from "./idempotency.js";
 import { applyEvent } from "./materialize.js";
 import { nextOriginSeq, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
+import { nextEventHlc } from "./hlc.js";
 
 /**
  * Appends and applies one `acl` event (SPEC v8 4): access metadata (scope/pool creation, grants,
@@ -17,7 +18,7 @@ import { signStoredEvent } from "../security/event-signatures.js";
 export function appendAclEvent(ctx: WriteContext, entryId: string, payload: Record<string, unknown>): void {
   const { db } = ctx;
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(1, eventId);
   db.transaction(() => {
     db.prepare(

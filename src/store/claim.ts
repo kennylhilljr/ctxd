@@ -15,6 +15,7 @@ import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName } from 
 import { writeEntry, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
+import { nextEventHlc } from "./hlc.js";
 
 /**
  * context_claim (SPEC v6 section 7.5): claims are events in the task entry's history; `leases`
@@ -210,7 +211,7 @@ function claimTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; na
   }
 
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const sessionRef = input.session ?? null;
   const baseHead = sessionRef ? sessionHead(db, sessionRef) : null;
   // Spec 7.3's parent-vs-head check (src/sync/apply.ts's `decide`) needs a real parent to tell a
@@ -404,7 +405,7 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
   const drift = changedFiles !== null ? (computeDrift(leasePaths, changedFiles) ?? null) : null;
 
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const sessionRef = input.session ?? null;
   const payload = { changed_files: changedFiles, drift };
   const rev = makeRev(1, eventId);

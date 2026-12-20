@@ -286,22 +286,23 @@ describe("ctxd journal (CLI)", () => {
 
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      // Written out of time order on purpose, so only created time can put them in order.
-      vi.setSystemTime(Date.parse("2026-10-18T17:00:00Z"));
-      endSession("claude-code:s2");
-      commit("Fix the flaky retry test", "flaky-retry-test");
-      vi.setSystemTime(Date.parse("2026-10-18T14:00:00Z"));
-      postToolUseHandler(hookCtx("claude-code:s2"));
+      // Written in time order: a local event's hlc follows the largest stored hlc (Spec 7.3, #206),
+      // so setting this node's clock back cannot date an entry before one it already wrote.
+      vi.setSystemTime(Date.parse("2026-10-17T22:00:00Z"));
+      endSession("claude-code:s0");
+      vi.setSystemTime(Date.parse("2026-10-18T09:00:00Z"));
+      endSession("claude-code:s1");
       commit("Add the sync property tests", "sync-property-tests");
       vi.setSystemTime(Date.parse("2026-10-18T10:30:00Z"));
       postToolUseHandler(hookCtx("claude-code:s1"));
-      vi.setSystemTime(Date.parse("2026-10-18T09:00:00Z"));
-      endSession("claude-code:s1");
+      commit("Fix the flaky retry test", "flaky-retry-test");
+      vi.setSystemTime(Date.parse("2026-10-18T14:00:00Z"));
+      postToolUseHandler(hookCtx("claude-code:s2"));
+      vi.setSystemTime(Date.parse("2026-10-18T17:00:00Z"));
+      endSession("claude-code:s2");
       commit("Next day work", "next-day");
       vi.setSystemTime(Date.parse("2026-10-19T08:00:00Z"));
       postToolUseHandler(hookCtx("claude-code:s3"));
-      vi.setSystemTime(Date.parse("2026-10-17T22:00:00Z"));
-      endSession("claude-code:s0");
     } finally {
       vi.useRealTimers();
     }

@@ -50,6 +50,11 @@ export class HlcClock {
     private readonly now: () => number = Date.now,
   ) {}
 
+  /** This clock's wall time in ms (its injected `now`). */
+  wallTime(): number {
+    return this.now();
+  }
+
   /** Timestamp for a local event. */
   tick(): string {
     const wall = this.now();

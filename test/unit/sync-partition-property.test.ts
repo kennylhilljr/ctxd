@@ -14,6 +14,7 @@ import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { purgeEntry } from "../../src/store/purge.js";
 import { handleClaim } from "../../src/store/claim.js";
 import { openQuarantine, revertBatch } from "../../src/store/hygiene.js";
+import { rebuild } from "../../src/store/rebuild.js";
 import { servePull } from "../../src/sync/pull.js";
 import { applyEvent } from "../../src/sync/apply.js";
 
@@ -32,6 +33,8 @@ interface SimNode {
   db: Database.Database;
   nodeId: string;
   clock: HlcClock;
+  /** Milliseconds this node's wall clock runs ahead of (positive) or behind (negative) real time; read by its clock's `now` on every tick, so changing it moves the clock (Spec 7.3 skew). */
+  skewMs: number;
   humanId: string;
   /** This node's own view of each peer's pull cursor (Spec 7.1's per-origin watermark), kept here instead of `sync_state` so healAll can assert it matches reality independent of the schema. */
   vectors: Map<string, Record<string, number>>;
@@ -58,7 +61,21 @@ function makeNode(name: string, scopeId: string): SimNode {
     newId(),
     now,
   );
-  return { name, db, nodeId, clock: new HlcClock(nodeId), humanId, vectors: new Map() };
+  const node: SimNode = { name, db, nodeId, clock: new HlcClock(nodeId), skewMs: 0, humanId, vectors: new Map() };
+  restartClock(node);
+  return node;
+}
+
+/** A fresh HlcClock reading this node's skewed wall clock, as a restarted process would build (src/cli/common.ts): it starts at zero and knows nothing the database does not tell it. */
+function restartClock(n: SimNode): void {
+  n.clock = new HlcClock(n.nodeId, () => Date.now() + n.skewMs);
+}
+
+/** Rebuilds a node from its own event log (`ctxd rebuild`, which replays ORDER BY hlc without live apply's deferral) and reports whether the result matches its live state. */
+function rebuildMatchesLive(n: SimNode): boolean {
+  const live = stateHash(n);
+  rebuild(n.db);
+  return stateHash(n) === live;
 }
 
 function wctx(n: SimNode): WriteContext {
@@ -193,7 +210,8 @@ type Op =
   | { kind: "release"; node: number; pick: number }
   | { kind: "quarantine"; node: number }
   | { kind: "revert"; node: number; pick: number }
-  | { kind: "sync"; node: number; pick: number };
+  | { kind: "sync"; node: number; pick: number }
+  | { kind: "clock"; node: number; skewMs: number };
 
 /** Runs a random sequence of operations across `nodes`, tracking created entries so later ops (update/purge) have something real to act on. Swallows every expected business-rule CtxdError (a stale claim, an already-purged entry, nothing to revert) exactly like a real client retrying would; anything else is a real bug and propagates. */
 function runOps(nodes: readonly SimNode[], ops: readonly Op[], taskIds: readonly string[]): void {
@@ -267,6 +285,12 @@ function runOps(nodes: readonly SimNode[], ops: readonly Op[], taskIds: readonly
         case "sync": {
           const from = nodes[op.pick % nodes.length]!;
           if (from !== node) pullOnce(from, node);
+          break;
+        }
+        case "clock": {
+          // The wall clock jumps (forward or backward) and the process restarts with a fresh clock.
+          node.skewMs = op.skewMs;
+          restartClock(node);
           break;
         }
       }
@@ -611,4 +635,73 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
     expect(row.claim_hlc).toBe(continuations[0]!.hlc);
     expect(row.holder).toBe(continuations[0]!.client_id);
   });
+
+  // Issue 206 (RP-AC-1, CL-AC-6, Spec 7.3): sync apply never merged a remote hlc into the local
+  // clock, and every process starts its HlcClock at zero, so a node whose wall clock runs behind a
+  // peer's wrote events that sort before the peer events they causally continue. Live apply
+  // copes (deferral), but `ctxd rebuild` replays ORDER BY hlc without it: a reclaim replayed
+  // before the claim it names found no lease and became a fresh claim, which then beat the real
+  // parent. Every local event now allocates its hlc after the largest one stored.
+  for (const restart of [false, true]) {
+    it(`orders a slow node's causal follow-ups after the fast peer's events and rebuilds to the live state${restart ? ", with a fresh clock after the pull" : ""}`, () => {
+      const { nodes, taskIds } = setupNodes();
+      const [alpha, beta] = nodes as [SimNode, SimNode, SimNode];
+      alpha.skewMs = 60 * 60_000; // alpha runs an hour fast
+      restartClock(alpha);
+      runOps(nodes, [
+        { kind: "create", node: 0, title: "skewed", body: "v1" },
+        { kind: "claim", node: 0, pick: 0 },
+        { kind: "sync", node: 1, pick: 0 }, // beta, on real time, pulls alpha's create and claim
+        ...(restart ? [{ kind: "clock" as const, node: 1, skewMs: 0 }] : []),
+        { kind: "update", node: 1, pick: 0, body: "v2" }, // beta edits alpha's entry
+        { kind: "release", node: 1, pick: 0 }, // beta releases alpha's claim (human override)
+        { kind: "claim", node: 1, pick: 0 }, // and reclaims it, naming alpha's claim as parent
+      ], taskIds);
+
+      const events = (n: SimNode, entryId: string) =>
+        n.db.prepare("SELECT origin_node, hlc, op FROM events WHERE entry_id = ? ORDER BY origin_node = ?, origin_seq").all(entryId, beta.nodeId) as { origin_node: string; hlc: string; op: string }[];
+      const entryId = (beta.db.prepare("SELECT entry_id FROM entries WHERE title = 'skewed'").get() as { entry_id: string }).entry_id;
+      for (const id of [entryId, taskIds[0]!]) {
+        const rows = events(beta, id);
+        const maxAlpha = rows.filter((r) => r.origin_node === alpha.nodeId).map((r) => r.hlc).sort().at(-1)!;
+        const betaRows = rows.filter((r) => r.origin_node === beta.nodeId);
+        expect(betaRows.length).toBeGreaterThan(0);
+        for (const row of betaRows) expect(row.hlc > maxAlpha, `${row.op} ${row.hlc} must sort after ${maxAlpha}`).toBe(true);
+      }
+
+      healAll(nodes);
+      expect(new Set(nodes.map(stateHash)).size).toBe(1);
+      const lease = alpha.db.prepare("SELECT state, holder FROM leases WHERE task_id = ?").get(taskIds[0]) as { state: string; holder: string };
+      expect(lease).toEqual({ state: "active", holder: beta.humanId });
+      for (const n of nodes) expect(rebuildMatchesLive(n), `${n.name} rebuild`).toBe(true);
+    });
+  }
+
+  it("converges and rebuilds to the live state under random clock skew, backward jumps and restarts (RP-AC-1, CL-AC-6)", () => {
+    const skewArb = fc.integer({ min: -2 * 60 * 60_000, max: 2 * 60 * 60_000 });
+    const opArb: fc.Arbitrary<Op> = fc.oneof(
+      { weight: 2, arbitrary: fc.record({ kind: fc.constant("create" as const), node: fc.nat({ max: N - 1 }), title: fc.string({ minLength: 1, maxLength: 8 }), body: fc.string({ minLength: 1, maxLength: 16 }) }) },
+      { weight: 3, arbitrary: fc.record({ kind: fc.constant("update" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat(), body: fc.string({ minLength: 1, maxLength: 16 }) }) },
+      { weight: 3, arbitrary: fc.record({ kind: fc.constant("claim" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }) },
+      { weight: 3, arbitrary: fc.record({ kind: fc.constant("release" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }) },
+      { weight: 4, arbitrary: fc.record({ kind: fc.constant("sync" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }) },
+      { weight: 1, arbitrary: fc.record({ kind: fc.constant("clock" as const), node: fc.nat({ max: N - 1 }), skewMs: skewArb }) },
+    );
+    fc.assert(
+      fc.property(fc.array(skewArb, { minLength: N, maxLength: N }), fc.array(opArb, { minLength: 10, maxLength: 50 }), (skews, ops) => {
+        const { nodes, taskIds } = setupNodes();
+        nodes.forEach((n, i) => {
+          n.skewMs = skews[i]!;
+          restartClock(n);
+        });
+        runOps(nodes, ops, taskIds);
+        healAll(nodes);
+        const converged = new Set(nodes.map(stateHash)).size === 1;
+        const rebuilt = nodes.every(rebuildMatchesLive);
+        for (const n of nodes) n.db.close();
+        return converged && rebuilt;
+      }),
+      { numRuns: 40 },
+    );
+  }, 60_000);
 });

@@ -167,6 +167,13 @@ export function migrateSchema(db: Database.Database): void {
       db.pragma("user_version = 27");
     })();
   }
+  const eventsHlcVersion = db.pragma("user_version", { simple: true }) as number;
+  if (eventsHlcVersion === 27 && SCHEMA_VERSION >= 28) {
+    db.transaction(() => {
+      db.exec("CREATE INDEX IF NOT EXISTS events_hlc ON events(hlc)");
+      db.pragma("user_version = 28");
+    })();
+  }
   const sequenceVersion = db.pragma("user_version", { simple: true }) as number;
   if (sequenceVersion !== SCHEMA_VERSION) {
     db.close();

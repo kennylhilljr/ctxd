@@ -11,6 +11,7 @@ import { loadAccessSnapshot, loadClient, loadScopeById } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
+import { nextEventHlc } from "./hlc.js";
 
 /**
  * context_flag (SPEC v6 section 7.6.1): any client with at least `read` access to the entry's
@@ -63,7 +64,7 @@ export function flagEntry(ctx: WriteContext, input: FlagInput): FlagResult {
   }
 
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const flagId = newId();
   const nextOriginSeq = allocateOriginSeq(db, ctx.nodeId);
   // Only the first open flag actually bumps status_rev (materialize.ts leaves it alone once an
@@ -127,7 +128,7 @@ export function unflagEntry(ctx: WriteContext, ref: string): UnflagResult {
 
   const openCount = (db.prepare("SELECT COUNT(*) AS n FROM flags WHERE entry_id = ? AND resolved IS NULL").get(row.entry_id) as { n: number }).n;
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
   const nextOriginSeq = allocateOriginSeq(db, ctx.nodeId);
 
