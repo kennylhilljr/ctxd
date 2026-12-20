@@ -20,9 +20,9 @@ import { formatRequest } from "./hold.js";
 /** How to resolve a flag with the mechanisms that exist today (CH-3); review itself only reports. */
 export const FLAG_ACTIONS = [
   "unflag: ctxd flag <ref> --unflag",
-  "edit: update the entry with context_write, or edit its file in the Markdown mirror (decisions, journal, handoff and pointer entries are immutable)",
+  "edit: update the entry with context_write or its Markdown mirror file, then unflag it to restore its status (decisions, journal, handoff and pointer entries are immutable)",
   "supersede: write a new decision with context_write and supersedes: <ref>",
-  "archive: delete the entry's file in the Markdown mirror, then ctxd archive-request confirm <ref> --yes",
+  "archive: delete the entry's Markdown mirror file, run ctxd mirror sync to file the archive request, then ctxd archive-request confirm <ref> --yes",
   "purge: ctxd purge <ref> --reason <text> (previews; add --yes to erase)",
 ];
 

@@ -9,7 +9,7 @@
 | **Owner** | A by persona `component-designer`; human review at Gate 3 for human-only commands |
 | **Executable source** | `src/cli/` |
 | **Moved from** | Spec v9 section 13; Spec v10 draft W2 (`ctxd pool approve-key-transfer`) |
-| **Supersedes** | [v7](cli-reference-v7.md); v8 adds open flags to the `ctxd review` report: each flagged entry's ref, kind and title, every open flag's problem, reason, author and time, and how to resolve them with existing commands ([#225](https://github.com/kennylhilljr/ctxd/issues/225)). Every other row is carried over from v7 |
+| **Supersedes** | [v7](cli-reference-v7.md); v8 adds open flags to the `ctxd review` report: each flagged entry's ref, kind and title, every open flag's problem, reason, author and time, and how to resolve them with existing commands, and corrects the `flag --unflag` and `purge --yes` synopses ([#225](https://github.com/kennylhilljr/ctxd/issues/225)). Every other row is carried over from v7 |
 
 Commands marked human only are refused for agent clients (access evaluation, [LLD: Security and access](../lld/LLD-security-access-v3.md) 10.5).
 
@@ -28,7 +28,7 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd node identity` | Print this node's id and public key, and the `add-peer` command another node runs to bind it |
 | `ctxd sync [--peer <name>]` | Pull now |
 | `ctxd brief <scope> [--size ...]` | Print a brief |
-| `ctxd review` | Interactive queue: proposed, conflicted, auto-resolved, drift, takeovers, and flagged entries (ref, kind and title, with each open flag's problem, reason, author and time). Review reports flags and does not resolve them; under the flagged list it names the existing mechanisms: `ctxd flag <ref> --unflag`; update the entry with `context_write` or its Markdown mirror file (decision, journal, handoff and pointer entries are immutable); supersede a decision with a new `context_write` decision carrying `supersedes`; archive by deleting the mirror file, which files an archive request, then `ctxd archive-request confirm <ref> --yes`; `ctxd purge <ref> --reason <text>`, which previews until `--yes` |
+| `ctxd review` | Report: proposed, conflicted, auto-resolved, drift, takeovers, and flagged entries (ref, kind and title, with each open flag's problem, reason, author and time). Review reports flags and does not resolve them; under the flagged list it names the existing mechanisms: `ctxd flag <ref> --unflag`; update the entry with `context_write` or its Markdown mirror file, then unflag it, since an edit closes the flags but leaves the entry flagged (decision, journal, handoff and pointer entries are immutable); supersede a decision with a new `context_write` decision carrying `supersedes`; archive by deleting the mirror file and running `ctxd mirror sync`, which files an archive request, then `ctxd archive-request confirm <ref> --yes`; `ctxd purge <ref> --reason <text>`, which previews until `--yes` |
 | `ctxd claims [<scope>]` | List claims with state, paths, overlaps and drift |
 | `ctxd scope bind <scope> --repo <normalized origin>` / `unbind` | Bind a repository identity to a scope |
 | `ctxd history <ref>` | Every change to an entry with part, author, machine, prior and new values |
@@ -43,11 +43,11 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd hold promote <ref> --to <scope> [--approve]` / `discard <ref>` | Copy one held entry into a scope (`proposed`, or `active` with `--approve`) and archive the original, or drop it (human only; 10.5.1) |
 | `ctxd hold adopt <client> --pool <pool> [--to <scope>]` | Add the agent to the pool and move its approved holding entries, in one step (human only; 10.5.1) |
 | `ctxd hold decide <request> allow [--approve] \| grant [--level propose\|write] --for <duration> \| pool [--pool <pool>] \| deny [--discard]` | Decide an access request; closes it (human only; 10.5.1) |
-| `ctxd flag <ref> --problem <p> --reason <text>` / `unflag <ref>` | Flag or clear |
+| `ctxd flag <ref> --problem <p> --reason <text>` / `ctxd flag <ref> --unflag` | Flag, or clear every open flag and restore the entry's prior status (human only) |
 | `ctxd quarantine --client\|--session ... [--since] [--until] [--scope]` | Open a quarantine batch |
 | `ctxd batch show <id>` / `revert <id> [--entry <ref>]` / `release <id> [--entry <ref>]` | Inspect and resolve batches |
 | `ctxd scope rollback <scope> --to <time>` | Roll a scope back (with preview) |
-| `ctxd purge <ref> --reason <text> [--rewrite-backups]` | Erase content everywhere |
+| `ctxd purge <ref> --reason <text> [--rewrite-backups] [--yes]` | Erase content everywhere; without `--yes` it only previews |
 | `ctxd tidy` | Interactive cleanup suggestions |
 | `ctxd mcp --client <id>` | Stdio MCP launcher (8.4); the only MCP entry each agent needs |
 | `ctxd persona issue\|rotate\|revoke <client> <pool>[,<pool>]` | Persona tokens (secrets go to the Keychain) |
