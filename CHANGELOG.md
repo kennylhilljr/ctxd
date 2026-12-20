@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: flags, unflags and synced events open and close signals right away ([#226](https://github.com/kennylhilljr/ctxd/issues/226))
+
+Signals were recomputed only by a local write and `ctxd rebuild`, so after `ctxd flag` the `flag` signal (and the brief's FLAGGED line) appeared only at the next write in the scope, an unflag left it open, and a flag, unflag, status change or relation arriving through sync changed nothing on the receiving node until a local write there. Signals are now materialized during apply, as Spec 11.4 says: both materialize entry points refresh the touched scope's signals after any content, status, relations or purge event. `ctxd rebuild` and the `ctxd show --as-of` replay skip the per-event refresh. New tests cover each path and a three-node convergence property; test plan v31.
+
 ### `ctxd history` shows the machine and prior value ([#224](https://github.com/kennylhilljr/ctxd/issues/224))
 
 KM-AC-3 says `ctxd history` shows every change to an entry with its author, machine and prior value, but each line named only the author. Every event already stores the node it came from (`origin_node`) and the changed part's prior value (`prev`); each history line now adds `on <machine>` (the local node's name, or for a synced change the name of the peer bound to that node) and ends with `was <prior value>`. A create shows `was (none)`, and a purged entry's earlier events still show only `(purged)`, with no prior value. Three KM-AC-3 tests cover a create, an update from a second node, a status change, a synced peer's machine and a purged entry, and [test plan v30](docs/test/test-plan-v30.md) marks KM-AC-3 Covered.

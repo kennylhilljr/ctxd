@@ -55,7 +55,7 @@ function reconstructAsOf(db: Database.Database, entryId: string, asOfIso: string
           payload: JSON.parse(e.payload) as Record<string, unknown>,
           prev: e.prev ? (JSON.parse(e.prev) as Record<string, unknown>) : null,
         },
-        { skipFts: true },
+        { skipFts: true, skipSignals: true },
       );
     }
     return scratch.prepare("SELECT * FROM entries WHERE entry_id = ?").get(entryId) as EntryRow | undefined;

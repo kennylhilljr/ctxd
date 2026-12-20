@@ -8,7 +8,7 @@
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
 | **Implements** | [PRD v9](../prd/PRD-v9.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v10](SPEC-v10.md) |
-| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v30](../test/test-plan-v30.md) |
+| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v31](../test/test-plan-v31.md) |
 
 ## Changes in v11
 
@@ -44,7 +44,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md) |
 | 12 | Operations, mirror and import, native skill sync | [LLD: Operations](../lld/LLD-operations-v6.md); procedures in [runbooks](../runbooks/) |
 | 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v7.md) |
-| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v30.md) |
+| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v31.md) |
 | 15, 16 | Repository layout, open issues | This document |
 | 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v2.md) |
 
@@ -68,7 +68,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v1.md), [LLD: Data model](../lld/LLD-data-model-v2.md) |
 | [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v2.md), [Contract: CLI reference](../contracts/cli-reference-v7.md) |
 
-Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v30.md).
+Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v31.md).
 
 Items marked **(verify)** depend on third-party behavior that must be confirmed against current client documentation during implementation. Section 16 records the ones confirmed so far; a **(verify)** note left in an LLD whose fact section 16 resolves is superseded by that resolution until the LLD's next version.
 
@@ -227,7 +227,7 @@ Detail: [Contract: CLI reference](../contracts/cli-reference-v7.md).
 | Search quality | Fixed benchmark: hybrid stays within 0.03 of its recorded MRR, nDCG and recall baseline and beats keyword-only on paraphrase queries (W6) | vitest, `npm run bench:search` |
 | End to end | Two real servers on different ports; Claude Code and Codex smoke scripts (manual, per release) | scripts |
 
-Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v30.md).
+Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v31.md).
 
 ## 15. Repository layout
 
