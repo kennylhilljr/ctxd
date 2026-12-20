@@ -55,8 +55,11 @@
  * since a title-derived slug is content (LLD context hygiene v2, 7.6.6, #204).
  * Bumped to 28: `events_hlc` indexes `events(hlc)`, so every local write can read the largest
  * stored hlc cheaply and allocate its own after it (#206, Spec 7.3).
+ * Bumped to 29 (#198): no layout change. Status-rev-holding events carry `payload.author`, and the
+ * migration replays the event log so status materialized under the old per-node human lookup
+ * converges (Spec 7.4).
  */
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 
 export const SCHEMA_SQL = `
 CREATE TABLE nodes (

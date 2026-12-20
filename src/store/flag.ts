@@ -6,6 +6,7 @@ import type { FlagProblem } from "../core/kinds.js";
 import { CtxdError } from "../core/errors.js";
 import { parseRef } from "../model/refs.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
+import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent } from "./materialize.js";
 import { loadAccessSnapshot, loadClient, loadScopeById } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
@@ -90,7 +91,7 @@ export function flagEntry(ctx: WriteContext, input: FlagInput): FlagResult {
       ctx.clientId,
       input.request_id ?? null,
       hash,
-      canonicalJson(payload),
+      authoredPayloadJson(db, ctx.clientId, "flag", "status", payload),
       nowIso(),
     );
     signStoredEvent(db, eventId, ctx.flags);
@@ -135,8 +136,8 @@ export function unflagEntry(ctx: WriteContext, ref: string): UnflagResult {
   db.transaction(() => {
     db.prepare(
       `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'unflag', 'status', ?, ?, ?, NULL, NULL, NULL, '{}', NULL, ?)`,
-    ).run(eventId, ctx.nodeId, nextOriginSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, nowIso());
+       VALUES (?, ?, ?, ?, ?, ?, 'unflag', 'status', ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?)`,
+    ).run(eventId, ctx.nodeId, nextOriginSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "unflag", "status", {}), nowIso());
     signStoredEvent(db, eventId, ctx.flags);
     applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "unflag", part: "status", rev, clientId: ctx.clientId, hlc, payload: {}, prev: null });
   })();

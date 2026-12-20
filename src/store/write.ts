@@ -14,6 +14,7 @@ import { parseSkill } from "../skills/skillmd.js";
 import { isValidScopeName, slugify } from "../fsview/paths.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
+import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent } from "./materialize.js";
 import { appendAclEvent } from "./acl.js";
 import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadScopeById } from "./snapshot.js";
@@ -514,7 +515,7 @@ function insertEvent(
     sessionRef,
     requestId ?? null,
     reqHash,
-    canonicalJson(spec.payload),
+    authoredPayloadJson(db, ctx.clientId, spec.op, spec.part, spec.payload),
     spec.prev ? canonicalJson(spec.prev) : null,
     nowIso(),
   );
