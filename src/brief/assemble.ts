@@ -7,6 +7,7 @@ import { nowIso } from "../core/time.js";
 import { syncFreshness } from "../sync/freshness.js";
 import { parseSkill, catalogLine, buildCatalog } from "../skills/skillmd.js";
 import { formatRef } from "../model/refs.js";
+import { intentOverlaps, type OverlapPair } from "../claims/intent.js";
 import {
   entryColumns,
   entryImportance,
@@ -29,9 +30,10 @@ import type { RequestContext } from "../server/context.js";
  * - The brief's own "session" value depends on a session ref reaching this call; nothing between
  *   the hook dispatcher and the MCP tool layer threads one into `RequestContext` yet, so this
  *   stays `null` (not a sync concern, out of scope for M3 slice 7).
- * - Interrupted-work, lost/taken-over claim, overlap and drift notices (SPEC 11.1's Notices row)
- *   are not yet surfaced here; only proposed/conflicted counts and the sync freshness notice
- *   (M3 slice 7, below) are.
+ * - Overlap notices (SPEC 11.1's Notices row, CL-10) are surfaced from claim_overlaps, active pairs
+ *   only (both leases active and not suspended), alongside proposed/conflicted counts and the sync
+ *   freshness notice (M3 slice 7, below). Interrupted-work, lost/taken-over claim and drift notices
+ *   are still not surfaced here.
  * - Spec gives a concrete total budget (session_start_max_chars, default 9,500) only for the
  *   *hook-injected* brief, not for a plain context_brief tool call. The BASE_CHARS constants below
  *   are this file's own reasonable choice, not a spec number.
@@ -151,6 +153,42 @@ export function assembleBriefParts(
     ) as { n: number }
   ).n;
   if (conflictedCount > 0) notices.push(`${conflictedCount} conflicted entr${conflictedCount === 1 ? "y" : "ies"} need resolution.`);
+  // Active claim overlaps (SPEC 11.1 Notices row, CL-10). persistOverlaps writes both directions
+  // and never deletes rows, so keep one row per pair and only pairs whose leases are both live.
+  // A row can outlive the claim epoch that wrote it (a reclaim with new paths), and HLC order can't
+  // tell under replication, so each candidate pair is re-checked against both leases' current paths.
+  const overlapRows = db
+    .prepare(
+      `SELECT o.policy, la.paths AS paths_a, lb.paths AS paths_b, la.holder AS holder_a, ea.title AS title_a, lb.holder AS holder_b, eb.title AS title_b
+       FROM claim_overlaps o
+       JOIN leases la ON la.task_id = o.task_id JOIN leases lb ON lb.task_id = o.other_task_id
+       JOIN entries ea ON ea.entry_id = o.task_id JOIN entries eb ON eb.entry_id = o.other_task_id
+       WHERE o.task_id < o.other_task_id AND la.state = 'active' AND lb.state = 'active'
+         AND la.suspended_at IS NULL AND lb.suspended_at IS NULL
+         AND la.scope_id IN (${inList(workingIds)}) AND lb.scope_id IN (${inList(workingIds)})
+       ORDER BY o.detected_hlc ASC`,
+    )
+    .all(...workingIds, ...workingIds) as {
+    policy: string;
+    paths_a: string | null;
+    paths_b: string | null;
+    holder_a: string;
+    title_a: string;
+    holder_b: string;
+    title_b: string;
+  }[];
+  // At most three overlap notices, then a count, so many mutually overlapping claims stay bounded.
+  // Every candidate is re-checked (a stale row must not hide a live one); rows exist only between
+  // active leases, so this is the same work each claim already does in scanOverlappingLeases.
+  const liveOverlaps = overlapRows
+    .map((o) => ({ ...o, pairs: currentOverlap(o.paths_a, o.paths_b) }))
+    .filter((o) => o.pairs.length > 0);
+  for (const o of liveOverlaps.slice(0, 3)) {
+    notices.push(
+      `Overlapping claims: ${clip(clientName(db, o.holder_a))}'s "${clip(o.title_a)}" and ${clip(clientName(db, o.holder_b))}'s "${clip(o.title_b)}" both intend to write ${formatOverlapPairs(o.pairs)} (policy ${o.policy}).`,
+    );
+  }
+  if (liveOverlaps.length > 3) notices.push(`Overlapping claims: ${liveOverlaps.length - 3} more overlapping pairs not shown.`);
   // Sync freshness (M3 slice 7): same "no successful sync in 10 minutes" rule the tentative-claim
   // check uses (Spec 7.4, src/sync/freshness.ts), surfaced here as SPEC 11.1's "stale sync warning".
   const freshness = syncFreshness(db);
@@ -233,10 +271,35 @@ export function assembleBriefParts(
   {
     const claims = db
       .prepare(
-        `SELECT l.holder, e.title FROM leases l JOIN entries e ON e.entry_id = l.task_id
+        `SELECT l.task_id, l.holder, l.paths, l.claim_hlc, l.suspended_at, e.title FROM leases l JOIN entries e ON e.entry_id = l.task_id
          WHERE l.scope_id IN (${inList(workingIds)}) AND l.state = 'active' ORDER BY l.claim_hlc ASC LIMIT 5`,
       )
-      .all(...workingIds) as { holder: string; title: string }[];
+      .all(...workingIds) as { task_id: string; holder: string; paths: string | null; claim_hlc: string; suspended_at: string | null; title: string }[];
+    const overlapsOf = db.prepare(
+      `SELECT eo.title, lo.holder, lo.paths FROM claim_overlaps o
+       JOIN leases lo ON lo.task_id = o.other_task_id JOIN entries eo ON eo.entry_id = o.other_task_id
+       WHERE o.task_id = ? AND lo.state = 'active' AND lo.suspended_at IS NULL AND lo.scope_id IN (${inList(workingIds)})
+       ORDER BY o.detected_hlc ASC`,
+    );
+    // CL-10: holder, age, write intent (or "unknown") and any live overlaps, each list bounded so
+    // one long claim can't use up the section's budget and hide the rest.
+    // Half the section budget per line (less fitLines' newline each), so at least two lines always
+    // fit; fitLines stops at the first line that doesn't. Micro clips each value harder so age and
+    // write intent survive in its smaller budget.
+    const claimLineMax = Math.floor((cap(base, 10) - 2) / 2);
+    const n = micro ? 20 : CLIP_CHARS;
+    const claimLine = (c: (typeof claims)[number]): string => {
+      // A suspended claim takes no part in overlaps (SPEC 7.6.2).
+      const rows = c.suspended_at === null ? (overlapsOf.all(c.task_id, ...workingIds) as { title: string; holder: string; paths: string | null }[]) : [];
+      const overlaps = rows
+        .filter((o) => currentOverlap(c.paths, o.paths).length > 0)
+        .map((o) => `"${clip(o.title, n / 2)}" (${clip(clientName(db, o.holder), n / 2)})`);
+      const tail = `${!overlaps.length ? "" : micro ? `; overlaps ${overlaps.length}` : `; overlaps ${firstThree(overlaps)}`})`;
+      const head = `- claimed by ${clip(clientName(db, c.holder), n)}: ${clip(c.title, n)} (${ageDays(hlcToMs(c.claim_hlc), now)}, writes: ${writeIntent(c.paths, n)}`;
+      // Cut the head, never the overlap tail: CL-10 needs every claim line to show its overlaps.
+      const room = claimLineMax - tail.length;
+      return head.length > room ? `${head.slice(0, room - 1)}…${tail}` : `${head}${tail}`;
+    };
     const tasks = db
       .prepare(
         `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = 'task' AND e.status IN ${activeStatuses}
@@ -244,7 +307,7 @@ export function assembleBriefParts(
       )
       .all(named.row.scope_id) as EntryRow[];
     const lines: string[] = [
-      ...claims.map((c) => `- claimed by ${clientName(db, c.holder)}: ${c.title}`),
+      ...claims.map(claimLine),
       ...tasks.map((t) => (micro ? `- ${t.title}` : `- ${t.summary}`)),
     ];
     tasks.forEach((t) => touchBriefed(t.entry_id));
@@ -420,6 +483,37 @@ function fitHandoffs(items: readonly { head: string; body: string }[], maxChars:
   const shown = lines.length;
   if (shown > 0) lines.push(hint);
   return { lines, shown };
+}
+
+const CLIP_CHARS = 80;
+
+/** Cut one pattern or title so a single long value can't crowd out the rest of the brief. */
+function clip(text: string, max = CLIP_CHARS): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Up to three items joined, then ", ..." when more are left out. */
+function firstThree(items: readonly string[]): string {
+  const shown = items.slice(0, 3).join(", ");
+  return items.length > 3 ? `${shown}, ...` : shown;
+}
+
+/** A lease's write intent for the brief: "unknown" when paths is NULL, "none" when it is '[]'. */
+function writeIntent(paths: string | null, max: number): string {
+  if (paths === null) return "unknown";
+  const list = JSON.parse(paths) as string[];
+  return list.length ? firstThree(list.map((p) => clip(p, max))) : "none";
+}
+
+/** The overlap between two leases' current write intents (SPEC 7.5.2); empty when either is unknown. */
+function currentOverlap(a: string | null, b: string | null): OverlapPair[] {
+  if (a === null || b === null) return [];
+  return intentOverlaps(JSON.parse(a) as string[], JSON.parse(b) as string[]);
+}
+
+/** Overlapping pattern pairs as "mine vs theirs", at most three. */
+function formatOverlapPairs(pairs: readonly OverlapPair[]): string {
+  return firstThree(pairs.map((p) => `${clip(p.mine)} vs ${clip(p.theirs)}`));
 }
 
 function trimSection(text: string, maxChars: number): string {
