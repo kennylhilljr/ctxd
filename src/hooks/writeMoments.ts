@@ -202,6 +202,8 @@ export function performSessionEnd(params: SessionEndParams): void {
       scope: params.scope,
       kind: "journal",
       title: `Session ended: ${params.clientName}`,
+      // MJ-AC-2: the day view prints the summary, so name the session rather than deriving it from the body's first line.
+      summary: sessionSummary(params.clientName, durationMinutes, changedFiles),
       body: bodyLines.join("\n"),
       significance: "routine",
       tags: ["auto"],
@@ -214,6 +216,17 @@ export function performSessionEnd(params: SessionEndParams): void {
   if (isFlagOn(params.flags, "claims.mechanical_release")) {
     releaseCommittedLeases(params, head, changedFiles !== null && changedFiles.length === 0);
   }
+}
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/** One-line SessionEnd summary for the journal day view (MJ-AC-2), e.g. `Session ended: claude-code, 42 min, 3 changed files`. */
+export function sessionSummary(clientName: string, durationMinutes: number | null, changedFiles: string[] | null): string {
+  const duration = durationMinutes !== null ? `${durationMinutes} min` : "duration unknown";
+  const files = changedFiles !== null ? `${changedFiles.length} changed ${changedFiles.length === 1 ? "file" : "files"}` : "changed files unknown";
+  return `Session ended: ${clientName}, ${duration}, ${files}`;
 }
 
 /** Mechanical release (SPEC 7.5.4/9.2): this session's active leases whose work is committed and clean. */
@@ -335,6 +348,9 @@ export function postToolUseHandler(ctx: HookContext): HookResult {
       scope: ctx.scope,
       kind: "journal",
       title: commit.subject,
+      // MJ-AC-2: the day view shows the commit subject, not its first changed file. An empty subject
+      // (--allow-empty-message) falls back to the derived summary; summaries are at most 200 characters.
+      summary: commit.subject ? clip(commit.subject, 200) : undefined,
       body: changedFiles.length ? changedFiles.join("\n") : "(no file list)",
       significance: "routine",
       tags: ["auto"],

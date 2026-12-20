@@ -10,6 +10,7 @@ import { openDatabase } from "../../src/store/db.js";
 import {
   performSessionEnd,
   preCompactHandler,
+  sessionSummary,
   sessionEndHandler,
   stopHandler,
   postToolUseHandler,
@@ -410,5 +411,53 @@ describe("regression: a pool-granted scope is reachable via the client's issued 
 
     const row = f.db.prepare("SELECT status FROM entries WHERE scope_id = ? AND kind = 'journal'").get(f.scopeId) as { status: string } | undefined;
     expect(row?.status).toBe("active"); // "held" or undefined (never applied) would both mean the regression is back
+  });
+});
+
+describe("MJ-AC-2: hook journal entries carry a summary the day view can print (#217)", () => {
+  const summaryOf = (f: Fixture, title: string): string =>
+    (f.db.prepare("SELECT summary FROM entries WHERE scope_id = ? AND kind = 'journal' AND title = ?").get(f.scopeId, title) as { summary: string }).summary;
+
+  it("a SessionEnd entry's summary names the client, duration and changed-file count", () => {
+    const f = setup();
+    const repo = initGitRepo();
+    writeFileSync(join(repo, "a.ts"), "x");
+    writeFileSync(join(repo, "b.ts"), "y");
+    initSession(f, "claude-code:s1");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.parse("2026-10-18T10:42:00Z"));
+      performSessionEnd(sessionEndParams(f, { cwd: repo, startedAtMs: Date.parse("2026-10-18T10:00:00Z") }));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(summaryOf(f, "Session ended: claude-code")).toBe("Session ended: claude-code, 42 min, 2 changed files");
+  });
+
+  it("formats zero and one changed files, and unknown duration or Git metadata", () => {
+    expect(sessionSummary("claude-code", 5, [])).toBe("Session ended: claude-code, 5 min, 0 changed files");
+    expect(sessionSummary("claude-code", 5, ["a.ts"])).toBe("Session ended: claude-code, 5 min, 1 changed file");
+    expect(sessionSummary("codex", null, null)).toBe("Session ended: codex, duration unknown, changed files unknown");
+    // Outside a Git repository the changed-file count is unknown, and no start time means no duration.
+    const f = setup();
+    performSessionEnd(sessionEndParams(f, { cwd: mkdtempSync(join(tmpdir(), "ctxd-no-git-")) }));
+    expect(summaryOf(f, "Session ended: claude-code")).toBe("Session ended: claude-code, duration unknown, changed files unknown");
+  });
+
+  it("a commit entry's summary is its full subject, also for a root commit with no file list, and replay adds nothing", () => {
+    const f = setup();
+    const repo = initGitRepo(); // root commit "initial commit", no files
+    const ctx = baseCtx(f, { event: "post-tool-use", scope: "notes", input: { cwd: repo, tool_name: "Bash", tool_input: { command: "git commit -m 'work'" } } });
+    postToolUseHandler(ctx);
+    expect(summaryOf(f, "initial commit")).toBe("initial commit");
+
+    writeFileSync(join(repo, "src.config.ts"), "x");
+    execFileSync("git", ["add", "src.config.ts"], { cwd: repo });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "Fix parser. Handle v1.2 input!"], { cwd: repo });
+    postToolUseHandler(ctx);
+    postToolUseHandler(ctx);
+    expect(summaryOf(f, "Fix parser. Handle v1.2 input!")).toBe("Fix parser. Handle v1.2 input!");
+    const n = f.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE scope_id = ? AND kind = 'journal'").get(f.scopeId) as { n: number };
+    expect(n.n).toBe(2);
   });
 });

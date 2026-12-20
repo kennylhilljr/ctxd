@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: `ctxd journal --day` names each commit and session ([#217](https://github.com/kennylhilljr/ctxd/issues/217))
+
+The day view prints each entry's summary, and the hooks' mechanical journal entries had none, so a commit printed as its first changed file (cut at the first `.`, or `(no file list)` for a root commit) and an ended session as `Client: <client>`. PostToolUse now sets a commit entry's summary to the commit subject, and SessionEnd sets `Session ended: <client>, <n> min, <count> changed files`, with `duration unknown` or `changed files unknown` when that metadata is missing. Entries written before this change keep their stored summary. [LLD: Hooks v2](docs/lld/LLD-hooks-v2.md) 9.2 records the format; [Test plan v27](docs/test/test-plan-v27.md) marks MJ-AC-2 Covered.
+
 ### Fix: a refused strict claim made with `title` writes nothing ([#213](https://github.com/kennylhilljr/ctxd/issues/213))
 
 CL-AC-2 says a claim refused with `CLAIM_OVERLAP` in a `strict` scope writes nothing, but a claim that passed `title` instead of `task_id` created its task entry (an event and an entry row) before the overlap check, so the refusal left an orphan task behind. Creating the task and the rest of the claim now run in one immediate transaction, so a refusal rolls the new task back, and no other connection can claim in between. The write path's own refusals (a secret in the title, for example) still come first, and their rejection rows are kept. The CL-AC-2 test now counts events, entries, leases and claim_overlaps across a refused title claim, with and without an agent `take_over`, and [test plan v26](docs/test/test-plan-v26.md) records it.
