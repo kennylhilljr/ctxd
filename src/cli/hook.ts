@@ -169,26 +169,24 @@ export async function dispatchWithDb(
 }
 
 /**
- * The internal deadline for one hook call (LLD Hooks 9.1): 80% of the timeout the hook actually runs
- * under (ctxd's installed timeout when the adapter declares one, else the client's default), and
- * never more than 1 second of synchronous work for SessionStart and Stop.
+ * The internal deadline for one hook call (LLD Hooks 9.1): the adapter's own hookBudgetMs when it
+ * declares one (Codex 1 s, HK-6), else 80% of the client's default timeout, and never more than
+ * 1 second of synchronous work for SessionStart and Stop.
  */
 export function hookBudgetMs(event: CtxdHookEvent, adapter: HookAdapter): number {
-  const budget = totalBudgetMs(adapter);
+  if (adapter.limits.hookBudgetMs !== undefined) return adapter.limits.hookBudgetMs;
+  const budget = Math.round(adapter.limits.defaultTimeoutMs * 0.8);
   return event === "session-start" || event === "stop" ? Math.min(1000, budget) : budget;
 }
 
-function totalBudgetMs(adapter: HookAdapter): number {
-  return Math.round((adapter.limits.installedTimeoutMs ?? adapter.limits.defaultTimeoutMs) * 0.8);
-}
-
 /**
- * What is left of the budget for dispatch after `elapsedMs` already spent in this call (config,
- * stdin): never more than hookBudgetMs, and never past 80% of the timeout the whole hook process
- * runs under, so a slow stdin read cannot push a 3 s Codex hook past its timeout.
+ * What dispatch may still spend after `elapsedMs` already spent in this call (config, stdin). An
+ * adapter's hookBudgetMs caps the whole call, so the elapsed time comes out of it; otherwise the
+ * budget is for dispatch alone, as before.
  */
 export function dispatchBudgetMs(event: CtxdHookEvent, adapter: HookAdapter, elapsedMs: number): number {
-  return Math.max(0, Math.min(hookBudgetMs(event, adapter), totalBudgetMs(adapter) - elapsedMs));
+  const budget = hookBudgetMs(event, adapter);
+  return adapter.limits.hookBudgetMs === undefined ? budget : Math.max(0, budget - elapsedMs);
 }
 
 async function dispatch(
@@ -258,7 +256,8 @@ export async function run(argv: string[]): Promise<number> {
 
   const budgetMs = dispatchBudgetMs(event, adapter, Date.now() - startedAt);
 
-  const result = await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config)));
+  // No budget left: skip dispatch rather than start database and Git work past the deadline.
+  const result = budgetMs <= 0 ? undefined : await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config)));
 
   if (result?.block && adapter.events[event]?.canBlock) {
     process.stdout.write(JSON.stringify({ decision: "block", reason: result.block.reason }));

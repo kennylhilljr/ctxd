@@ -49,11 +49,11 @@ export interface HookAdapter {
     asyncSupported: boolean;
     sessionEndBudgetMs?: number;
     /**
-     * The timeout ctxd's own installed hooks set for this client (`ctxd install-hooks`), when it is
-     * shorter than the client's default. The internal deadline (LLD Hooks 9.1) is 80% of this,
-     * not of defaultTimeoutMs, so ctxd gives up before the client kills the hook.
+     * ctxd's own cap on one whole hook call for this client (config, stdin and dispatch), in place
+     * of 80% of defaultTimeoutMs (LLD Hooks 9.1). Set where the client's default is far longer than
+     * the timeout ctxd installs.
      */
-    installedTimeoutMs?: number;
+    hookBudgetMs?: number;
     sessionStartMaxChars?: number;
     /** Events whose output this client ignores even when present. */
     outputIgnoredOn?: CtxdHookEvent[];
@@ -122,8 +122,9 @@ export const CODEX_ADAPTER: HookAdapter = {
     // (codex-rs hooks/src/engine/discovery.rs).
     defaultTimeoutMs: 600_000,
     maxTimeoutMs: Number.POSITIVE_INFINITY,
-    // ctxd installs every Codex hook with `timeout = 3` (src/cli/install-hooks.ts).
-    installedTimeoutMs: 3000,
+    // HK-6: a hook finishes within 1 s worst case, well inside the `timeout = 3` ctxd installs
+    // on every Codex hook (src/cli/install-hooks.ts).
+    hookBudgetMs: 1000,
     // `async` is honored only on SessionEnd, which then runs synchronously; on every other event
     // Codex skips an async hook with a warning (hooks/src/engine/discovery.rs).
     asyncSupported: false,

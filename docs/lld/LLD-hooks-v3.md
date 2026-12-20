@@ -45,7 +45,7 @@ ctxd hook <event> --client <claude-code|codex> [--scope <name>]
 - **Token:** loaded from `~/.config/ctxd/tokens/<client>.token`.
 - **Output:** per event and client, as specified below.
 - **Exit code:** 0 in all failure cases except an intentional Stop block, so ctxd never breaks a session.
-- **Deadline:** an internal budget of 80% of the timeout the hook runs under (9.7): ctxd's installed timeout when the adapter declares one (`installedTimeoutMs`, 3 seconds on Codex), otherwise the client's default, and never more than 1 second for synchronous work on SessionStart and Stop. Time already spent in the call (loading config, reading stdin) comes out of that 80%, so the whole hook process stays inside the timeout. Work that cannot finish in time is detached (9.7). If the server is unreachable, the hook prints a short notice where context injection is allowed, and otherwise prints nothing.
+- **Deadline:** an internal budget of 80% of the adapter's default timeout for that event (9.7), and never more than 1 second for synchronous work on SessionStart and Stop. An adapter whose client default is far longer than the timeout ctxd installs declares its own whole-call cap instead (`hookBudgetMs`): Codex 1 second on every event (HK-6), inside the 3 seconds ctxd installs; time already spent in the call (loading config, reading stdin) comes out of that cap, and when none is left the hook skips its work and exits 0. Work that cannot finish in time is detached (9.7). If the server is unreachable, the hook prints a short notice where context injection is allowed, and otherwise prints nothing.
 
 ### 9.2 Event handling
 
@@ -225,7 +225,7 @@ interface HookAdapter {
     maxTimeoutMs: number;                 // Codex: unbounded outside SessionEnd (Infinity)
     asyncSupported: boolean;              // Codex honors async only on SessionEnd, where it runs synchronously; skipped elsewhere
     sessionEndBudgetMs?: number;          // Claude Code 1500; Codex 3000 (default 1000, clamped to 3000)
-    installedTimeoutMs?: number;          // timeout ctxd's own installed hooks set, when shorter: Codex 3000
+    hookBudgetMs?: number;                // ctxd's own cap on a whole hook call: Codex 1000 (HK-6)
     sessionStartMaxChars?: number;        // Claude Code about 10000 inline; ctxd uses 9500
     outputIgnoredOn?: CtxdHookEvent[];    // Codex ignores SessionEnd output
   };
