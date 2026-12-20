@@ -13,6 +13,7 @@ import type { EntryRow } from "../tools/support.js";
 import type { Kind, ScopeKind } from "../core/kinds.js";
 import { STATUSES } from "../core/kinds.js";
 import { canonicalJson } from "../store/idempotency.js";
+import { authoredPayloadJson } from "../store/event-author.js";
 import { allocateOriginSeq } from "../store/origin-seq.js";
 import { applyEvent } from "../store/materialize.js";
 import { signStoredEvent } from "../security/event-signatures.js";
@@ -378,7 +379,7 @@ function setReviewAfter(ctx: WriteContext, row: MarkdownRow, value: string | nul
     ctx.db.prepare(
       `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
        VALUES (?, ?, ?, ?, ?, ?, 'status', 'status', ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
-    ).run(eventId, ctx.nodeId, seq, hlc, row.scope_id, row.entry_id, canonicalJson([current.status_rev]), rev, ctx.clientId, canonicalJson(payload), canonicalJson(prev), nowIso());
+    ).run(eventId, ctx.nodeId, seq, hlc, row.scope_id, row.entry_id, canonicalJson([current.status_rev]), rev, ctx.clientId, authoredPayloadJson(ctx.db, ctx.clientId, "status", "status", payload), canonicalJson(prev), nowIso());
     signStoredEvent(ctx.db, eventId, ctx.flags);
     applyEvent(ctx.db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev });
   })();

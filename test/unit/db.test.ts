@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { checkDatabaseIntegrity, openDatabase } from "../../src/store/db.js";
 import { SCHEMA_VERSION } from "../../src/store/schema.js";
 import { purgedSlug } from "../../src/fsview/paths.js";
+import { writeEntry } from "../../src/store/write.js";
+import { purgeEntry } from "../../src/store/purge.js";
+import { HlcClock } from "../../src/core/hlc.js";
 
 function tmpDbPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "ctxd-db-"));
@@ -123,11 +126,8 @@ describe("openDatabase (SPEC v6 section 4)", () => {
     fresh.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES ('n1','air','home','t')").run();
     fresh.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES ('c1','human','human','n1','h','t')").run();
     fresh.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES ('s1','notes','t')").run();
-    fresh.prepare(
-      `INSERT INTO entries (entry_id, scope_id, kind, slug, title, summary, body, tags, content_rev, content_version,
-         status, status_rev, relations_rev, created_by, updated_by, created_hlc, updated_hlc)
-       VALUES ('e1','s1','note','note-e1','Old note','Old note','body','[]','1-e1',1,'active','1-e1','1-e1','c1','c1','h','h')`,
-    ).run();
+    // A real write, so the entry has the create event the schema 29 replay (#198) rebuilds it from.
+    const written = writeEntry({ db: fresh, clock: new HlcClock("n1"), nodeId: "n1", clientId: "c1" }, { scope: "notes", kind: "note", title: "Old note", body: "body", request_id: "r1" } as never) as { id: string };
     fresh.exec("ALTER TABLE entries DROP COLUMN origin");
     fresh.pragma("user_version = 22");
     fresh.close();
@@ -136,7 +136,7 @@ describe("openDatabase (SPEC v6 section 4)", () => {
     expect(migrated.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
     // An entry written before the column existed has no provenance to claim, and the column says
     // so rather than guessing: created_by already explains an ordinary write.
-    const row = migrated.prepare("SELECT origin FROM entries WHERE entry_id = 'e1'").get() as { origin: string | null };
+    const row = migrated.prepare("SELECT origin FROM entries WHERE entry_id = ?").get(written.id) as { origin: string | null };
     expect(row.origin).toBeNull();
     migrated.close();
   });
@@ -187,20 +187,25 @@ describe("openDatabase (SPEC v6 section 4)", () => {
   it("migrates a version-26 database by rewriting purged entries' slugs to the placeholder (#204)", () => {
     const path = tmpDbPath();
     const fresh = openDatabase(path, { create: true });
+    fresh.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES ('n1','air','home','t')").run();
+    fresh.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES ('c1','human','human','n1','h','t')").run();
     fresh.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES ('s1', 'notes', 't')").run();
-    const insert = fresh.prepare(
-      "INSERT INTO entries (entry_id, scope_id, kind, slug, title, summary, body, content_rev, content_version, status, status_rev, relations_rev, created_by, updated_by, created_hlc, updated_hlc, purged_at) VALUES (?,'s1','fact',?,?,'','','1-a',1,?,'1-a','1-a','c','c','h','h',?)",
-    );
-    insert.run("01HPURGEDENTRY0000000000AB", "zebratoken-is-a-fact-ab12cd", "[purged]", "archived", "h");
-    insert.run("01HLIVEENTRY00000000000CD", "live-note-ab12cd", "Live note", "active", null);
+    // Real writes, so both entries have the events the schema 29 replay (#198) rebuilds them from.
+    const ctx = { db: fresh, clock: new HlcClock("n1"), nodeId: "n1", clientId: "c1" };
+    const purged = writeEntry(ctx, { scope: "notes", kind: "fact", title: "zebratoken is a fact", body: "b", request_id: "r1" } as never) as { id: string; ref: string };
+    const live = writeEntry(ctx, { scope: "notes", kind: "fact", title: "Live note", body: "b", request_id: "r2" } as never) as { id: string };
+    purgeEntry(ctx, purged.ref, "test");
+    const liveSlug = (fresh.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(live.id) as { slug: string }).slug;
+    // The stub as a version 26 node left it: the title-derived slug.
+    fresh.prepare("UPDATE entries SET slug = 'zebratoken-is-a-fact-ab12cd' WHERE entry_id = ?").run(purged.id);
     fresh.pragma("user_version = 26");
     fresh.close();
 
     const migrated = openDatabase(path);
     expect(migrated.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
     const slug = (id: string) => (migrated.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(id) as { slug: string }).slug;
-    expect(slug("01HPURGEDENTRY0000000000AB")).toBe(purgedSlug("01HPURGEDENTRY0000000000AB"));
-    expect(slug("01HLIVEENTRY00000000000CD")).toBe("live-note-ab12cd");
+    expect(slug(purged.id)).toBe(purgedSlug(purged.id));
+    expect(slug(live.id)).toBe(liveSlug);
     migrated.close();
   });
 

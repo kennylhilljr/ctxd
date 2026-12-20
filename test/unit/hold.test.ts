@@ -402,14 +402,13 @@ function replicatedState(n: Node): string {
 
 describe("hold replication (PA-13)", () => {
   /**
-   * Both nodes share one human client id. With a different id per node, Spec 7.4's "a human event
-   * wins" status rule diverges whenever the human changes one entry's status on both nodes while
-   * partitioned, hold actions or not: each node knows only its own human client. That is issue
-   * 198, present on main; this suite checks that hold actions converge under a consistent rule.
+   * Each node has its own human client id, as `ctxd init` makes them, and neither registers the
+   * other's. Spec 7.4's "a human event wins" reads the author from each event (#198), so hold
+   * actions by the two humans converge even though each node knows only its own human client.
    */
   function twoNodes(roleB: NodeRole = "home"): [Node, Node] {
     const a = makeNode();
-    const b = makeNode(roleB, { privateAId: a.privateAId, notesId: (a.db.prepare("SELECT scope_id FROM scopes WHERE name = 'notes'").get() as { scope_id: string }).scope_id, agentId: a.agentId, humanId: a.humanId });
+    const b = makeNode(roleB, { privateAId: a.privateAId, notesId: (a.db.prepare("SELECT scope_id FROM scopes WHERE name = 'notes'").get() as { scope_id: string }).scope_id, agentId: a.agentId });
     return [a, b];
   }
 

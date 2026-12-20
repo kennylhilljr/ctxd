@@ -18,6 +18,7 @@ import { newId, makeRev, revVersion } from "../core/ids.js";
 import { nowIso } from "../core/time.js";
 import { CtxdError } from "../core/errors.js";
 import { canonicalJson } from "./idempotency.js";
+import { authoredPayloadJson } from "./event-author.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { applyEvent } from "./materialize.js";
 import { loadClient } from "./snapshot.js";
@@ -197,7 +198,7 @@ export function setEntryStatus(ctx: WriteContext, ref: string, newStatus: string
     db.prepare(
       `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
        VALUES (?, ?, ?, ?, ?, ?, 'status', 'status', ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
-    ).run(eventId, ctx.nodeId, nextSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, canonicalJson(payload), canonicalJson(prev), nowIso());
+    ).run(eventId, ctx.nodeId, nextSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "status", "status", payload), canonicalJson(prev), nowIso());
     signStoredEvent(db, eventId, ctx.flags);
     applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev });
   })();

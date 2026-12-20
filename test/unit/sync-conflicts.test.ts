@@ -75,7 +75,8 @@ function concurrentUpdate(f: Fixture, args: { entryId: string; parentRev: string
   };
 }
 
-function concurrentStatus(f: Fixture, args: { entryId: string; parentRev: string; clientId: string; hlc: string; status: string }): WireEvent {
+/** `author` is what a schema 29 writer stamps (src/store/event-author.ts); omit it for a legacy event. */
+function concurrentStatus(f: Fixture, args: { entryId: string; parentRev: string; clientId: string; hlc: string; status: string; author?: "human" | "agent" }): WireEvent {
   const eventId = newId();
   return {
     eventId,
@@ -92,7 +93,7 @@ function concurrentStatus(f: Fixture, args: { entryId: string; parentRev: string
     sessionRef: null,
     requestId: null,
     requestHash: null,
-    payload: { status: args.status },
+    payload: args.author ? { status: args.status, author: args.author } : { status: args.status },
     prev: { status: "active" },
   };
 }
@@ -177,19 +178,53 @@ describe("content conflicts (Spec 7.4): status/brief kinds are last-writer-wins,
   });
 });
 
+// RP-AC-5: every status conflict case below must resolve the same way on every node (#198).
 describe("status conflicts (Spec 7.4): a human event wins regardless of HLC", () => {
   it("a human's earlier status event beats an agent's later one", () => {
     const f = setup();
     const created = writeEntry(wctx(f, f.humanId), { scope: "notes", kind: "task", title: "T", body: "b", request_id: newId() } as never) as { id: string; rev: string };
     // The create event's own rev seeds content_rev/status_rev/relations_rev alike (Spec v6 4).
-    const humanEvent = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.humanId, hlc: hlcAt(1000, f.nodeId), status: "archived" });
-    const agentEvent = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.agentId, hlc: hlcAt(9000, f.nodeId), status: "active" });
+    const humanEvent = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.humanId, hlc: hlcAt(1000, f.nodeId), status: "archived", author: "human" });
+    const agentEvent = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.agentId, hlc: hlcAt(9000, f.nodeId), status: "active", author: "agent" });
 
     applyEvent(f.db, agentEvent);
     applyEvent(f.db, humanEvent);
 
     const row = f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string };
     expect(row.status).toBe("archived"); // the human event, despite the earlier HLC
+  });
+
+  it("precedence comes from the event's author field, not this node's clients table (#198)", () => {
+    const f = setup();
+    const created = writeEntry(wctx(f, f.humanId), { scope: "notes", kind: "task", title: "T", body: "b", request_id: newId() } as never) as { id: string; rev: string };
+    // A human client this node has never registered (another node's), stamped human, beats a later agent.
+    const remoteHuman = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: newId(), hlc: hlcAt(1000, f.nodeId), status: "archived", author: "human" });
+    const agentEvent = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.agentId, hlc: hlcAt(9000, f.nodeId), status: "active", author: "agent" });
+    applyEvent(f.db, agentEvent);
+    applyEvent(f.db, remoteHuman);
+    expect((f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string }).status).toBe("archived");
+  });
+
+  it("a legacy status event without author gets no precedence, even from this node's own human client (#198)", () => {
+    const f = setup();
+    const created = writeEntry(wctx(f, f.humanId), { scope: "notes", kind: "task", title: "T", body: "b", request_id: newId() } as never) as { id: string; rev: string };
+    const legacyHuman = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.humanId, hlc: hlcAt(1000, f.nodeId), status: "archived" });
+    const legacyAgent = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.agentId, hlc: hlcAt(9000, f.nodeId), status: "active" });
+    applyEvent(f.db, legacyAgent);
+    applyEvent(f.db, legacyHuman);
+    expect((f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string }).status).toBe("active");
+  });
+
+  // A review_after-only event sharing status_rev with a status change is still order dependent
+  // (issue 253); this only pins that the conflict winner no longer writes an undefined status.
+  it("RP-AC-5: a winning concurrent review_after-only status event (the Markdown mirror's review date) applies without writing an undefined status", () => {
+    const f = setup();
+    const created = writeEntry(wctx(f, f.humanId), { scope: "notes", kind: "task", title: "T", body: "b", request_id: newId() } as never) as { id: string; rev: string };
+    const earlier = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.agentId, hlc: hlcAt(1000, f.nodeId), status: "archived", author: "agent" });
+    const reviewDate: WireEvent = { ...concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.humanId, hlc: hlcAt(2000, f.nodeId), status: "unused" }), payload: { review_after: "2027-01-15", author: "human" }, prev: { review_after: null } };
+    applyEvent(f.db, earlier);
+    expect(() => applyEvent(f.db, reviewDate)).not.toThrow();
+    expect(f.db.prepare("SELECT status, review_after, status_rev FROM entries WHERE entry_id = ?").get(created.id)).toEqual({ status: "archived", review_after: "2027-01-15", status_rev: reviewDate.rev });
   });
 
   it("between two non-human events, the later HLC wins", () => {

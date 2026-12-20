@@ -6,6 +6,7 @@ import { CtxdError } from "../core/errors.js";
 import { parseRef } from "../model/refs.js";
 import { timeWindow } from "../journal/time.js";
 import { canonicalJson } from "./idempotency.js";
+import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent, recordSibling } from "./materialize.js";
 import { loadClient, loadScopeByName } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
@@ -151,7 +152,7 @@ function appendAndApply(db: Database.Database, ctx: WriteContext, allocSeq: () =
     canonicalJson(spec.parentRevs ?? []),
     spec.rev,
     ctx.clientId,
-    canonicalJson(spec.payload),
+    authoredPayloadJson(db, ctx.clientId, spec.op, spec.part, spec.payload),
     spec.prev ? canonicalJson(spec.prev) : null,
     nowIso(),
   );

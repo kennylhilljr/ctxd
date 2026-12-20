@@ -4,7 +4,7 @@ import { compareHlc, decodeHlc } from "../core/hlc.js";
 import { LWW_CONTENT_KINDS, type EntryOrigin, type Kind } from "../core/kinds.js";
 import { persistOverlaps, scanOverlappingLeases } from "../claims/overlap.js";
 import { canonicalJson } from "./idempotency.js";
-import { loadClient } from "./snapshot.js";
+import { isHumanAuthored } from "./event-author.js";
 import { removeFromVecIndex, upsertVecIndex } from "../embed/vec.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
@@ -93,14 +93,10 @@ function isStaleByHlc(incomingHlc: string, referenceHlc: string): boolean {
 }
 
 /** The event that currently holds `rev` for this entry, whatever part it was recorded under (ranks share a rev value with their creating event: Spec v6 4, status_rev/content_rev/relations_rev all start equal to the create event's own rev). */
-function eventHoldingRev(db: Database.Database, entryId: string, rev: string): { event_id: string; client_id: string; hlc: string } | undefined {
-  return db.prepare("SELECT event_id, client_id, hlc FROM events WHERE entry_id = ? AND rev = ?").get(entryId, rev) as
-    | { event_id: string; client_id: string; hlc: string }
+function eventHoldingRev(db: Database.Database, entryId: string, rev: string): { event_id: string; hlc: string; payload: string } | undefined {
+  return db.prepare("SELECT event_id, hlc, payload FROM events WHERE entry_id = ? AND rev = ?").get(entryId, rev) as
+    | { event_id: string; hlc: string; payload: string }
     | undefined;
-}
-
-function isHumanClient(db: Database.Database, clientId: string): boolean {
-  return loadClient(db, clientId)?.vendor === "human";
 }
 
 /** `INSERT OR IGNORE`: the same conflict can be detected more than once via different relay paths (or, for `revert-conflict`, a revert retried after a crash), with no new information the second time. */
@@ -151,25 +147,39 @@ function mergeAndUpdateContent(
   if (!skipFts) syncFtsRow(db, entryId, current);
 }
 
-/** Spec 7.4: "Status (all kinds)": a human-client event wins; otherwise the later HLC wins. The loser is kept as a sibling. */
+/** Materializes one status/status event: a status change, or a review_after-only change (the Markdown mirror's review date). Shared by the fast-forward path and a conflict's winner, so both apply it identically. */
+function applyStatusEvent(db: Database.Database, e: Pick<EventForMaterialize, "entryId" | "rev" | "hlc" | "payload" | "prev">): void {
+  const p = e.payload as { status?: string; review_after?: string | null };
+  if (!("status" in p)) {
+    db.prepare("UPDATE entries SET review_after = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?").run(p.review_after ?? null, e.rev, e.hlc, e.entryId);
+    return;
+  }
+  const prevStatus = (e.prev as { status?: string } | null)?.status ?? null;
+  db.prepare("UPDATE entries SET status = ?, status_before = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?").run(
+    p.status,
+    prevStatus,
+    e.rev,
+    e.hlc,
+    e.entryId,
+  );
+  // "...supersede, archive and purge also close open flags with that action as the resolution" (SPEC 7.6.1).
+  if (p.status === "superseded" || p.status === "archived") closeOpenFlags(db, e.entryId, p.status === "superseded" ? "supersede" : "archive");
+}
+
+/**
+ * Spec 7.4: "Status (all kinds)": a human-client event wins; otherwise the later HLC wins. The loser is kept as a sibling.
+ * "Human" is read only from each event's own `author` field (src/store/event-author.ts), never from this node's
+ * `clients` table: clients do not replicate, so a local lookup would make each node favor only its own human and
+ * the nodes would never converge (#198). An event without the field (written before schema 29) is not human.
+ */
 function applyStatusConflict(db: Database.Database, e: ReplicatedEvent, currentStatusRev: string): void {
   const local = eventHoldingRev(db, e.entryId, currentStatusRev);
   if (!local) return; // defensive: the rev this entry claims to hold has no recorded event; nothing safe to compare against
-  const incomingHuman = isHumanClient(db, e.clientId);
-  const localHuman = isHumanClient(db, local.client_id);
+  const incomingHuman = isHumanAuthored(e.payload);
+  const localHuman = isHumanAuthored(JSON.parse(local.payload));
   const incomingWins = incomingHuman !== localHuman ? incomingHuman : compareHlc(e.hlc, local.hlc) > 0;
 
-  resolveConflict(db, "status", e.entryId, "lww", incomingWins, currentStatusRev, local, e, () => {
-    const p = e.payload as { status: string };
-    const prevStatus = (e.prev as { status?: string } | null)?.status ?? null;
-    db.prepare("UPDATE entries SET status = ?, status_before = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?").run(
-      p.status,
-      prevStatus,
-      e.rev,
-      e.hlc,
-      e.entryId,
-    );
-  });
+  resolveConflict(db, "status", e.entryId, "lww", incomingWins, currentStatusRev, local, e, () => applyStatusEvent(db, e));
 }
 
 /**
@@ -489,21 +499,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
   }
 
   if (e.part === "status" && e.op === "status") {
-    const p = e.payload as { status?: string; review_after?: string | null };
-    if (!("status" in p)) {
-      db.prepare("UPDATE entries SET review_after = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?").run(p.review_after ?? null, e.rev, e.hlc, e.entryId);
-      return;
-    }
-    const prevStatus = (e.prev as { status?: string } | null)?.status ?? null;
-    db.prepare("UPDATE entries SET status = ?, status_before = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?").run(
-      p.status,
-      prevStatus,
-      e.rev,
-      e.hlc,
-      e.entryId,
-    );
-    // "...supersede, archive and purge also close open flags with that action as the resolution" (SPEC 7.6.1).
-    if (p.status === "superseded" || p.status === "archived") closeOpenFlags(db, e.entryId, p.status === "superseded" ? "supersede" : "archive");
+    applyStatusEvent(db, e);
     return;
   }
 

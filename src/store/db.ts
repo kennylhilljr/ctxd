@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import Database from "better-sqlite3";
 import { SCHEMA_SQL, SCHEMA_VERSION } from "./schema.js";
+import { replayEventLog } from "./rebuild.js";
 import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 
 export interface OpenDatabaseOptions {
@@ -173,6 +174,19 @@ export function migrateSchema(db: Database.Database): void {
       db.exec("CREATE INDEX IF NOT EXISTS events_hlc ON events(hlc)");
       db.pragma("user_version = 28");
     })();
+  }
+  const statusAuthorVersion = db.pragma("user_version", { simple: true }) as number;
+  if (statusAuthorVersion === 28 && SCHEMA_VERSION >= 29) {
+    // #198: status conflicts now read the author class from each event, so status materialized
+    // under the old local-client rule may differ between nodes. Replay the log to re-derive it.
+    // Events sync is still holding for a missing parent stay pending. IMMEDIATE takes the write
+    // lock before re-checking, so two processes opening the same file cannot both replay; the
+    // version is set only once the replay succeeds.
+    db.transaction(() => {
+      if ((db.pragma("user_version", { simple: true }) as number) !== 28) return;
+      replayEventLog(db, { keepPending: true });
+      db.pragma("user_version = 29");
+    }).immediate();
   }
   const sequenceVersion = db.pragma("user_version", { simple: true }) as number;
   if (sequenceVersion !== SCHEMA_VERSION) {
