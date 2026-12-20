@@ -198,6 +198,15 @@ describe("mobile inbox Worker: capture bounds (MI-5, MI-AC-3)", () => {
     expect((await capture()).status).toBe(201);
   });
 
+  it("rate limits each token separately: another client token still captures while one is limited", async () => {
+    const other = "second-client-token-for-tests";
+    db.prepare("INSERT INTO tokens (token_hash, role, label, created_at) VALUES (?, ?, ?, ?)").run(sha256(other), "client", "sample-tablet", new Date().toISOString());
+    for (let i = 0; i < 10; i++) expect((await capture(entry({ title: `n${i}` }))).status).toBe(201);
+    expect((await capture()).status).toBe(429);
+    expect((await call("POST", "/v1/inbox/entries", { token: other, body: entry() })).status).toBe(201);
+    expect(pendingRows()).toBe(11);
+  });
+
   it("refuses new captures once 500 entries are queued", async () => {
     const insert = db.prepare("INSERT INTO inbox_entries (body, created_at) VALUES (?, ?)");
     for (let i = 0; i < 500; i++) insert.run(JSON.stringify(entry()), new Date().toISOString());
@@ -246,6 +255,12 @@ describe("mobile inbox Worker: hub pull, ack and status (17.1, 17.4)", () => {
     const all = (await (await call("GET", "/v1/inbox/pull?limit=9999", { token: HUB_TOKEN })).json()) as { entries: unknown[]; more: boolean };
     expect(all.entries).toHaveLength(3);
     expect(all.more).toBe(false);
+
+    const insert = db.prepare("INSERT INTO inbox_entries (body, created_at) VALUES (?, ?)");
+    for (let i = 0; i < 500; i++) insert.run(JSON.stringify(entry()), new Date().toISOString());
+    const capped = (await (await call("GET", "/v1/inbox/pull?limit=9999", { token: HUB_TOKEN })).json()) as { entries: unknown[]; more: boolean };
+    expect(capped.entries).toHaveLength(500);
+    expect(capped.more).toBe(true);
   });
 });
 
@@ -299,7 +314,9 @@ describe("mobile inbox Worker: responses match openapi.yaml", () => {
   it("requires exactly the fields InboxEntryInput lists as required", async () => {
     const required = documentedRequiredFields();
     expect(new Set(required)).toEqual(new Set(["scope", "kind", "title", "body", "capturedAt"]));
-    const minimal = Object.fromEntries(required.map((f) => [f, f === "capturedAt" ? "2026-12-01T12:00:00.000Z" : "x"]));
+    // Each value is valid for its schema type and enum (kind is one of the documented kinds).
+    const valid: Record<string, string> = { capturedAt: "2026-12-01T12:00:00.000Z", kind: "note", scope: "notes" };
+    const minimal = Object.fromEntries(required.map((f) => [f, valid[f] ?? "x"]));
     expect((await capture(minimal)).status).toBe(201);
     for (const field of required) {
       const { [field]: _omitted, ...rest } = minimal;

@@ -6,7 +6,7 @@
 | **Date** | 2026-12-19 |
 | **Layer** | L4 verification: maps every acceptance criterion to the tests that verify it |
 | **Owner** | A (agent-generated) by persona `test-architect`; the owner reviews coverage, not each case, at Gate 3 |
-| **Inputs** | Acceptance criteria in the current component PRDs ([PRD v8](../prd/PRD-v8.md) section 6.1 lists them); tests in `test/unit/` and `test/conformance/` |
+| **Inputs** | Acceptance criteria in the current component PRDs ([PRD v9](../prd/PRD-v9.md) section 6.1 lists them); tests in `test/unit/`, `test/conformance/` and `cloud/mobile-inbox-worker/test/` |
 | **Supersedes** | [v17](test-plan-v17.md). v18 adds the mobile inbox Worker tests from #145 to MI-AC-3: the Worker rejects a body over 16 KB (bytes, not characters) and a payload over 32 KB at the edge, storing none of them. MI-AC-3 stays Partial for #240. Every other row, status and count is carried over from v17 |
 | **Strategy** | [Spec v11](../spec/SPEC-v11.md) section 14 (test layers and tooling) |
 
