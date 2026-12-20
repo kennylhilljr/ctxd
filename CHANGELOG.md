@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: the mobile inbox excludes a sealed pool's scope ([#234](https://github.com/kennylhilljr/ctxd/issues/234))
+
+MI-AC-8 says sealed pools never touch the inbox, in either direction. A sealed pool's scope keeps a row in the main `scopes` table, and `exclusionReason` checked only `home` replication and `local-only` vendor policy, so an inbox entry naming one was written or held in the main database, and an allowlisted one had its brief published. The inbox pull now rejects such an entry with `INBOX_SCOPE_EXCLUDED` (detail `scope is in a sealed pool`), and brief publishing skips such a scope even when allowlisted. A scope counts as sealed when a pool with storage `sealed` grants it, the same test `isSealedScope` uses. [LLD: Mobile inbox v3](docs/lld/LLD-mobile-inbox-v3.md) 17.2 records the exclusion; [Test plan v33](docs/test/test-plan-v33.md) marks MI-AC-8 Covered.
+
 ### Fix: denied reads, searches, briefs and claims are recorded as rejections ([#235](https://github.com/kennylhilljr/ctxd/issues/235))
 
 PA-AC-1 says an access attempt outside the persona is refused and recorded as a rejection, but only writes and inbox pulls wrote a row to `rejections`. A get, search, brief or claim refused by access evaluation now writes one metadata-only row (client, scope, tool and `SCOPE_FORBIDDEN`, with no entry, detail or request text). The handlers record their own denials, once per scope per call, including any `ctxd://` path inside an unreadable scope; when a sealed store routes the call, the MCP check before dispatch records it instead, so a refusal is never counted twice. Responses do not change: a denied get or search still returns nothing, and a denied brief or claim still fails with `SCOPE_FORBIDDEN`. Root discovery, wildcard search and restricted related-entry placeholders filter silently, as before. [Test plan v32](docs/test/test-plan-v32.md) marks PA-AC-1 Covered.

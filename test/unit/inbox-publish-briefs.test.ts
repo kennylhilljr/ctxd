@@ -68,14 +68,26 @@ describe("runPublishBriefs", () => {
     expect(transport.publishedBriefs).toEqual([]);
   });
 
-  it("a sealed pool's scope is never even a candidate, since it never appears in the main scopes table", async () => {
-    // Sealed pool scopes live only inside the pool's own encrypted file (src/sealed/store.ts),
-    // never in the main database's `scopes` table, so loadScopeExclusionRow returns null for one
-    // -- the same "skip, don't crash" path as any other unknown or mistyped scope name.
+  it("skips an allowlisted scope name that does not exist", async () => {
+    // An unknown or mistyped scope name is skipped rather than crashing.
     const f = setup();
     const transport = new FakeInboxTransport();
     const flags = new Map([["mobile_inbox.publish_briefs", true]]);
-    const outcome = await runPublishBriefs(f.db, f.nodeId, f.humanId, ["sample-app", "not-a-real-sealed-scope"], transport, flags);
+    const outcome = await runPublishBriefs(f.db, f.nodeId, f.humanId, ["sample-app", "not-a-real-scope"], transport, flags);
     expect(outcome).toEqual({ published: 1, skipped: 1 });
+  });
+
+  // MI-AC-8
+  it("skips an allowlisted sealed pool's scope (MI-AC-8)", async () => {
+    const f = setup();
+    const sealedScopeId = newId();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(sealedScopeId, now());
+    f.db.prepare("INSERT INTO pools (pool_id, name, storage, sealed_file, created_at) VALUES ('pool-notes', 'pool-notes', 'sealed', 'pool-notes.db', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-notes', ?, 'read')").run(sealedScopeId);
+    const transport = new FakeInboxTransport();
+    const flags = new Map([["mobile_inbox.publish_briefs", true]]);
+    const outcome = await runPublishBriefs(f.db, f.nodeId, f.humanId, ["sample-app", "notes"], transport, flags);
+    expect(outcome).toEqual({ published: 1, skipped: 1 });
+    expect(transport.publishedBriefs.map((b) => b.scope)).toEqual(["sample-app"]);
   });
 });
