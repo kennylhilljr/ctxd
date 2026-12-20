@@ -7,7 +7,7 @@ import { appendAclEvent } from "../store/acl.js";
 import { openDatabase } from "../store/db.js";
 import { loadScopeByName } from "../store/snapshot.js";
 import { ensureImportClient } from "../skills/importSkills.js";
-import { importMarkdown } from "../mirror/markdown.js";
+import { importMarkdown, importPreflightWarnings } from "../mirror/markdown.js";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
 
 // The import client's propose grant is a temporary client_grant (Spec 10.5) that only needs to outlive this command.
@@ -31,6 +31,15 @@ export function run(argv: string[]): number {
        WHERE pg.scope_id = ? AND p.storage = 'sealed' LIMIT 1`,
     ).get(scope.id);
     if (sealed) throw new Error(`Import into sealed scope ${values.scope} is refused; use an unlocked sealed-aware write path.`);
+    // Sanitizer confirmation comes before any write, the import client and its grant included.
+    if (!values["dry-run"] && !values.yes) {
+      const warnings = importPreflightWarnings(dir);
+      if (warnings.length) {
+        for (const warning of warnings) console.log(`  warning ${warning}`);
+        console.error("ctxd import: sanitizer warnings require --yes after review; no database writes were made.");
+        return 1;
+      }
+    }
     const importId = values["dry-run"] ? resolveHumanWriteContext(db).clientId : ensureImportClient(db, node.node_id);
     const grant = db.prepare("SELECT expires_at FROM client_grants WHERE client_id = ? AND scope_id = ?").get(importId, scope.id) as { expires_at: string } | undefined;
     if (!values["dry-run"] && (!grant || !(Date.parse(grant.expires_at) > Date.now() + IMPORT_GRANT_MARGIN_MS))) {

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInit } from "../../src/cli/init.js";
 import { run as runScope } from "../../src/cli/scope.js";
 import { run as runImport } from "../../src/cli/import.js";
+import { resolveHumanWriteContext } from "../../src/cli/common.js";
+import { appendAclEvent } from "../../src/store/acl.js";
 import { openDatabase } from "../../src/store/db.js";
 
 // `ctxd import` end to end against a fresh data dir (issue #208): the import client's propose
@@ -64,12 +66,28 @@ describe("ctxd import CLI (issue #208)", () => {
   it("re-grants after the previous import grant expired", () => {
     const s = sandbox();
     expect(runImport(importArgs(s))).toBe(0);
-    inspect(s, (db, scopeId) => db.prepare("UPDATE client_grants SET expires_at = ? WHERE scope_id = ?").run(new Date(Date.now() - 3_600_000).toISOString(), scopeId));
+    // Expire the grant through an acl event, as the event log is the source of truth (ADR 0002).
+    inspect(s, (db, scopeId) => {
+      const { client_id } = db.prepare("SELECT client_id FROM clients WHERE name = 'import'").get() as { client_id: string };
+      const human = resolveHumanWriteContext(db);
+      appendAclEvent(human, client_id, { action: "client_grant", scope_id: scopeId, level: "propose", expires_at: new Date(Date.now() - 3_600_000).toISOString(), granted_by: human.clientId });
+    });
+    expect(Date.parse(grants(s)[0]!.expires_at)).toBeLessThan(Date.now());
     writeFileSync(join(s.notesDir, "gamma.md"), "# Gamma\n\nThird note.\n");
     expect(runImport(importArgs(s))).toBe(0);
     const gamma = inspect(s, (db, scopeId) => db.prepare("SELECT status FROM entries WHERE scope_id = ? AND title = 'Gamma'").get(scopeId));
     expect(gamma).toEqual({ status: "proposed" });
     expect(Date.parse(grants(s)[0]!.expires_at)).toBeGreaterThan(Date.now());
+  });
+
+  it("writes no import client or grant when sanitizer warnings need --yes", () => {
+    const s = sandbox();
+    writeFileSync(join(s.notesDir, "delta.md"), "# Delta\n\nHidden\u200b marker.\n");
+    expect(runImport(importArgs(s))).toBe(1);
+    expect(grants(s)).toHaveLength(0);
+    expect(inspect(s, (db) => db.prepare("SELECT 1 FROM clients WHERE name = 'import'").get())).toBeUndefined();
+    expect(runImport(importArgs(s, "--yes"))).toBe(0);
+    expect(grants(s)).toHaveLength(1);
   });
 
   it("--dry-run writes no grant", () => {
