@@ -23,28 +23,45 @@ const CLIENT_TOKEN = "client-token-for-tests";
 const HUB_TOKEN = "hub-token-for-tests";
 const BASE = "https://inbox.example.test";
 
-/** Just enough of D1's prepared-statement API (bind, run, all, first) over better-sqlite3. */
+/**
+ * Just enough of D1's API (prepare with bind, run, all, first; and batch) over better-sqlite3. Every
+ * call first yields a macrotask, standing in for D1's network round trip, so concurrent requests
+ * interleave between statements as they do on D1; batch runs its statements in one SQLite
+ * transaction, as D1 does, so a throwing statement rolls back the others.
+ */
+const roundTrip = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 function d1(db: Database.Database) {
   return {
     prepare(query: string) {
       const stmt = db.prepare(query);
       let params: unknown[] = [];
       const bound = {
+        exec() {
+          return { results: stmt.reader ? stmt.all(...params) : (stmt.run(...params), []) };
+        },
         bind(...values: unknown[]) {
           params = values;
           return bound;
         },
         async run() {
+          await roundTrip();
           return stmt.run(...params);
         },
         async all<T>() {
+          await roundTrip();
           return { results: stmt.all(...params) as T[] };
         },
         async first<T>() {
+          await roundTrip();
           return ((stmt.reader ? stmt.get(...params) : (stmt.run(...params), undefined)) ?? null) as T | null;
         },
       };
       return bound;
+    },
+    async batch(statements: Array<{ exec(): { results: unknown[] } }>) {
+      await roundTrip();
+      return db.transaction(() => statements.map((s) => s.exec()))();
     },
   };
 }
@@ -212,6 +229,76 @@ describe("mobile inbox Worker: capture bounds (MI-5, MI-AC-3)", () => {
     for (let i = 0; i < 500; i++) insert.run(JSON.stringify(entry()), new Date().toISOString());
     expect((await capture()).status).toBe(429);
     expect(pendingRows()).toBe(500);
+  });
+});
+
+describe("mobile inbox Worker: atomic admission under concurrent captures (17.4, #245)", () => {
+  const counter = (): number | undefined => (db.prepare("SELECT count FROM rate_limits").get() as { count: number } | undefined)?.count;
+  const statuses = async (responses: Array<Promise<Response>>): Promise<number[]> => (await Promise.all(responses)).map((r) => r.status);
+  const seedQueue = (n: number) => {
+    const insert = db.prepare("INSERT INTO inbox_entries (body, created_at) VALUES (?, ?)");
+    for (let i = 0; i < n; i++) insert.run(JSON.stringify(entry()), new Date().toISOString());
+  };
+  const addClient = (token: string) =>
+    db.prepare("INSERT INTO tokens (token_hash, role, label, created_at) VALUES (?, ?, ?, ?)").run(sha256(token), "client", token, new Date().toISOString());
+
+  it("admits exactly 10 of 30 concurrent captures from one token, and counts only those", async () => {
+    const results = await statuses(Array.from({ length: 30 }, (_, i) => capture(entry({ title: `n${i}` }))));
+    expect(results.filter((s) => s === 201)).toHaveLength(10);
+    expect(results.filter((s) => s === 429)).toHaveLength(20);
+    expect(pendingRows()).toBe(10);
+    expect(counter()).toBe(10);
+  });
+
+  it("admits exactly one of many concurrent captures into a queue with one free slot, charging no quota to the losers", async () => {
+    seedQueue(499);
+    const tokens = Array.from({ length: 8 }, (_, i) => `racer-token-${i}`);
+    tokens.forEach(addClient);
+    const responses = await Promise.all(tokens.map((t) => call("POST", "/v1/inbox/entries", { token: t, body: entry() })));
+    expect(responses.filter((r) => r.status === 201)).toHaveLength(1);
+    const losers = responses.filter((r) => r.status === 429);
+    expect(losers).toHaveLength(7);
+    for (const r of losers) expect(await r.text()).toBe("inbox full");
+    expect(pendingRows()).toBe(500);
+    expect((db.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM rate_limits").get() as { n: number }).n).toBe(1);
+  });
+
+  it("says rate limited, not inbox full, when the token is over its limit", async () => {
+    for (let i = 0; i < 10; i++) await capture();
+    const res = await capture();
+    expect(res.status).toBe(429);
+    expect(await res.text()).toBe("rate limited");
+  });
+
+  it("returns ids that match the stored rows", async () => {
+    const responses = await Promise.all(Array.from({ length: 5 }, (_, i) => capture(entry({ title: `n${i}` }))));
+    const ids = await Promise.all(responses.map(async (r) => ((await r.json()) as { id: string }).id));
+    const stored = (db.prepare("SELECT id FROM inbox_entries ORDER BY id").all() as Array<{ id: number }>).map((r) => String(r.id));
+    expect(new Set(ids)).toEqual(new Set(stored));
+  });
+
+  it("acking entries frees queue room but does not reset the token's minute quota", async () => {
+    seedQueue(490);
+    for (let i = 0; i < 10; i++) expect((await capture()).status).toBe(201);
+    expect(pendingRows()).toBe(500);
+    db.prepare("DELETE FROM inbox_entries").run();
+    expect((await capture()).status).toBe(429);
+    const other = "after-ack-client-token";
+    addClient(other);
+    expect((await call("POST", "/v1/inbox/entries", { token: other, body: entry() })).status).toBe(201);
+  });
+
+  it("rolls back the stored entry when the counter write fails, and never answers 201", async () => {
+    db.exec("CREATE TRIGGER fail_counter BEFORE INSERT ON rate_limits BEGIN SELECT RAISE(ABORT, 'injected'); END");
+    await expect(capture()).rejects.toThrow("injected");
+    expect(pendingRows()).toBe(0);
+    expect(counter()).toBeUndefined();
+  });
+
+  it("rejected requests (bad shape, wrong token) leave storage unchanged", async () => {
+    await statuses([capture({ nope: true }), capture(entry(), HUB_TOKEN), capture(entry(), "unknown")]);
+    expect(pendingRows()).toBe(0);
+    expect(counter()).toBeUndefined();
   });
 });
 

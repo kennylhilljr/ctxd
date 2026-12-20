@@ -21,6 +21,8 @@ interface D1PreparedStatement {
 }
 interface D1Database {
   prepare(query: string): D1PreparedStatement;
+  /** Runs the statements in order as one transaction: all commit or, if any throws, all roll back. */
+  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
 }
 interface Env {
   DB: D1Database;
@@ -79,15 +81,24 @@ async function handleCapture(request: Request, env: Env, tokenHash: string): Pro
   if (!validEntryShape(entry)) return new Response("invalid entry shape", { status: 400 });
   if (new TextEncoder().encode(entry.body as string).length > MAX_BODY_BYTES) return new Response("body too large", { status: 413 });
 
-  const depth = await env.DB.prepare("SELECT COUNT(*) AS n FROM inbox_entries").first<{ n: number }>();
-  if ((depth?.n ?? 0) >= MAX_QUEUE_DEPTH) return new Response("inbox full", { status: 429 });
-
-  await env.DB.prepare("INSERT INTO rate_limits (token_hash, window_start, count) VALUES (?, ?, 1) ON CONFLICT (token_hash, window_start) DO UPDATE SET count = count + 1").bind(
-    tokenHash,
-    nowMinute,
-  ).run();
-  const result = await env.DB.prepare("INSERT INTO inbox_entries (body, created_at) VALUES (?, ?) RETURNING id").bind(raw, new Date().toISOString()).first<{ id: number }>();
-  return json({ id: String(result?.id) }, 201);
+  // Admission is one D1 batch (a single transaction), so concurrent captures cannot all see room
+  // before any of them writes (#245): the insert re-checks both bounds itself, and the counter only
+  // moves when that insert added a row. The read above is an early rejection, never the authority.
+  const [snapshot, inserted] = await env.DB.batch<Record<string, number>>([
+    env.DB.prepare(
+      "SELECT (SELECT COUNT(*) FROM inbox_entries) AS depth, COALESCE((SELECT count FROM rate_limits WHERE token_hash = ? AND window_start = ?), 0) AS used",
+    ).bind(tokenHash, nowMinute),
+    env.DB.prepare(
+      "INSERT INTO inbox_entries (body, created_at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM inbox_entries) < ? AND COALESCE((SELECT count FROM rate_limits WHERE token_hash = ? AND window_start = ?), 0) < ? RETURNING id",
+    ).bind(raw, new Date().toISOString(), MAX_QUEUE_DEPTH, tokenHash, nowMinute, RATE_LIMIT_PER_MINUTE),
+    env.DB.prepare(
+      "INSERT INTO rate_limits (token_hash, window_start, count) SELECT ?, ?, 1 WHERE changes() = 1 ON CONFLICT (token_hash, window_start) DO UPDATE SET count = count + 1",
+    ).bind(tokenHash, nowMinute),
+  ]);
+  const id = inserted?.results[0]?.id;
+  if (id !== undefined) return json({ id: String(id) }, 201);
+  const before = snapshot?.results[0];
+  return new Response((before?.used ?? 0) >= RATE_LIMIT_PER_MINUTE ? "rate limited" : "inbox full", { status: 429 });
 }
 
 interface InboxEntryRow {
