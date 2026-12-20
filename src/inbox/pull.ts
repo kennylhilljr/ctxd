@@ -76,7 +76,9 @@ function applyOneInboxEntry(ctx: WriteContext, inboxEntryId: string, raw: unknow
   }
   const entry = parsed.data;
 
-  const payloadBytes = Buffer.byteLength(JSON.stringify(entry), "utf8");
+  // Measure the payload as delivered, not parsed.data: the schema strips unknown fields, so a
+  // capture padded past 32 KB with one would otherwise pass the bound (MI-AC-3).
+  const payloadBytes = Buffer.byteLength(JSON.stringify(raw), "utf8");
   const bodyBytes = Buffer.byteLength(entry.body, "utf8");
   if (payloadBytes > INBOX_MAX_PAYLOAD_BYTES || bodyBytes > INBOX_MAX_BODY_BYTES) {
     recordRejection(db, { clientId: ctx.clientId, tool: "inbox_pull", code: "INBOX_PAYLOAD_TOO_LARGE", detail: `payload ${payloadBytes}B, body ${bodyBytes}B` });

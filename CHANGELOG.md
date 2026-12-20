@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: the inbox payload bound counts unknown fields ([#240](https://github.com/kennylhilljr/ctxd/issues/240))
+
+MI-AC-3 says an inbox entry over 32 KB of payload is rejected without being stored. The pull measured the payload after schema parsing, and the entry schema strips unknown fields, so a capture padded past 32 KB with an unknown field was accepted and stored. The pull now measures the payload as delivered, in UTF-8 bytes, and rejects such an entry with `INBOX_PAYLOAD_TOO_LARGE`; a payload of exactly 32 KB is still accepted. [Test plan v37](docs/test/test-plan-v37.md) marks MI-AC-3 Covered.
+
 ### Fix: a held write rejected for a secret keeps its rejection row ([#238](https://github.com/kennylhilljr/ctxd/issues/238))
 
 TS-16 and [LLD: Write path v1](docs/lld/LLD-write-path-v1.md) section 6 say every refused write adds a metadata-only `rejections` row, and TS-AC-2 says the secret value is stored nowhere. An agent write to a scope outside its persona is held, and the held path runs the write inside one transaction; when the write was rejected there (a secret, a missing body or purged content), the rollback removed the rejection row along with the holding scope, so the caller got the error but nothing was recorded. The held path now records that rejection again after the rollback, against the scope the client asked for, with the same code and metadata only. Direct writes are unchanged. [Test plan v36](docs/test/test-plan-v36.md) adds the regression test to TS-AC-2.
