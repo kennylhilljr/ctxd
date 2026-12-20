@@ -381,3 +381,143 @@ describe("assembleBriefParts (SPEC 11.1 priorities, BS-AC-5)", () => {
     expect(f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(created.id)).toBeUndefined();
   });
 });
+
+describe("brief claim overlaps (CL-AC-1 brief clause, CL-10)", () => {
+  interface OverlapFixture extends Fixture {
+    agentBId: string;
+    taskA: string;
+    taskB: string;
+  }
+
+  function agentCtx(f: Fixture, agentBId: string): WriteContext {
+    return { db: f.db, clock: f.clock, nodeId: f.nodeId, clientId: agentBId, assumedPools: ["pool-dev"] };
+  }
+
+  function overlapSetup(): OverlapFixture {
+    const f = setup();
+    const agentBId = newId();
+    f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'agent-b', 'openai', ?, ?, ?)").run(
+      agentBId,
+      f.nodeId,
+      newId(),
+      now(),
+    );
+    f.db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-dev', 'pool-dev', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-dev', ?)").run(`client:${agentBId}`);
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'write')").run(f.notesScopeId);
+    const a = handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Task A", paths: ["src/foo/*.ts"], ttl_minutes: 120 }) as {
+      lease: { task_id: string };
+    };
+    const b = handleClaim(agentCtx(f, agentBId), { scope: "notes", action: "claim", title: "Task B", paths: ["src/foo/bar.ts"], ttl_minutes: 120 }) as {
+      lease: { task_id: string; state: string };
+      overlaps: unknown[];
+    };
+    expect(b.lease.state).toBe("active");
+    expect(b.overlaps).toHaveLength(1);
+    return { ...f, agentBId, taskA: a.lease.task_id, taskB: b.lease.task_id };
+  }
+
+  const overlapNotices = (notices: string[]) => notices.filter((n) => n.startsWith("Overlapping claims: "));
+
+  it("CL-AC-1: the next brief shows the overlap as a notice and on each claim line (CL-10)", () => {
+    const f = overlapSetup();
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string; notices: string[] };
+    const found = overlapNotices(out.notices);
+    expect(found).toHaveLength(1);
+    const notice = found[0]!;
+    for (const s of ["Task A", "Task B", "human", "agent-b", "(policy warn)"]) expect(notice).toContain(s);
+    expect(notice.includes("src/foo/*.ts vs src/foo/bar.ts") || notice.includes("src/foo/bar.ts vs src/foo/*.ts")).toBe(true);
+    expect(out.brief).toContain('- claimed by human: Task A (<1d, writes: src/foo/*.ts; overlaps "Task B" (agent-b))');
+    expect(out.brief).toContain('- claimed by agent-b: Task B (<1d, writes: src/foo/bar.ts; overlaps "Task A" (human))');
+  });
+
+  it("CL-AC-1: assembleBriefParts (the SessionStart hook's path) carries the same overlap notice", () => {
+    const f = overlapSetup();
+    const full = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { notices: string[] };
+    const parts = assembleBriefParts(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" });
+    expect(overlapNotices(parts.notices)).toEqual(overlapNotices(full.notices));
+    expect(overlapNotices(parts.notices)).toHaveLength(1);
+  });
+
+  it("CL-10: a claim without paths shows write intent as unknown and no overlaps", () => {
+    const f = setup();
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Untargeted", ttl_minutes: 120 });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    expect(out.brief).toContain("- claimed by human: Untargeted (<1d, writes: unknown)");
+    expect(out.brief).not.toContain("overlaps");
+  });
+
+  it("CL-10: once one side releases, the overlap leaves the brief", () => {
+    const f = overlapSetup();
+    handleClaim(agentCtx(f, f.agentBId), { scope: "notes", action: "release", task_id: f.taskB, ttl_minutes: 120 });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string; notices: string[] };
+    expect(overlapNotices(out.notices)).toEqual([]);
+    expect(out.brief).toContain("- claimed by human: Task A (<1d, writes: src/foo/*.ts)");
+    expect(out.brief).not.toContain("overlaps");
+  });
+
+  it("CL-10: shows an overlap whose row was detected at an HLC older than either current claim (replicated, skewed)", () => {
+    const f = overlapSetup();
+    f.db.prepare("UPDATE claim_overlaps SET detected_hlc = ?").run(encodeHlc({ physical: 1, counter: 0, node: f.nodeId }));
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string; notices: string[] };
+    expect(overlapNotices(out.notices)).toHaveLength(1);
+    expect(out.brief).toContain('overlaps "Task B" (agent-b)');
+  });
+
+  it("CL-10: a claim with many long patterns is bounded and does not hide later claims", () => {
+    const f = setup();
+    const long = Array.from({ length: 20 }, (_, i) => `src/${"x".repeat(200)}${i}/*.ts`);
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Wide", paths: long, ttl_minutes: 120 });
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Narrow", paths: ["docs/a.md"], ttl_minutes: 120 });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    const wide = out.brief.split("\n").find((l) => l.startsWith("- claimed by human: Wide"));
+    expect(wide).toBeDefined();
+    expect(wide!.length).toBeLessThan(400);
+    expect(wide).toContain(", ...)");
+    expect(out.brief).toContain("- claimed by human: Narrow (<1d, writes: docs/a.md)");
+  });
+
+  it("CL-10: a micro brief keeps later claims after one with a long title and paths", () => {
+    const f = setup();
+    const long = Array.from({ length: 5 }, (_, i) => `src/${"y".repeat(100)}${i}/*.ts`);
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "T".repeat(200), paths: long, ttl_minutes: 120 });
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Narrow", paths: ["docs/a.md"], ttl_minutes: 120 });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "micro" }) as { brief: string };
+    expect(out.brief).toMatch(/- claimed by human: T+… \(<1d, writes: src\//);
+    expect(out.brief).toContain("- claimed by human: Narrow (<1d, writes: docs/a.md)");
+  });
+
+  it("CL-10: two maximal micro claim lines both fit the section budget", () => {
+    const f = setup();
+    const long = Array.from({ length: 5 }, (_, i) => `src/${"y".repeat(100)}${i}/*.ts`);
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "A".repeat(200), paths: long, ttl_minutes: 120 });
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "B".repeat(200), paths: long, ttl_minutes: 120 });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "micro" }) as { brief: string };
+    expect(out.brief).toContain("- claimed by human: AAAA");
+    expect(out.brief).toContain("- claimed by human: BBBB");
+    expect(out.brief).not.toContain("(more:");
+    // Both claims share their paths, so each line must keep its overlap tail even when cut.
+    expect(out.brief.split("\n").filter((l) => l.startsWith("- claimed by human:") && l.endsWith("; overlaps 1)"))).toHaveLength(2);
+  });
+
+  it("CL-10: more than three overlapping pairs collapse into a count notice", () => {
+    const f = setup();
+    for (const t of ["P1", "P2", "P3", "P4"]) {
+      handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: t, paths: ["src/shared.ts"], ttl_minutes: 120 });
+    }
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { notices: string[] };
+    const found = overlapNotices(out.notices);
+    expect(found).toHaveLength(4);
+    expect(found[3]).toBe("Overlapping claims: 3 more overlapping pairs not shown.");
+  });
+
+  it("CL-10: a reclaim with paths that no longer overlap drops the stale overlap row", () => {
+    const f = overlapSetup();
+    handleClaim(agentCtx(f, f.agentBId), { scope: "notes", action: "release", task_id: f.taskB, ttl_minutes: 120 });
+    handleClaim(agentCtx(f, f.agentBId), { scope: "notes", action: "claim", task_id: f.taskB, paths: ["docs/*.md"], ttl_minutes: 120 });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string; notices: string[] };
+    expect(overlapNotices(out.notices)).toEqual([]);
+    expect(out.brief).toContain("- claimed by agent-b: Task B (<1d, writes: docs/*.md)");
+    expect(out.brief).not.toContain("overlaps");
+  });
+});

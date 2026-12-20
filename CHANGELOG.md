@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: briefs show claim overlaps, age and write intent ([#218](https://github.com/kennylhilljr/ctxd/issues/218))
+
+The brief listed each open claim as `- claimed by <client>: <title>` and never mentioned an overlap, so CL-AC-1's "and in the next brief" clause and CL-10 were not built. The Notices section now carries one line per active overlapping pair from `claim_overlaps` (both leases active and not suspended, and each pair re-checked against both claims' current paths so a row left over from an earlier claim is skipped), naming both holders and tasks, the overlapping patterns and the scope's intent policy. Each open claim line now shows its age, its write intent (`unknown` when the claim gave no paths, `none` for an empty list) and the claims it overlaps, each list cut to three items and each pattern or title to 80 characters and each claim line to half the section budget (cutting the head, never the overlaps), so one wide claim can't hide the rest. More than three overlapping pairs collapse into one count notice. The SessionStart hook gets the same notices through `assembleBriefParts`. [Test plan v28](docs/test/test-plan-v28.md) marks CL-AC-1 Covered.
+
 ### Fix: `ctxd journal --day` names each commit and session ([#217](https://github.com/kennylhilljr/ctxd/issues/217))
 
 The day view prints each entry's summary, and the hooks' mechanical journal entries had none, so a commit printed as its first changed file (cut at the first `.`, or `(no file list)` for a root commit) and an ended session as `Client: <client>`. PostToolUse now sets a commit entry's summary to the commit subject, and SessionEnd sets `Session ended: <client>, <n> min, <count> changed files`, with `duration unknown` or `changed files unknown` when that metadata is missing. Entries written before this change keep their stored summary. [LLD: Hooks v2](docs/lld/LLD-hooks-v2.md) 9.2 records the format; [Test plan v27](docs/test/test-plan-v27.md) marks MJ-AC-2 Covered.
