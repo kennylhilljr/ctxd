@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd history` shows the machine and prior value ([#224](https://github.com/kennylhilljr/ctxd/issues/224))
+
+KM-AC-3 says `ctxd history` shows every change to an entry with its author, machine and prior value, but each line named only the author. Every event already stores the node it came from (`origin_node`) and the changed part's prior value (`prev`); each history line now adds `on <machine>` (the local node's name, or for a synced change the name of the peer bound to that node) and ends with `was <prior value>`. A create shows `was (none)`, and a purged entry's earlier events still show only `(purged)`, with no prior value. Three KM-AC-3 tests cover a create, an update from a second node, a status change, a synced peer's machine and a purged entry, and [test plan v30](docs/test/test-plan-v30.md) marks KM-AC-3 Covered.
+
 ### Fix: `ctxd tree` prints folder summaries and accepts `-L` ([#230](https://github.com/kennylhilljr/ctxd/issues/230))
 
 FS-AC-1 says `ctxd tree ctxd://_me -L 2` shows the preference, convention, lesson, skill and journal folders with their one-line summaries, and the CLI reference lists `tree <path> [-L <n>]`. `ctxd tree` printed paths only and parsed only `--depth`, so `-L` failed as an unknown option. Each child line now carries its summary (as `ctxd ls` prints it), and `-L` is the short spelling of `--depth`; both reject anything but a non-negative integer. [Test plan v29](docs/test/test-plan-v29.md) moves FS-AC-1 to Covered.

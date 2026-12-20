@@ -10,6 +10,7 @@ import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { printBrief } from "../../src/cli/brief.js";
 import { printHistory } from "../../src/cli/history.js";
 import { setEntryStatus } from "../../src/store/tidy.js";
+import { purgeEntry } from "../../src/store/purge.js";
 import { printShow } from "../../src/cli/show.js";
 import { printStats } from "../../src/cli/stats.js";
 import { printLs } from "../../src/cli/ls.js";
@@ -85,13 +86,15 @@ describe("ctxd history (CLI)", () => {
     expect(lines[1]).toContain("update");
   });
 
-  // KM-AC-3 (every change, with its author). The machine and prior value columns are not built yet; see the test plan's KM-AC-3 row.
-  it("KM-AC-3: shows every change to an entry, each with its author", () => {
+  // KM-AC-3
+  it("KM-AC-3: shows every change to an entry with its author, machine and prior value", () => {
     const f = setup();
+    const node2 = newId();
+    f.db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'mini', 'home', ?)").run(node2, now());
     const agentId = newId();
     f.db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'codex@laptop', 'openai', ?, ?, ?)").run(
       agentId,
-      f.nodeId,
+      node2,
       newId(),
       now(),
     );
@@ -99,21 +102,79 @@ describe("ctxd history (CLI)", () => {
     f.db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-dev', 'pool-dev', ?)").run(now());
     f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-dev', ?)").run(`client:${agentId}`);
     f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'write')").run(notes.scope_id);
-    const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "N", body: "v1", request_id: newId() } as never);
+    const longBody = `${"v1 ".repeat(60)}end-of-v1`;
+    const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "N", body: longBody, request_id: newId() } as never);
     if ("held" in created) throw new Error("unexpected hold");
-    const updated = writeEntry(writeCtx(f, agentId), { scope: "notes", kind: "note", title: "N2", body: "v2", id: created.id, expected_rev: created.rev, request_id: newId() } as never);
+    const startStatus = (f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string }).status;
+    const createHlc = (f.db.prepare("SELECT hlc FROM events WHERE entry_id = ? AND op = 'create'").get(created.id) as { hlc: string }).hlc;
+    const clock2 = new HlcClock(node2);
+    clock2.receive(createHlc);
+    const updated = writeEntry({ db: f.db, clock: clock2, nodeId: node2, clientId: agentId }, {
+      scope: "notes",
+      kind: "note",
+      title: "N2",
+      body: "v2",
+      id: created.id,
+      expected_rev: created.rev,
+      request_id: newId(),
+    } as never);
     if ("held" in updated) throw new Error("unexpected hold");
+    const updateHlc = (f.db.prepare("SELECT hlc FROM events WHERE entry_id = ? AND op = 'update'").get(created.id) as { hlc: string }).hlc;
+    f.clock.receive(updateHlc);
     setEntryStatus(writeCtx(f, f.humanId), created.ref, "archived");
 
     printHistory(f.db, created.ref);
     const events = f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE entry_id = ?").get(created.id) as { n: number };
     expect(lines).toHaveLength(events.n);
     expect(lines).toHaveLength(3);
-    expect(lines[0]).toMatch(/create .* by human /);
-    expect(lines[1]).toMatch(/update .* by codex@laptop /);
+    const prior = (line: string): string => line.slice(line.indexOf("  was ") + 2);
+    expect(lines[0]).toMatch(/create .* by human .* on air /);
+    expect(prior(lines[0])).toBe("was (none)");
+    expect(lines[1]).toMatch(/update .* by codex@laptop .* on mini /);
     expect(lines[1]).toContain('"title":"N2"');
-    expect(lines[2]).toMatch(/status .* by human /);
+    expect(prior(lines[1])).toMatch(/^was \{/);
+    expect(prior(lines[1])).toContain('"title":"N"');
+    expect(prior(lines[1])).toContain(`"body":"${longBody}"`); // the whole prior value, not a truncated one
+    expect(lines[2]).toMatch(/status .* by human .* on air /);
     expect(lines[2]).toContain('"status":"archived"');
+    expect(prior(lines[2])).toBe(`was {"status":"${startStatus}"}`);
+  });
+
+  // KM-AC-3: a synced machine is known only as a peer bound to its node id, never as a nodes row.
+  it("KM-AC-3: names a synced machine by its peer name, and falls back to the node id when unknown", () => {
+    const f = setup();
+    const peerNode = newId();
+    f.db.prepare(
+      "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id) VALUES (?, 'laptop', 'https://laptop.example/ctxd-sync', 'roaming', ?, ?, ?)",
+    ).run(newId(), newId(), now(), peerNode);
+    const unknownNode = newId();
+    const created = writeEntry({ ...writeCtx(f, f.humanId), nodeId: peerNode }, { scope: "notes", kind: "note", title: "N", body: "v1", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    writeEntry({ ...writeCtx(f, f.humanId), nodeId: unknownNode }, { scope: "notes", kind: "note", title: "N2", id: created.id, expected_rev: created.rev, request_id: newId() } as never);
+
+    printHistory(f.db, created.ref);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/create .* on laptop /);
+    expect(lines[1]).toContain(` on ${unknownNode} `);
+  });
+
+  // KM-AC-3
+  it("KM-AC-3: a purged entry's earlier events show (purged) with no prior value", () => {
+    const f = setup();
+    const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "Secret plan", body: "v1", request_id: newId() } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "Secret plan 2", body: "v2", id: created.id, expected_rev: created.rev, request_id: newId() } as never);
+    purgeEntry(writeCtx(f, f.humanId), created.ref, "test");
+
+    lines.length = 0;
+    printHistory(f.db, created.ref);
+    const content = lines.filter((l) => /^\S+\s+(create|update)\s/.test(l));
+    expect(content).toHaveLength(2);
+    for (const l of content) {
+      expect(l.endsWith("(purged)")).toBe(true);
+      expect(l).not.toContain("was ");
+    }
+    expect(lines.join("\n")).not.toContain("Secret plan");
   });
 });
 
