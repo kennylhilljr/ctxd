@@ -74,6 +74,21 @@ export interface RejectionSummary {
   count: number;
 }
 
+export interface OpenFlag {
+  problem: string;
+  reason: string;
+  flagged_by: string;
+  at: string;
+}
+
+/** An entry with open flags or in `flagged` status (CH-3), with every open flag on it. */
+export interface FlaggedEntry {
+  ref: string;
+  kind: string;
+  title: string;
+  flags: OpenFlag[];
+}
+
 export interface ReviewReport {
   proposed: ReviewItem[];
   conflicted: ReviewItem[];
@@ -86,6 +101,8 @@ export interface ReviewReport {
   archive_requests: { path: string; ref: string; at: string }[];
   /** Open access requests (PA-14), decided with `ctxd hold decide`. */
   access_requests: AccessRequestView[];
+  /** Entries with open flags and each flag's problem, reason, author and time (CH-3, CH-AC-1). */
+  flagged: FlaggedEntry[];
 }
 
 function mirrorConflicts(db: Database.Database): ReviewReport["mirror_conflicts"] {
@@ -122,6 +139,35 @@ function itemsByStatus(db: Database.Database, status: string): ReviewItem[] {
     title: r.title,
     created_by: loadClientName(db, r.created_by),
     at: r.created_hlc,
+  }));
+}
+
+/**
+ * Every entry with an open flag or still in `flagged` status, in entry_id order, open flags oldest
+ * first. An edit closes the open flags but keeps the status (#284), so such an entry is listed with
+ * no flags until it is unflagged. Read only.
+ */
+function flaggedEntries(db: Database.Database): FlaggedEntry[] {
+  const entries = db
+    .prepare(
+      `SELECT entry_id, scope_id, kind, title FROM entries
+       WHERE status = 'flagged' OR entry_id IN (SELECT entry_id FROM flags WHERE resolved IS NULL)
+       ORDER BY entry_id`,
+    )
+    .all() as { entry_id: string; scope_id: string; kind: string; title: string }[];
+  const openFlags = db.prepare(
+    "SELECT problem, reason, flagged_by, flagged_hlc FROM flags WHERE entry_id = ? AND resolved IS NULL ORDER BY flagged_hlc, flag_id",
+  );
+  return entries.map((e) => ({
+    ref: entryRef(db, e.scope_id, e.entry_id),
+    kind: e.kind,
+    title: e.title,
+    flags: (openFlags.all(e.entry_id) as { problem: string; reason: string; flagged_by: string; flagged_hlc: string }[]).map((f) => ({
+      problem: f.problem,
+      reason: f.reason,
+      flagged_by: loadClientName(db, f.flagged_by),
+      at: f.flagged_hlc,
+    })),
   }));
 }
 
@@ -222,6 +268,7 @@ export function buildReviewReport(db: Database.Database, rejectionWindowDays = 7
     mirror_conflicts: mirrorConflicts(db),
     archive_requests: archiveRequests(db),
     access_requests: listAccessRequests(db),
+    flagged: flaggedEntries(db),
   };
 }
 

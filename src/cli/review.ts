@@ -16,8 +16,23 @@ import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
 import { scheduleSkillSync } from "../skills/sync.js";
 import { formatRequest } from "./hold.js";
+import { stripInvisible } from "../security/redact.js";
 
-function printReport(report: ReviewReport): void {
+/** How to resolve a flag with the mechanisms that exist today (CH-3); review itself only reports. */
+export const FLAG_ACTIONS = [
+  "unflag: ctxd flag <ref> --unflag",
+  "edit: update the entry with context_write or its Markdown mirror file, then unflag it to restore its status (decisions, journal, handoff and pointer entries are immutable)",
+  "supersede: write a new decision with context_write and supersedes: <ref>",
+  "archive: delete the entry's Markdown mirror file, run ctxd mirror sync to file the archive request, then ctxd archive-request confirm <ref> --yes",
+  "purge: ctxd purge <ref> --reason <text> (previews; add --yes to erase)",
+];
+
+/** Agent-written text on one line: line breaks become spaces and the shared sanitizer drops control, zero-width and bidi characters, so the text cannot forge review lines or reach the terminal. */
+function oneLine(text: string): string {
+  return stripInvisible(text.replace(/[\t\n\r\u0085\u2028\u2029]+/g, " "));
+}
+
+export function printReport(report: ReviewReport): void {
   const counts = [
     `${report.proposed.length} proposed`,
     `${report.conflicted.length} conflicted`,
@@ -28,6 +43,7 @@ function printReport(report: ReviewReport): void {
     `${report.mirror_conflicts.length} mirror conflict(s)`,
     `${report.archive_requests.length} archive request(s)`,
     `${report.access_requests.length} access request(s)`,
+    `${report.flagged.length} flagged`,
   ].join(", ");
   console.log(`ctxd review: ${counts}`);
 
@@ -62,6 +78,16 @@ function printReport(report: ReviewReport): void {
   if (report.access_requests.length) {
     console.log("\nAccess requests (ctxd hold decide <request> allow|grant|pool|deny):");
     for (const r of report.access_requests) console.log(formatRequest(r));
+  }
+  if (report.flagged.length) {
+    console.log("\nFlagged:");
+    for (const item of report.flagged) {
+      console.log(`  ${item.ref}  [${item.kind}] ${oneLine(item.title)}`);
+      for (const f of item.flags) console.log(`    ${oneLine(f.problem)}: ${oneLine(f.reason)} (${oneLine(f.flagged_by)}, ${f.at})`);
+      if (!item.flags.length) console.log("    no open flags (closed by an edit); unflag to restore its status");
+    }
+    console.log("  Resolve with:");
+    for (const action of FLAG_ACTIONS) console.log(`    ${action}`);
   }
   if (report.mirror_conflicts.length) {
     console.log("\nMirror conflicts:");
