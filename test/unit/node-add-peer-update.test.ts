@@ -157,7 +157,7 @@ describe("add-peer changes an existing peer's url (#195)", () => {
     expect(row(f.db, "node-b").url).toBe(OLD);
   });
 
-  it("a keychain write failure leaves the url unchanged (RP-AC-15)", () => {
+  it("a keychain write failure leaves the url unchanged", () => {
     const f = fixture();
     expect(addPeer(f.db, "node-b", OLD, { role: "home", insecureUnbound: true, keychain: fakeKeychain().opts }, f.configPath)).toBe(0);
     const before = row(f.db, "node-b");
@@ -165,9 +165,25 @@ describe("add-peer changes an existing peer's url (#195)", () => {
     expect(row(f.db, "node-b")).toEqual(before);
   });
 
+  it("a revoke that lands mid-call leaves the row and the keychain untouched", () => {
+    const f = fixture();
+    const keychain = fakeKeychain();
+    expect(addPeer(f.db, "node-b", OLD, { role: "home", insecureUnbound: true, keychain: keychain.opts }, f.configPath)).toBe(0);
+    // Revoke the row from inside the keychain write, after add-peer has checked revoked_at.
+    const racing = { exec: (args: readonly string[], secret?: string): string => {
+      if (args[0] === "add-generic-password") f.db.prepare("UPDATE peers SET revoked_at = '2026-01-01T00:00:00Z' WHERE name = 'node-b'").run();
+      return keychain.opts.exec!(args, secret);
+    } };
+    const before = row(f.db, "node-b");
+    expect(addPeer(f.db, "node-b", NEW, { role: "home", token: TOKEN, keychain: racing }, f.configPath)).toBe(1);
+    expect(row(f.db, "node-b")).toEqual({ ...before, revoked_at: "2026-01-01T00:00:00Z" });
+    expect(keychain.store.size).toBe(0);
+    expect(printed(f.error)).toContain("revoked while this call ran");
+  });
+
   it("the hub migration runbook uses the url update", () => {
     const runbook = readFileSync(join(process.cwd(), "deploy", "tailscale.md"), "utf8");
-    expect(runbook).toContain("ctxd node add-peer <this node's name> <new url> --role <this node's role>");
+    expect(runbook).toContain("ctxd node add-peer <recorded name> <new url> --role <this node's role>");
     expect(runbook).not.toContain("add-peer <name> <url>` again");
   });
 });

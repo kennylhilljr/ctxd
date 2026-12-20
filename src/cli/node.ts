@@ -103,20 +103,27 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       console.error(`ctxd node: peer "${name}" is already bound to a different public key.`);
       return 1;
     }
-    const update = (ref: string | null): boolean => {
+    // Matches only a still-active row: a revoke that lands after the check above leaves the row
+    // alone, and commitPeerOutgoingToken then deletes the keychain secret it just wrote.
+    const update = (ref: string | null): boolean =>
       db.transaction(() => {
-        db.prepare("UPDATE peers SET url = ?, outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ?")
-          .run(url, ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id);
+        const changed = db.prepare("UPDATE peers SET url = ?, outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ? AND revoked_at IS NULL")
+          .run(url, ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id).changes;
+        if (changed === 0) return false;
         if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
+        return true;
       })();
-      return true;
-    };
+    let updated = false;
     if (opts.token) {
-      if (!storeInKeychain(name, () => commitPeerOutgoingToken(existing.peer_id, opts.token!, existing.outgoing_token, update, opts.keychain))) return 1;
-      console.log(`ctxd node: peer ${name}: outgoing token updated.`);
+      if (!storeInKeychain(name, () => { updated = commitPeerOutgoingToken(existing.peer_id, opts.token!, existing.outgoing_token, update, opts.keychain); })) return 1;
     } else {
-      update(null);
+      updated = update(null);
     }
+    if (!updated) {
+      console.error(`ctxd node: peer "${name}" was revoked while this call ran; nothing was changed.`);
+      return 1;
+    }
+    if (opts.token) console.log(`ctxd node: peer ${name}: outgoing token updated.`);
     if (urlChanged) console.log(`ctxd node: peer ${name}: url changed from ${existing.url} to ${url}.`);
     if (binding && wasUnbound) {
       console.log(`ctxd node: peer ${name}: bound to node ${opts.nodeId}; every event it delivers must now be signed.`);
