@@ -9,6 +9,7 @@ import { loadClient } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
+import { purgedSlug } from "../fsview/paths.js";
 
 /**
  * `ctxd purge <ref> --reason <text>` (SPEC v7 section 7.6.6): human only, confirmed. Erases
@@ -17,11 +18,12 @@ import { allocateOriginSeq } from "./origin-seq.js";
  * (ADR-0002's own carve-out). The fingerprint blocks re-inserting the same content later
  * (store/write.ts checks it on create).
  *
- * The purge event's own payload carries scope_id, kind and slug (read from the live row at
- * purge time) so that materialize.ts can reconstruct the stub row by UPSERT on replay, whatever
+ * The purge event's own payload carries scope_id and kind (read from the live row at purge time)
+ * and a slug, so that materialize.ts can reconstruct the stub row by UPSERT on replay, whatever
  * order the create and purge events are applied in (SPEC-v7 resolution to the M1 finding that a
  * rebuild after a purge used to leave the entry absent instead of present with placeholder
- * content).
+ * content). The slug carried is the neutral placeholder `purged-<entry_id lowercased>`, never the
+ * live, title-derived slug, which is content (LLD context hygiene v2, 7.6.6, #204).
  *
  * M1 scope notes, since resolved:
  * - "Strip late arrivals" (step 3) was a sync-time concern with no replication yet; done in
@@ -78,8 +80,9 @@ export function purgeEntry(ctx: WriteContext, ref: string, reason: string): Purg
   // scope_id, kind and slug travel in the payload (not just fingerprint/reason) so a replay of
   // this event alone -- e.g. a rebuild, where the entry's create event has already been neutered
   // to {"purged": true} -- has enough to reconstruct the stub row (materialize.ts's purge
-  // handler does an UPSERT keyed on these).
-  const payload = { fingerprint, reason, scope_id: row.scope_id, kind: row.kind, slug: row.slug };
+  // handler does an UPSERT keyed on these). The slug is the id-derived placeholder: the live slug
+  // comes from the title, so carrying it would replicate purged words (#204).
+  const payload = { fingerprint, reason, scope_id: row.scope_id, kind: row.kind, slug: purgedSlug(row.entry_id) };
 
   db.transaction(() => {
     db.prepare(

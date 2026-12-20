@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { checkDatabaseIntegrity, openDatabase } from "../../src/store/db.js";
 import { SCHEMA_VERSION } from "../../src/store/schema.js";
+import { purgedSlug } from "../../src/fsview/paths.js";
 
 function tmpDbPath(): string {
   const dir = mkdtempSync(join(tmpdir(), "ctxd-db-"));
@@ -180,6 +181,26 @@ describe("openDatabase (SPEC v6 section 4)", () => {
     expect(migrated.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
     migrated.prepare("INSERT INTO mirror_skips (path_key, path, code, reason, first_skipped_at, last_skipped_at, pending_request_id) VALUES ('k', 'p', 'c', 'r', 't', 't', 'q')").run();
     expect(migrated.prepare("SELECT pending_request_id FROM mirror_skips").get()).toEqual({ pending_request_id: "q" });
+    migrated.close();
+  });
+
+  it("migrates a version-26 database by rewriting purged entries' slugs to the placeholder (#204)", () => {
+    const path = tmpDbPath();
+    const fresh = openDatabase(path, { create: true });
+    fresh.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES ('s1', 'notes', 't')").run();
+    const insert = fresh.prepare(
+      "INSERT INTO entries (entry_id, scope_id, kind, slug, title, summary, body, content_rev, content_version, status, status_rev, relations_rev, created_by, updated_by, created_hlc, updated_hlc, purged_at) VALUES (?,'s1','fact',?,?,'','','1-a',1,?,'1-a','1-a','c','c','h','h',?)",
+    );
+    insert.run("01HPURGEDENTRY0000000000AB", "zebratoken-is-a-fact-ab12cd", "[purged]", "archived", "h");
+    insert.run("01HLIVEENTRY00000000000CD", "live-note-ab12cd", "Live note", "active", null);
+    fresh.pragma("user_version = 26");
+    fresh.close();
+
+    const migrated = openDatabase(path);
+    expect(migrated.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+    const slug = (id: string) => (migrated.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(id) as { slug: string }).slug;
+    expect(slug("01HPURGEDENTRY0000000000AB")).toBe(purgedSlug("01HPURGEDENTRY0000000000AB"));
+    expect(slug("01HLIVEENTRY00000000000CD")).toBe("live-note-ab12cd");
     migrated.close();
   });
 

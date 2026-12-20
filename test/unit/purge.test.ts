@@ -340,3 +340,33 @@ describe("purgeEntry deletes embeddings too (SPEC v8 11.2.1)", () => {
     expect(f.db.prepare("SELECT 1 FROM embeddings_vec0 WHERE rowid = ?").get(row.rowid)).toBeUndefined();
   });
 });
+
+describe("purge leaves no title-derived slug behind (#204, LLD context hygiene v2 7.6.6)", () => {
+  it("CH-AC-4: writes the neutral placeholder slug in the stub row and the purge event, and keeps it across a rebuild", () => {
+    const f = setup();
+    const created = writeEntry(writeCtx(f, f.humanId), {
+      scope: "notes",
+      kind: "fact",
+      title: "zebratoken is a fact",
+      body: "Some body.",
+      request_id: newId(),
+    } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    const before = f.db.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(created.id) as { slug: string };
+    expect(before.slug).toContain("zebratoken");
+
+    purgeEntry(writeCtx(f, f.humanId), created.ref, "x");
+
+    const placeholder = `purged-${created.id.toLowerCase()}`;
+    const slug = () => (f.db.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(created.id) as { slug: string }).slug;
+    expect(slug()).toBe(placeholder);
+    const event = f.db.prepare("SELECT payload FROM events WHERE entry_id = ? AND op = 'purge'").get(created.id) as { payload: string };
+    expect(event.payload).not.toContain("zebratoken");
+    expect((JSON.parse(event.payload) as { slug: string }).slug).toBe(placeholder);
+    const allEvents = f.db.prepare("SELECT payload FROM events WHERE entry_id = ?").all(created.id) as { payload: string }[];
+    for (const row of allEvents) expect(row.payload).not.toContain("zebratoken");
+
+    rebuild(f.db);
+    expect(slug()).toBe(placeholder);
+  });
+});

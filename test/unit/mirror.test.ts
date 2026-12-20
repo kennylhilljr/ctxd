@@ -1206,3 +1206,17 @@ describe("journal mirror files (#99)", () => {
     expect(mirrorRelativePath("ctxd://s/notes/x-123456.md")).toBe("s/notes/x-123456.md");
   });
 });
+
+describe("purged entries' mirror files (#204)", () => {
+  it("CH-AC-4: deletes a tracked file of a purged entry at its old slug path, writing nothing at the placeholder path (#204)", () => {
+    const f = fixture(); createNote(f); syncMirror(f.ctx, f.mirror);
+    const state = f.db.prepare("SELECT path, entry_id FROM mirror_files").get() as { path: string; entry_id: string };
+    const file = join(f.mirror, state.path);
+    expect(existsSync(file)).toBe(true);
+    purgeEntry(f.ctx, state.entry_id, "test");
+    syncMirror(f.ctx, f.mirror);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(join(dirname(file), `purged-${state.entry_id.toLowerCase()}.md`))).toBe(false);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM mirror_files WHERE entry_id = ?").get(state.entry_id)).toEqual({ n: 0 });
+  });
+});
