@@ -36,6 +36,17 @@ export function decodeHlc(value: string): HlcParts {
   };
 }
 
+const CANONICAL_HLC = /^[0-9a-f]{13}-[0-9a-f]{4}-[0-9A-Za-z][0-9A-Za-z._:-]{0,127}$/;
+
+/**
+ * Whether `value` is an hlc exactly as `encodeHlc` writes it: lowercase fixed-width hex physical
+ * and counter, then a node id. Replicated events are checked with this before storage, since a
+ * stored hlc is read back as the clock bound for every local write (Spec 7.3).
+ */
+export function isCanonicalHlc(value: unknown): value is string {
+  return typeof value === "string" && CANONICAL_HLC.test(value);
+}
+
 /** Total order: physical, then counter, then node id. Fixed widths make string order correct. */
 export function compareHlc(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -49,6 +60,11 @@ export class HlcClock {
     private readonly node: string,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /** This clock's wall time in ms (its injected `now`). */
+  wallTime(): number {
+    return this.now();
+  }
 
   /** Timestamp for a local event. */
   tick(): string {

@@ -25,6 +25,7 @@ import { unflagEntry } from "./flag.js";
 import { entryColumns, entryImportance, hlcToMs, type EntryRow } from "../tools/support.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
+import { nextEventHlc } from "./hlc.js";
 
 const DAY_MS = 86_400_000;
 const SUPERSEDED_ARCHIVE_DAYS = 90;
@@ -187,7 +188,7 @@ export function setEntryStatus(ctx: WriteContext, ref: string, newStatus: string
   const { db } = ctx;
   const row = resolveEntryRow(db, ref);
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
   const payload = { status: newStatus };
   const prev = { status: row.status };

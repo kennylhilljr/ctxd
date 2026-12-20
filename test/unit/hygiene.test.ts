@@ -230,6 +230,24 @@ describe("revertBatch (SPEC v6 section 7.6.3)", () => {
     expect(sibling!.reason).toBe("revert-conflict");
   });
 
+  // CH-AC-3, #206 (Spec 7.3, 7.6.3): local hlc allocation can stamp events ahead of the wall clock, so a
+  // window that ends now ends at the latest stored hlc's millisecond, and an edit right after the
+  // batch opened can share that millisecond. It must still count as a later edit.
+  it("marks a member conflicted when another client's later edit shares the window's last millisecond", () => {
+    const f = setup();
+    f.time.current = Date.now() + 60 * 60_000; // this node's clock runs an hour ahead; frozen from here on
+    const a = writeNote(f, f.agentAId, "v1");
+    f.time.current += 1000;
+    const sinceIso = new Date(f.time.current).toISOString();
+    const inWindow = writeNote(f, f.agentAId, "v2", { id: a.id, expectedRev: a.rev });
+    const q = openQuarantine(ctxFor(f, f.humanId), { client: "agent-a", since: sinceIso }); // no until: ends now
+    writeNote(f, f.agentBId, "v3 from agent-b", { id: a.id, expectedRev: inWindow.rev }); // same millisecond, later hlc
+
+    const reverted = revertBatch(ctxFor(f, f.humanId), q.batch_id);
+    expect(reverted.members).toEqual([{ entry_id: a.id, outcome: "conflict" }]);
+    expect(entryRow(f, a.id).body).toBe("v3 from agent-b");
+  });
+
   it("is human only", () => {
     const f = setup();
     const a = writeNote(f, f.agentAId, "x");

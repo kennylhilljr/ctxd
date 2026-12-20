@@ -21,6 +21,7 @@ import { timeWindow } from "../journal/time.js";
 import { loadScopeByName } from "./snapshot.js";
 import { isWithin, requireHuman, revertBatch, type SelEvent, type BatchActionResult } from "./hygiene.js";
 import type { WriteContext } from "./write.js";
+import { nextEventHlc, windowEndNow } from "./hlc.js";
 
 export interface RollbackPreview {
   scope: string;
@@ -42,7 +43,7 @@ export function previewRollback(db: Database.Database, scopeName: string, since:
   const now = Date.now();
   const { from } = timeWindow(since, undefined, now);
 
-  const selected = selectCandidates(db, scope.id, from!, now);
+  const selected = selectCandidates(db, scope.id, from!, windowEndNow(db, now));
   const entryIds = [...new Set(selected.map((e) => e.entry_id))];
   const entries = entryIds.map((id) => {
     const row = db.prepare("SELECT title FROM entries WHERE entry_id = ?").get(id) as { title: string } | undefined;
@@ -68,7 +69,7 @@ export function executeRollback(ctx: WriteContext, scopeName: string, since: str
 
   const openedAt = Date.now();
   const { from: fromMs } = timeWindow(since, undefined, openedAt);
-  const toMs = openedAt;
+  const toMs = windowEndNow(db, openedAt);
 
   const selected = selectCandidates(db, scope.id, fromMs!, toMs);
   if (selected.length === 0) throw new CtxdError("NOT_FOUND", "No events matched this window", {}, "since");
@@ -82,7 +83,7 @@ export function executeRollback(ctx: WriteContext, scopeName: string, since: str
 
   const batchId = newId();
   db.transaction(() => {
-    const createdHlc = ctx.clock.tick();
+    const createdHlc = nextEventHlc(ctx.db, ctx.clock);
     const storedSelector = { since: new Date(fromMs!).toISOString(), until: new Date(toMs).toISOString(), scope: scopeName };
     db.prepare("INSERT INTO batches (batch_id, kind, selector, state, created_by, created_hlc) VALUES (?, 'rollback', ?, 'open', ?, ?)").run(
       batchId,

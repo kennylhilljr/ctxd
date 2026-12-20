@@ -30,6 +30,7 @@ import { requestHash } from "./idempotency.js";
 import { loadClientName, loadScopeById, loadScopeByName } from "./snapshot.js";
 import { applyEvent } from "./materialize.js";
 import { appendSideEvent, defaultReviewAfter, seqAllocator, type EventSpec, type WriteContext } from "./write.js";
+import { nextEventHlc } from "./hlc.js";
 
 export type AccessDecision = "allow" | "grant" | "pool" | "deny";
 
@@ -233,7 +234,7 @@ function setHeldStatus(ctx: WriteContext, allocSeq: () => number, held: HeldRow,
     payload: { status },
     prev: { status: held.status },
     eventId,
-    hlc: ctx.clock.tick(),
+    hlc: nextEventHlc(ctx.db, ctx.clock),
   });
 }
 
@@ -277,7 +278,7 @@ function moveHeld(ctx: WriteContext, allocSeq: () => number, held: HeldRow & { h
     },
     prev: null,
     eventId,
-    hlc: ctx.clock.tick(),
+    hlc: nextEventHlc(ctx.db, ctx.clock),
   });
   setHeldStatus(ctx, allocSeq, held, "archived");
   syncSignalsForScope(db, target.id);

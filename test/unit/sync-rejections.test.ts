@@ -123,6 +123,26 @@ describe("rejected replicated events (#74)", () => {
     expect(checkSyncRejections(target.db)).toMatchObject({ ok: false, detail: expect.stringMatching(/hub: 1 rejected.*Payload hash mismatch/) });
   });
 
+  // RP-AC-1, #206 (Spec 7.3): a stored hlc bounds every later local write's clock, so a malformed one must
+  // never be stored; it would make the next local write throw.
+  it("rejects an event whose hlc is not canonical, before storage, and local writes keep working", async () => {
+    const hub = node("hub");
+    const target = node("target");
+    const [good, bad] = [wroteNote(hub, true), wroteNote(hub, true)];
+    const peerId = addPeer(target.db, hub.nodeId, good!.publicKey!);
+    const malformed = { ...bad!, hlc: `${(Date.now() + 60 * 60_000).toString(16)}-0000` }; // 13-character physical, no counter or node
+
+    const outcome = await pull(target, peerId, [good, malformed]);
+
+    expect(outcome).toMatchObject({ pulled: 1, rejected: 1 });
+    expect(stored(target, bad!.eventId)).toBe(false);
+    expect(rejections(target)).toEqual([expect.objectContaining({ event_id: bad!.eventId, reason: expect.stringMatching(/Invalid HLC/) })]);
+    expect(() => wroteNote(target, false, "after")).not.toThrow();
+    // A duplicate of an event already stored is ignored (Spec 7.1), whatever hlc it carries.
+    await pull(target, peerId, [{ ...good!, hlc: "not-an-hlc" }]);
+    expect(rejections(target).map((r) => r.event_id)).toEqual([bad!.eventId]);
+  });
+
   it("does not stall when the peer serves the same bad event again; attempts go up instead of rows", async () => {
     const hub = node("hub");
     const target = node("target");
@@ -278,8 +298,13 @@ describe("rejected replicated events (#74)", () => {
       pinPublicKey(target.db, third.nodeId, keys.get(third.nodeId)!, 0);
       return { target, peerId };
     };
-    // Malformed events of three kinds, each on its own entry so none shares an id with a valid one.
+    // Malformed events of four kinds, each on its own entry so none shares an id with a valid one.
+    // A non-canonical hlc (#206, Spec 7.3) is one of them: it must never be stored, since a stored
+    // hlc bounds every later local write's clock.
+    const badHlc = (event: WireEvent): WireEvent => ({ ...event, hlc: `${event.hlc.slice(0, 13)}-ZZ` });
     const malformed: ((target: Node) => WireEvent)[] = [
+      () => badHlc(wroteNote(hub, true, "Bad hlc")),
+      () => badHlc(wroteNote(third, true, "Bad hlc")),
       () => tampered(wroteNote(hub, true, "Tampered")),
       () => tampered(wroteNote(third, true, "Tampered")),
       (target) => unsignedGrant(target, hub.nodeId),

@@ -24,6 +24,7 @@ import type { WriteContext } from "../store/write.js";
 import { EMBEDDING_DIM, MODEL_DTYPE, MODEL_ID, loadEmbedder } from "./model.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "../store/origin-seq.js";
+import { nextEventHlc } from "../store/hlc.js";
 
 export const FULL_MODEL_ID = `${MODEL_ID}@${MODEL_DTYPE}`;
 
@@ -63,7 +64,7 @@ function pendingEntries(db: Database.Database, limit: number): PendingRow[] {
 function appendEmbeddingEvent(ctx: WriteContext, row: PendingRow, vector: readonly number[]): void {
   const { db } = ctx;
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const nextOriginSeq = allocateOriginSeq(db, ctx.nodeId);
   const payload = { model_id: FULL_MODEL_ID, dim: EMBEDDING_DIM, vector: [...vector] };
   db.transaction(() => {

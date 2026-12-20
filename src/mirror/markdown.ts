@@ -20,6 +20,7 @@ import { setEntryStatus } from "../store/tidy.js";
 import { isFlagOn } from "../config/flags.js";
 import { detectSecrets, redactSecrets, sanitize, sanitizeCapture } from "../security/redact.js";
 import { EXPORT_WARNING_CATEGORIES, exportWarningCategories, type ExportWarningCategory } from "../security/export-warnings.js";
+import { nextEventHlc } from "../store/hlc.js";
 
 interface MarkdownRow extends EntryRow {
   scope_name: string;
@@ -368,7 +369,7 @@ function clearSkip(db: Database.Database, path: string): void {
 function setReviewAfter(ctx: WriteContext, row: MarkdownRow, value: string | null): void {
   const current = ctx.db.prepare("SELECT status_rev, review_after FROM entries WHERE entry_id = ?").get(row.entry_id) as { status_rev: string; review_after: string | null };
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(current.status_rev) + 1, eventId);
   const payload = { review_after: value };
   const prev = { review_after: current.review_after };

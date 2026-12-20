@@ -204,6 +204,25 @@ describe("openDatabase (SPEC v6 section 4)", () => {
     migrated.close();
   });
 
+  it("migrates a version-27 database by adding the events_hlc index (#206, Spec 7.3, RP-AC-1)", () => {
+    const path = tmpDbPath();
+    const fresh = openDatabase(path, { create: true });
+    fresh.exec("DROP INDEX events_hlc");
+    fresh.pragma("user_version = 27");
+    fresh.close();
+
+    const migrated = openDatabase(path);
+    expect(migrated.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+    expect(migrated.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'events_hlc'").get()).toEqual({ name: "events_hlc" });
+    const plan = migrated.prepare("EXPLAIN QUERY PLAN SELECT MAX(hlc) FROM events").all() as { detail: string }[];
+    expect(plan.map((row) => row.detail).join(" ")).toContain("events_hlc");
+    migrated.close();
+    // Opening again is a no-op at the current version.
+    const reopened = openDatabase(path);
+    expect(reopened.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+    reopened.close();
+  });
+
   it("enforces foreign keys", () => {
     const path = tmpDbPath();
     const db = openDatabase(path, { create: true });

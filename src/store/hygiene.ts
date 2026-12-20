@@ -11,6 +11,7 @@ import { loadClient, loadScopeByName } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
+import { nextEventHlc, windowEndNow } from "./hlc.js";
 
 /**
  * Quarantine, revert and release (SPEC v6 section 7.6.2-7.6.4): human-only cleanup for a
@@ -209,7 +210,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
 
   const openedAt = Date.now();
   const { from: fromMs, to } = timeWindow(selector.since, selector.until, openedAt);
-  const toMs = to ?? openedAt;
+  const toMs = to ?? windowEndNow(db, openedAt);
 
   const rows = db
     .prepare("SELECT event_id, scope_id, entry_id, hlc, client_id, session_ref, part, op, rev, prev FROM events WHERE part IN ('content','relations','status')")
@@ -234,7 +235,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
   const batchId = newId();
   const result = db.transaction(() => {
     const allocSeq = seqAllocator(db, ctx.nodeId);
-    const createdHlc = ctx.clock.tick();
+    const createdHlc = nextEventHlc(ctx.db, ctx.clock);
 
     const storedSelector: Record<string, unknown> = {
       ...(selector.client ? { client: selector.client } : {}),
@@ -274,7 +275,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
       if (entry.status === "quarantined") continue; // already hidden by another open batch; still a tracked member here
 
       const eventId = newId();
-      const hlc = ctx.clock.tick();
+      const hlc = nextEventHlc(ctx.db, ctx.clock);
       const rev = makeRev(revVersion(entry.status_rev) + 1, eventId);
       appendAndApply(db, ctx, allocSeq, {
         scopeId: entry.scope_id,
@@ -300,7 +301,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
         .all(resolvedClientId, ...scopeIds) as { task_id: string; scope_id: string }[];
       for (const lease of leases) {
         const eventId = newId();
-        const hlc = ctx.clock.tick();
+        const hlc = nextEventHlc(ctx.db, ctx.clock);
         appendAndApply(db, ctx, allocSeq, {
           scopeId: lease.scope_id,
           entryId: lease.task_id,
@@ -333,7 +334,7 @@ function resumeSuspendedClaims(db: Database.Database, ctx: WriteContext, allocSe
   }[];
   for (const lease of leases) {
     const eventId = newId();
-    const hlc = ctx.clock.tick();
+    const hlc = nextEventHlc(ctx.db, ctx.clock);
     appendAndApply(db, ctx, allocSeq, {
       scopeId: lease.scope_id,
       entryId: lease.task_id,
@@ -360,7 +361,7 @@ function releaseSuspendedClaims(db: Database.Database, ctx: WriteContext, allocS
   }[];
   for (const lease of leases) {
     const eventId = newId();
-    const hlc = ctx.clock.tick();
+    const hlc = nextEventHlc(ctx.db, ctx.clock);
     appendAndApply(db, ctx, allocSeq, {
       scopeId: lease.scope_id,
       entryId: lease.task_id,
@@ -426,7 +427,7 @@ export function releaseBatch(ctx: WriteContext, batchId: string, entryRef?: stri
         | undefined;
       if (entry && entry.status === "quarantined") {
         const eventId = newId();
-        const hlc = ctx.clock.tick();
+        const hlc = nextEventHlc(ctx.db, ctx.clock);
         const rev = makeRev(revVersion(entry.status_rev) + 1, eventId);
         appendAndApply(db, ctx, allocSeq, {
           scopeId: entry.scope_id,
@@ -451,10 +452,15 @@ export function releaseBatch(ctx: WriteContext, batchId: string, entryRef?: stri
   return { batch_id: batchId, state, members };
 }
 
-/** Any event on `entryId`/`part` strictly after `untilMs` from a client other than `excludeClientId` (SPEC 7.6.3's "later edits by other sources"). */
-function hasLaterConflict(db: Database.Database, entryId: string, part: string, untilMs: number, excludeClientId: string | undefined): boolean {
+/**
+ * Any event on `entryId`/`part` from a client other than `excludeClientId` that is later than the
+ * batch (SPEC 7.6.3's "later edits by other sources"): physically after `untilMs`, or sorting after
+ * the batch's own `createdHlc`. The second catches an edit made after the batch opened that shares
+ * the cutoff's millisecond, which local hlc allocation (Spec 7.3) produces under clock skew.
+ */
+function hasLaterConflict(db: Database.Database, entryId: string, part: string, untilMs: number, createdHlc: string, excludeClientId: string | undefined): boolean {
   const rows = db.prepare("SELECT hlc, client_id FROM events WHERE entry_id = ? AND part = ?").all(entryId, part) as { hlc: string; client_id: string }[];
-  return rows.some((r) => decodeHlc(r.hlc).physical > untilMs && r.client_id !== excludeClientId);
+  return rows.some((r) => (decodeHlc(r.hlc).physical > untilMs || r.hlc > createdHlc) && r.client_id !== excludeClientId);
 }
 
 /**
@@ -488,7 +494,7 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
 
       if (member.created_in_batch) {
         const eventId = newId();
-        const hlc = ctx.clock.tick();
+        const hlc = nextEventHlc(ctx.db, ctx.clock);
         const rev = makeRev(revVersion(entry.status_rev) + 1, eventId);
         appendAndApply(db, ctx, allocSeq, {
           scopeId: entry.scope_id,
@@ -522,7 +528,7 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
       const partsTouched = [...new Set(windowEvents.map((e) => e.part))];
       // The client being reverted never counts as "another source" of its own would-be-reverted
       // edit; only an event from a *different* client after the window blocks the revert.
-      const conflicted = partsTouched.some((part) => hasLaterConflict(db, member.entry_id, part, untilMs, resolvedClientId));
+      const conflicted = partsTouched.some((part) => hasLaterConflict(db, member.entry_id, part, untilMs, batch.created_hlc, resolvedClientId));
 
       if (conflicted) {
         for (const part of partsTouched) {
@@ -533,7 +539,7 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
         }
         if (entry.status !== "conflicted") {
           const eventId = newId();
-          const hlc = ctx.clock.tick();
+          const hlc = nextEventHlc(ctx.db, ctx.clock);
           const rev = makeRev(revVersion(entry.status_rev) + 1, eventId);
           appendAndApply(db, ctx, allocSeq, {
             scopeId: entry.scope_id,
@@ -558,7 +564,7 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
         const priorFields = JSON.parse(earliestContent.prev) as Record<string, unknown>;
         const current = db.prepare("SELECT content_rev FROM entries WHERE entry_id = ?").get(member.entry_id) as { content_rev: string };
         const eventId = newId();
-        const hlc = ctx.clock.tick();
+        const hlc = nextEventHlc(ctx.db, ctx.clock);
         const rev = makeRev(revVersion(current.content_rev) + 1, eventId);
         appendAndApply(db, ctx, allocSeq, {
           scopeId: entry.scope_id,
@@ -583,7 +589,7 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
         if (!linkRow) continue; // already removed since
         const relEntry = db.prepare("SELECT relations_rev FROM entries WHERE entry_id = ?").get(member.entry_id) as { relations_rev: string };
         const eventId = newId();
-        const hlc = ctx.clock.tick();
+        const hlc = nextEventHlc(ctx.db, ctx.clock);
         const rev = makeRev(revVersion(relEntry.relations_rev) + 1, eventId);
         appendAndApply(db, ctx, allocSeq, {
           scopeId: entry.scope_id,
@@ -606,7 +612,7 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
       };
       if (afterEdits.status === "quarantined") {
         const eventId = newId();
-        const hlc = ctx.clock.tick();
+        const hlc = nextEventHlc(ctx.db, ctx.clock);
         const rev = makeRev(revVersion(afterEdits.status_rev) + 1, eventId);
         appendAndApply(db, ctx, allocSeq, {
           scopeId: entry.scope_id,

@@ -30,6 +30,7 @@ import { loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { listAccessRequests, type AccessRequestView } from "./hold.js";
+import { nextEventHlc } from "./hlc.js";
 
 export interface ReviewRule {
   kind: string;
@@ -245,7 +246,7 @@ export function resolveEntry(ctx: WriteContext, ref: string): { ref: string; sta
   }
 
   const eventId = newId();
-  const hlc = ctx.clock.tick();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
 
   db.transaction(() => {

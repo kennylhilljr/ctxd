@@ -53,8 +53,10 @@
  * file has not yet moved to its canonical path, so a retry replays it instead of duplicating (#83).
  * Bumped to 27: an already-purged entry's slug is rewritten to `purged-<entry_id lowercased>`,
  * since a title-derived slug is content (LLD context hygiene v2, 7.6.6, #204).
+ * Bumped to 28: `events_hlc` indexes `events(hlc)`, so every local write can read the largest
+ * stored hlc cheaply and allocate its own after it (#206, Spec 7.3).
  */
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
 
 export const SCHEMA_SQL = `
 CREATE TABLE nodes (
@@ -148,6 +150,7 @@ CREATE TABLE events (
   UNIQUE (client_id, request_id)
 );
 CREATE INDEX events_entry ON events(entry_id, hlc);
+CREATE INDEX events_hlc ON events(hlc);  -- nextEventHlc reads MAX(hlc) on every local write (Spec 7.3)
 CREATE INDEX events_entry_rev ON events(entry_id, rev);  -- the conflict-policy lookup, eventHoldingRev (Spec 7.4)
 
 CREATE TABLE entries (
