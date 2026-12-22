@@ -35,7 +35,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v16.md) |
 | 7.5 | Claims and write intent | [LLD: Claims](../lld/LLD-claims-v2.md) |
 | 7.6 | Cleanup operations: flag, quarantine, revert, rollback, purge, tidy | [LLD: Context hygiene](../lld/LLD-context-hygiene-v3.md) |
-| 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v4.md) |
+| 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
 | 8.2, 8.5 | Tools, error codes, aliases, error envelope, metering | [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v6.md) |
 | 10.1 | Threat model | This document |
@@ -55,9 +55,9 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 |---|---|---|
 | [Feature flags](../prd/components/PRD-feature-flags-v5.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v3.md), [LLD: Replication](../lld/LLD-replication-v16.md) |
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
-| [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: MCP server](../lld/LLD-mcp-server-v4.md) |
+| [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v3.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v3.md) |
-| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v7.md) | 3.3 (scope resolution), 8.1, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v6.md), [LLD: MCP server](../lld/LLD-mcp-server-v4.md) (8.1) |
+| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v7.md) | 3.3 (scope resolution), 8.1, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v6.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) (8.1) |
 | [Claims and write intent](../prd/components/PRD-claims-v4.md) | 4 (`leases`, `claim_overlaps`, `sessions`), 7.4, 7.5, 8.2 (`context_claim`) | [LLD: Claims](../lld/LLD-claims-v2.md) |
 | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: Operations](../lld/LLD-operations-v7.md), [LLD: Replication](../lld/LLD-replication-v16.md) |
 | [Replication and offline work](../prd/components/PRD-replication-v10.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v16.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
@@ -150,7 +150,7 @@ Pull-based, per-origin event replication over the sync listener, exposed to the 
 
 ## 8. MCP interface
 
-Seven terse tools under a fixed token budget (NFR-4), served by one server per node; the admin CLI uses an internal API that costs agents no tokens, and hooks read and write the store directly (9); one stdio launcher per client picks the persona. Detail: [LLD: MCP server](../lld/LLD-mcp-server-v4.md) (8.1, 8.3, 8.4) and [Contract: MCP tools](../contracts/mcp-tools-v1.md) (8.2, 8.5).
+Seven terse tools under a fixed token budget (NFR-4), served by one server per node; the admin CLI uses an internal API that costs agents no tokens, and hooks read and write the store directly (9); one stdio launcher per client picks the persona. Detail: [LLD: MCP server](../lld/LLD-mcp-server-v5.md) (8.1, 8.3, 8.4) and [Contract: MCP tools](../contracts/mcp-tools-v1.md) (8.2, 8.5).
 
 ## 9. Hooks
 

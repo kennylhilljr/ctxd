@@ -23,10 +23,11 @@
  *   check "working tree clean" against, which is exactly what a real SessionEnd's ticket carries
  *   and a crashed session never produces.
  *
- * Every write here goes through buildWriteContext's assumedPools, resolved from the client's own
- * issued persona token (store/snapshot.ts's resolveAssumedPools, same reasoning as
- * src/hooks/readMoments.ts), so a mechanical write respects exactly the pools the client was
- * actually given, not every pool it happens to be a member of.
+ * Every write here goes through the session persona's assumedPools, the one the `ctxd mcp`
+ * launcher also chooses (src/access/persona.ts, HK-23, issue 286), so a mechanical write respects
+ * exactly the pools the session's MCP tools run under, not every pool the client is a member of.
+ * A SessionEnd ticket carries the pools the hook resolved, since the detached worker and the crash
+ * sweep see neither the session's CTXD_POOL nor its directory.
  */
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -35,7 +36,7 @@ import { decodeHlc, HlcClock } from "../core/hlc.js";
 import { newId } from "../core/ids.js";
 import { isFlagOn } from "../config/flags.js";
 import { handleClaim } from "../store/claim.js";
-import { resolveAssumedPools } from "../store/snapshot.js";
+import { hookAssumedPools, isPersonaIssued } from "../access/persona.js";
 import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
@@ -53,7 +54,7 @@ function writeCtxOf(ctx: HookContext): WriteContext {
     clock: new HlcClock(ctx.nodeId),
     nodeId: ctx.nodeId,
     clientId: ctx.clientId,
-    assumedPools: resolveAssumedPools(ctx.db, ctx.clientId),
+    assumedPools: hookAssumedPools(ctx),
     flags: ctx.flags,
   };
 }
@@ -156,6 +157,8 @@ export interface SessionEndParams {
   cwd: string;
   startedAtMs: number | null;
   flags?: Map<string, boolean>;
+  /** The session's pools when known (a ticket written by the hook); otherwise resolved from `scope` alone. */
+  assumedPools?: readonly string[];
 }
 
 function buildWriteContext(params: SessionEndParams): WriteContext {
@@ -164,7 +167,7 @@ function buildWriteContext(params: SessionEndParams): WriteContext {
     clock: new HlcClock(params.nodeId),
     nodeId: params.nodeId,
     clientId: params.clientId,
-    assumedPools: resolveAssumedPools(params.db, params.clientId),
+    assumedPools: hookAssumedPools(params),
     flags: params.flags,
   };
 }
@@ -252,6 +255,19 @@ export interface SessionEndTicket {
   scope: string;
   cwd: string;
   createdAt: string;
+  /** The session's pools as the hook resolved them; absent in tickets written before issue 286. */
+  assumedPools?: string[];
+}
+
+/**
+ * A ticket's pools, honored only while they are still an issued persona of the client (a revoked
+ * persona, or a hand-edited ticket, gets `_me`-only); undefined for a ticket that carries none.
+ */
+export function ticketPools(db: Database.Database, clientId: string, pools: unknown): string[] | undefined {
+  if (pools === undefined) return undefined;
+  if (!Array.isArray(pools) || !pools.every((p): p is string => typeof p === "string")) return [];
+  const sorted = [...new Set(pools)].sort();
+  return isPersonaIssued(db, clientId, sorted) ? sorted : [];
 }
 
 /**
@@ -275,6 +291,7 @@ export function applySessionEndTicket(db: Database.Database, nodeId: string, tic
     cwd: ticket.cwd,
     startedAtMs: sessionStartedAtMsFor(db, ticket.sessionRef),
     flags,
+    assumedPools: ticketPools(db, client.client_id, ticket.assumedPools),
   });
 }
 
@@ -310,6 +327,7 @@ export async function sessionEndHandler(ctx: HookContext, spawnFn: typeof spawnW
     scope: ctx.scope,
     cwd: cwdOf(ctx),
     createdAt: new Date(createdAtMs).toISOString(),
+    assumedPools: hookAssumedPools(ctx),
   };
   const path = sessionEndTicketPath(ctx.dataDir, ctx.sessionRef, createdAtMs);
   await writeStateFileLocked(path, ticket);
