@@ -200,7 +200,7 @@ describe("signals refresh once per batch, not once per event (#270)", () => {
             // match per-event apply of the same order exactly, deferred retries included.
             const it = rand[Symbol.iterator]();
             for (let i = flat.length - 1; i > 0; i--) {
-              const j = it.next().value % (i + 1);
+              const j = it.next().value! % (i + 1);
               [flat[i], flat[j]] = [flat[j]!, flat[i]!];
             }
           }
