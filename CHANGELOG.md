@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Docs: an edit that closes a flag leaves the entry flagged until a human unflags it ([#284](https://github.com/kennylhilljr/ctxd/issues/284))
+
+Decision recorded for CH-3: an edit closes an entry's open flags with resolution `edit` but deliberately does not restore `status_before`. Under Spec 7.6.1 only the human `ctxd flag <ref> --unflag` restores status, so an agent cannot return a flagged entry to briefs with a trivial edit. `ctxd review` already lists such an entry with a line saying to unflag it. Running edit, supersede and archive from review is tracked in [#294](https://github.com/kennylhilljr/ctxd/issues/294). CH-3 is Covered in [Test plan v56](docs/test/test-plan-v56.md).
+
 ### Fix: a mobile inbox capture containing a secret is kept with the secret masked ([#172](https://github.com/kennylhilljr/ctxd/issues/172))
 
 The owner ruled in [#147](https://github.com/kennylhilljr/ctxd/issues/147) that MI-5 means redact. The pull engine now replaces each secret in a capture's title, body, tags and client reference with `[REDACTED]` before the write, as for a hook capture, and stores the rest as `proposed`. Before, the write path rejected the capture with `REDACTED_SECRET`, and the pull counted it as an error, left it unacknowledged and retried it on every pull. Design: [LLD: Mobile inbox v4](docs/lld/LLD-mobile-inbox-v4.md) 17.2 step 4; MI-AC-4 is Covered in [Test plan v55](docs/test/test-plan-v55.md).
