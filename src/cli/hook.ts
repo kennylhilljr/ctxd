@@ -25,6 +25,7 @@ import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
 import { resolveSessionPersona } from "../access/persona.js";
+import { recordSessionPersona } from "../hooks/sessionPersona.js";
 
 export interface HookContext {
   db: Database.Database;
@@ -166,9 +167,15 @@ export async function dispatchWithDb(
   // The persona, as the launcher chooses it (LLD MCP server 8.4 steps 1, 3 and 4): an explicit
   // --scope, else the scope of the session's directory (CLAUDE_PROJECT_DIR when the client sets
   // it, as the launcher reads it, else the hook's cwd), then CTXD_POOL or the pools granting it.
-  const projectDir = env.CLAUDE_PROJECT_DIR;
-  const personaScope = scopeArg || !projectDir || projectDir === cwd ? scopeResult.scope : resolveScope(db, projectDir, scopeMap).scope;
-  const persona = resolveSessionPersona(db, client.client_id, { ctxdPool: env.CTXD_POOL, scope: personaScope });
+  // PreToolUse fires on every tool call and its path guard never uses pools, so it skips this.
+  let assumedPools: string[] | undefined;
+  if (event !== "pre-tool-use") {
+    const projectDir = env.CLAUDE_PROJECT_DIR;
+    const personaScope = scopeArg || !projectDir || projectDir === cwd ? scopeResult.scope : resolveScope(db, projectDir, scopeMap).scope;
+    assumedPools = resolveSessionPersona(db, client.client_id, { ctxdPool: env.CTXD_POOL, scope: personaScope }).assumedPools;
+    // Kept for the crash sweep, which sees neither CTXD_POOL nor the session directory (src/hooks/sessionPersona.ts).
+    if (event === "session-start" && dataDir) recordSessionPersona(dataDir, sessionRef, assumedPools);
+  }
   const ctx: HookContext = {
     db,
     nodeId: node.node_id,
@@ -184,7 +191,7 @@ export async function dispatchWithDb(
     config,
     flags,
     configPath,
-    assumedPools: persona.assumedPools,
+    assumedPools,
   };
   return await handler(ctx);
 }

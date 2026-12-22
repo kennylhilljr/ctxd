@@ -28,7 +28,7 @@ import { readSecret } from "../access/keychain.js";
 import { parseListen } from "../server/http.js";
 import type Database from "better-sqlite3";
 import { resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
-import { resolveScope } from "../hooks/scope.js";
+import { isBypassed, resolveScope } from "../hooks/scope.js";
 
 const SERVICE = "ctxd";
 
@@ -81,10 +81,15 @@ export function launcherScope(
   db: Database.Database,
   scopeArg: string | undefined,
   scopeMap: Record<string, string>,
+  bypassPatterns: readonly string[] = [],
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd(),
 ): string | null {
-  return scopeArg ?? resolveScope(db, sessionDir(env, cwd), scopeMap).scope;
+  if (scopeArg) return scopeArg;
+  const dir = sessionDir(env, cwd);
+  // Step 2's bypass: a bypassed directory resolves no scope, so it never gets a pool persona from it.
+  if (isBypassed(dir, bypassPatterns, env)) return null;
+  return resolveScope(db, dir, scopeMap).scope;
 }
 
 type JsonRpcId = string | number | null;
@@ -337,7 +342,7 @@ export async function run(argv: string[]): Promise<number> {
         console.error(`ctxd mcp: client "${clientName}" not found.`);
         return 1;
       }
-      const scope = launcherScope(db, values.scope, config.scope_map ?? {});
+      const scope = launcherScope(db, values.scope, config.scope_map ?? {}, config.hooks.bypass_patterns ?? []);
       const resolved = launcherToken(db, configPath, { id: client.client_id, name: clientName }, { ctxdPool: process.env.CTXD_POOL, scope });
       for (const notice of resolved.notices) console.error(`ctxd mcp: ${notice}`);
       token = resolved.token;

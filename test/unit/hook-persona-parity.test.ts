@@ -10,6 +10,7 @@ import { launcherScope, launcherToken } from "../../src/cli/mcp.js";
 import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
 import { sessionEndHandler, ticketPools, type SessionEndTicket } from "../../src/hooks/writeMoments.js";
 import { readStateFile } from "../../src/hooks/stateFile.js";
+import { sessionPersonaPath, sweptSessionPools } from "../../src/hooks/sessionPersona.js";
 
 /**
  * Issue 286, HK-23: hooks and the `ctxd mcp` launcher resolve the same persona for a session
@@ -35,6 +36,7 @@ interface Fixture {
 let f: Fixture;
 let captured: HookContext | undefined;
 const savedHandler = HOOK_HANDLERS["pre-compact"];
+const savedStart = HOOK_HANDLERS["session-start"];
 
 function issue(db: Database.Database, clientId: string, nodeId: string, pools: string[], createdAt: string, keychain: Map<string, string>): void {
   db.prepare("INSERT INTO persona_tokens (token_hash, client_id, pools, node_id, created_at) VALUES (?, ?, ?, ?, ?)").run(
@@ -99,29 +101,32 @@ beforeEach(() => {
   f = { db, root, configPath, dataDir: root, clientId, dirs, scopeMap, keychain };
 
   captured = undefined;
-  HOOK_HANDLERS["pre-compact"] = (ctx) => {
+  const capture = (ctx: HookContext): undefined => {
     captured = ctx;
     return undefined;
   };
+  HOOK_HANDLERS["pre-compact"] = capture;
+  HOOK_HANDLERS["session-start"] = capture;
 });
 
 afterEach(() => {
   HOOK_HANDLERS["pre-compact"] = savedHandler;
+  HOOK_HANDLERS["session-start"] = savedStart;
   delete (globalThis as Record<symbol, unknown>)[KEYCHAIN];
   f.db.close();
   rmSync(f.root, { recursive: true, force: true });
 });
 
 /** The pools a hook in `cwd` runs under, via the real dispatch path. */
-async function hookPools(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: string): Promise<readonly string[] | undefined> {
+async function hookPools(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: string, event: "pre-compact" | "session-start" = "pre-compact", sessionId: string = newId()): Promise<readonly string[] | undefined> {
   await dispatchWithDb(
     f.db,
-    "pre-compact",
+    event,
     CLAUDE_CODE_ADAPTER,
     "claude-code",
     scopeArg,
     cwd,
-    { session_id: newId(), cwd },
+    { session_id: sessionId, cwd },
     f.scopeMap,
     f.dataDir,
     undefined,
@@ -133,8 +138,8 @@ async function hookPools(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: st
 }
 
 /** The launcher's pools and token for a session started in `cwd`, via its real scope and token steps. */
-function launcher(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: string): { token: string; assumedPools: string[]; notices: string[] } {
-  const scope = launcherScope(f.db, scopeArg, f.scopeMap, env, cwd);
+function launcher(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: string, bypass: string[] = []): { token: string; assumedPools: string[]; notices: string[] } {
+  const scope = launcherScope(f.db, scopeArg, f.scopeMap, bypass, env, cwd);
   return launcherToken(f.db, f.configPath, { id: f.clientId, name: "claude-code" }, { ctxdPool: env.CTXD_POOL, scope });
 }
 
@@ -222,5 +227,30 @@ describe("issue 286: a SessionEnd ticket carries the session's pools to the work
     expect(ticketPools(f.db, f.clientId, undefined)).toBeUndefined(); // a ticket from before issue 286
     f.db.prepare("UPDATE persona_tokens SET revoked_at = ? WHERE pools = '[\"pool-dev\"]'").run(now());
     expect(ticketPools(f.db, f.clientId, ["pool-dev"])).toEqual([]);
+  });
+});
+
+describe("issue 286: the crash sweep uses the pools the session's SessionStart recorded", () => {
+  it("records the SessionStart persona and honors it only while still issued", async () => {
+    const sessionId = newId();
+    const ref = `claude-code:${sessionId}`;
+    await hookPools(f.dirs.app, { CTXD_POOL: "pool-dev" }, undefined, "session-start", sessionId);
+    expect(readStateFile<{ assumedPools: string[] }>(sessionPersonaPath(f.dataDir, ref))?.assumedPools).toEqual(["pool-dev"]);
+    expect(sweptSessionPools(f.db, f.dataDir, ref, f.clientId)).toEqual(["pool-dev"]);
+    f.db.prepare("UPDATE persona_tokens SET revoked_at = ? WHERE pools = '[\"pool-dev\"]'").run(now());
+    expect(sweptSessionPools(f.db, f.dataDir, ref, f.clientId)).toEqual([]);
+  });
+
+  it("is _me-only for a session with nothing recorded, not the scope's persona", () => {
+    expect(sweptSessionPools(f.db, f.dataDir, `claude-code:${newId()}`, f.clientId)).toEqual([]);
+    expect(sweptSessionPools(f.db, undefined, `claude-code:${newId()}`, f.clientId)).toEqual([]);
+  });
+});
+
+describe("issue 286: the launcher takes no pool persona from a bypassed directory (8.4 step 2)", () => {
+  it("resolves no scope there, by pattern or CTXD_BYPASS, but still honors an explicit --scope", () => {
+    expect(launcher(f.dirs.app, {}, undefined, [`${f.dirs.app}/**`])).toMatchObject({ assumedPools: [], token: "me-only-token" });
+    expect(launcher(f.dirs.app, { CTXD_BYPASS: "1" })).toMatchObject({ assumedPools: [], token: "me-only-token" });
+    expect(launcher(f.dirs.app, {}, "sample-app", [`${f.dirs.app}/**`]).assumedPools).toEqual(["pool-ops"]);
   });
 });
