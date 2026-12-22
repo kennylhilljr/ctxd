@@ -114,6 +114,18 @@ describe("doc map is authoritative for latest LLD, contract and test plan versio
     expect(signed).toMatch(/No key file is read, created or\s+adopted/);
   });
 
+  it("the mapped Replication LLD's 7.3 and Operations LLD's doctor list state the receive clock bound (#250, RP-AC-1)", () => {
+    const doc = (name: string) => read(`docs/${links(map).find((link) => link.name === name)!.path}`);
+    const replication = doc("LLD-replication");
+    const apply = replication.slice(replication.indexOf("### 7.3 Applying an event"), replication.indexOf("### 7.4"));
+    expect(apply).toContain("**Receive bound (#250, RP-AC-1).**");
+    expect(apply).toContain("the skip is kept");
+    expect(replication).toContain("reason `hlc_ahead physical_ms=<ms> skew_ms=<ms> limit_ms=<ms>`");
+    const operations = doc("LLD-operations");
+    expect(operations).toContain("  - future events: warns (`WARN`)");
+    expect(operations).toContain("(reason `hlc_ahead`");
+  });
+
   it("AGENTS.md states the rule without a new HLD version per LLD version", () => {
     const agents = read("AGENTS.md");
     const rule = agents.split("\n").find((line) => line.includes("is authoritative for which version of each document is latest"));
