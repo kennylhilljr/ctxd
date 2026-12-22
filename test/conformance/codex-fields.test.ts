@@ -87,8 +87,8 @@ describe("Codex adapter fields (Spec v11 section 16 items 1 and 9)", () => {
     for (const event of ["session-start", "stop", "pre-compact", "pre-tool-use", "post-tool-use", "session-end", "user-prompt-submit", "subagent-start"] as const) {
       expect(hookBudgetMs(event, CODEX_ADAPTER)).toBe(1000);
     }
-    // Claude Code is unchanged: 80% of its 600 s default.
-    expect(hookBudgetMs("pre-compact", CLAUDE_CODE_ADAPTER)).toBe(480_000);
+    // Claude Code uses 80% of the 5 s timeout ctxd installs on PreCompact, not its 600 s default (#277).
+    expect(hookBudgetMs("pre-compact", CLAUDE_CODE_ADAPTER)).toBe(4000);
   });
 
   it("HK-6: time spent before dispatch (config, stdin) comes out of the Codex cap; none left means no dispatch", () => {
@@ -96,7 +96,7 @@ describe("Codex adapter fields (Spec v11 section 16 items 1 and 9)", () => {
     expect(dispatchBudgetMs("session-start", CODEX_ADAPTER, 300)).toBe(700);
     expect(dispatchBudgetMs("stop", CODEX_ADAPTER, 1000)).toBe(0);
     expect(dispatchBudgetMs("session-end", CODEX_ADAPTER, 1500)).toBe(0);
-    // Claude Code is unchanged: its budget is for dispatch alone.
+    // Claude Code: elapsed time comes out of 80% of the installed 5 s, then SessionStart's 1 s cap applies: min(1000, 4000 - 1000).
     expect(dispatchBudgetMs("session-start", CLAUDE_CODE_ADAPTER, 1000)).toBe(1000);
   });
 

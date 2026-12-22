@@ -171,23 +171,30 @@ export async function dispatchWithDb(
 
 /**
  * The internal deadline for one hook call (LLD Hooks 9.1): the adapter's own hookBudgetMs when it
- * declares one (Codex 1 s, HK-6), else 80% of the client's default timeout, and never more than
- * 1 second of synchronous work for SessionStart and Stop.
+ * declares one (Codex 1 s, HK-6), else 80% of the timeout ctxd installs for the event (Claude Code,
+ * #277), else 80% of the client's default timeout, and never more than 1 second of synchronous
+ * work for SessionStart and Stop.
  */
 export function hookBudgetMs(event: CtxdHookEvent, adapter: HookAdapter): number {
   if (adapter.limits.hookBudgetMs !== undefined) return adapter.limits.hookBudgetMs;
-  const budget = Math.round(adapter.limits.defaultTimeoutMs * 0.8);
-  return event === "session-start" || event === "stop" ? Math.min(1000, budget) : budget;
+  const installed = adapter.limits.installedTimeoutMs?.[event];
+  return capSyncWork(event, Math.round((installed ?? adapter.limits.defaultTimeoutMs) * 0.8));
+}
+
+function capSyncWork(event: CtxdHookEvent, budgetMs: number): number {
+  return event === "session-start" || event === "stop" ? Math.min(1000, budgetMs) : budgetMs;
 }
 
 /**
  * What dispatch may still spend after `elapsedMs` already spent in this call (config, stdin). An
- * adapter's hookBudgetMs caps the whole call, so the elapsed time comes out of it; otherwise the
- * budget is for dispatch alone, as before.
+ * adapter's hookBudgetMs, or the timeout ctxd installs for the event, bounds the whole call, so
+ * the elapsed time comes out of it; otherwise the budget is for dispatch alone, as before.
  */
 export function dispatchBudgetMs(event: CtxdHookEvent, adapter: HookAdapter, elapsedMs: number): number {
-  const budget = hookBudgetMs(event, adapter);
-  return adapter.limits.hookBudgetMs === undefined ? budget : Math.max(0, budget - elapsedMs);
+  if (adapter.limits.hookBudgetMs !== undefined) return Math.max(0, adapter.limits.hookBudgetMs - elapsedMs);
+  const installed = adapter.limits.installedTimeoutMs?.[event];
+  if (installed === undefined) return hookBudgetMs(event, adapter);
+  return Math.max(0, capSyncWork(event, Math.round(installed * 0.8) - elapsedMs));
 }
 
 /**

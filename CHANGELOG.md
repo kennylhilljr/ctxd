@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: Claude Code hook deadlines follow the timeouts ctxd installs ([#277](https://github.com/kennylhilljr/ctxd/issues/277))
+
+ctxd's internal deadline for a Claude Code hook was 80% of Claude Code's 600 second default, 480 seconds on every event but SessionStart and Stop, while `ctxd install-hooks` gives those hooks 2 to 5 seconds. The Claude Code adapter now carries the per-event timeouts ctxd installs, `install-hooks` reads the same table, and the deadline is 80% of the installed timeout measured from process start (SessionStart and Stop keep their 1 second cap). Codex is unchanged. [Hooks LLD v5](docs/lld/LLD-hooks-v5.md) records the rule in 9.1.
+
 ### Fix: purge scrubs the live database file ([#252](https://github.com/kennylhilljr/ctxd/issues/252))
 
 A plain `ctxd purge`, or a purge applied through sync, erased the entry but left its text on disk: the search index kept the deleted tokens in older segments, and freed pages kept the old bytes, until a later FTS merge or `VACUUM`. Every database connection now runs with `secure_delete` on, and after a local purge, and once after a pull that applied a purge, the node merges the search index and checkpoints the write-ahead log, so the purged text is no longer in the database file or the WAL. Pages freed by an older version keep their bytes until a `VACUUM`. [LLD: Context hygiene v3](docs/lld/LLD-context-hygiene-v3.md) adds this as step 6 of 7.6.6, and [Test plan v53](docs/test/test-plan-v53.md) maps the new tests to CH-AC-4.

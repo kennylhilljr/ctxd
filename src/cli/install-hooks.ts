@@ -24,29 +24,31 @@ import { parseArgs } from "node:util";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { CLAUDE_CODE_INSTALLED_TIMEOUT_MS, type CtxdHookEvent } from "../hooks/adapters.js";
 
 export const INSTALL_HOOKS_CLIENTS = ["claude-code", "codex"] as const;
 export type InstallHooksClient = (typeof INSTALL_HOOKS_CLIENTS)[number];
 
 /** The exact `hooks` block for Claude Code's `.claude/settings.json` (SPEC v6 section 9.4). */
 export function claudeCodeHooksConfig(): object {
+  const seconds = (event: CtxdHookEvent): number => CLAUDE_CODE_INSTALLED_TIMEOUT_MS[event]! / 1000;
   return {
     hooks: {
-      SessionStart: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "session-start", "--client", "claude-code"], timeout: 5 }] }],
-      SubagentStart: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "subagent-start", "--client", "claude-code"], timeout: 5 }] }],
-      PreCompact: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "pre-compact", "--client", "claude-code"], timeout: 5 }] }],
-      Stop: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "stop", "--client", "claude-code"], timeout: 5 }] }],
-      SessionEnd: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "session-end", "--client", "claude-code"], timeout: 2 }] }],
+      SessionStart: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "session-start", "--client", "claude-code"], timeout: seconds("session-start") }] }],
+      SubagentStart: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "subagent-start", "--client", "claude-code"], timeout: seconds("subagent-start") }] }],
+      PreCompact: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "pre-compact", "--client", "claude-code"], timeout: seconds("pre-compact") }] }],
+      Stop: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "stop", "--client", "claude-code"], timeout: seconds("stop") }] }],
+      SessionEnd: [{ hooks: [{ type: "command", command: "ctxd", args: ["hook", "session-end", "--client", "claude-code"], timeout: seconds("session-end") }] }],
       PostToolUse: [
         {
           matcher: "Bash",
-          hooks: [{ type: "command", command: "ctxd", args: ["hook", "post-tool-use", "--client", "claude-code"], timeout: 5, async: true }],
+          hooks: [{ type: "command", command: "ctxd", args: ["hook", "post-tool-use", "--client", "claude-code"], timeout: seconds("post-tool-use"), async: true }],
         },
       ],
       PreToolUse: [
         {
           matcher: "Read|Edit|Write|MultiEdit|Glob|Grep|Bash",
-          hooks: [{ type: "command", command: "ctxd", args: ["hook", "pre-tool-use", "--client", "claude-code"], timeout: 3 }],
+          hooks: [{ type: "command", command: "ctxd", args: ["hook", "pre-tool-use", "--client", "claude-code"], timeout: seconds("pre-tool-use") }],
         },
       ],
     },
