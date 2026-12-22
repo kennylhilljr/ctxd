@@ -37,7 +37,7 @@ flowchart TB
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v12](spec/SPEC-v12.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
 | L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v8](contracts/cli-reference-v8.md) | A, human review at Gate 3 | `component-designer` |
-| L4 Test plan | `test/test-plan-vN.md` | [Test plan v52](test/test-plan-v52.md) | A | `test-architect` |
+| L4 Test plan | `test/test-plan-vN.md` | [Test plan v53](test/test-plan-v53.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
 
@@ -63,7 +63,7 @@ Beside the stack:
 | Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v4](lld/LLD-hooks-v4.md) |
 | Claims and write intent | [v4](prd/components/PRD-claims-v4.md) | CL-1 to CL-14 | CL-AC-n | [Claims v2](lld/LLD-claims-v2.md) |
 | Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v3](lld/LLD-security-access-v3.md), [Replication v14](lld/LLD-replication-v14.md) 7.7, [Operations v7](lld/LLD-operations-v7.md) 12.1 (export) |
-| Context hygiene | [v3](prd/components/PRD-context-hygiene-v3.md) | CH-1 to CH-12 | CH-AC-n | [Context hygiene v2](lld/LLD-context-hygiene-v2.md) |
+| Context hygiene | [v3](prd/components/PRD-context-hygiene-v3.md) | CH-1 to CH-12 | CH-AC-n | [Context hygiene v3](lld/LLD-context-hygiene-v3.md) |
 | Replication and offline work | [v9](prd/components/PRD-replication-v9.md) | RP-1 to RP-20 | RP-AC-n | [Replication v14](lld/LLD-replication-v14.md) |
 | Briefs and search | [v5](prd/components/PRD-briefs-search-v5.md) | BS-1 to BS-20 | BS-AC-n | [Briefs and search v2](lld/LLD-briefs-search-v2.md), [MCP tools v1](contracts/mcp-tools-v1.md) |
 | Filesystem view | [v3](prd/components/PRD-filesystem-view-v3.md) | FS-1 to FS-10 | FS-AC-n | [Data model v3](lld/LLD-data-model-v3.md) 4.2, [Operations v7](lld/LLD-operations-v7.md) 12.1 |

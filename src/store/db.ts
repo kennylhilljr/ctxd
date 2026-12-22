@@ -231,6 +231,9 @@ export function openDatabase(path: string, { create = false, busyTimeoutMs }: Op
 function initializeDatabase(db: Database.Database, path: string, create: boolean): void {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+  // Purge (LLD context hygiene v3 7.6.6) must not leave erased content in freed pages or freed
+  // cell space, so every connection zeroes deleted content.
+  db.pragma("secure_delete = ON");
   // Loaded unconditionally, independent of semantic_search.compute: every node must be able to
   // store and query vectors that arrive through sync, even one that never computes its own
   // (ADR 0004). No model and no network dependency, so this is always cheap and safe.

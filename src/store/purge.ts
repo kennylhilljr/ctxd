@@ -32,6 +32,9 @@ import { nextEventHlc } from "./hlc.js";
  * - "--rewrite-backups" (step 5) waited for the M4 encrypted backup system; done in
  *   src/cli/purge.ts, which makes a fresh backup through src/cli/backup.ts and deletes every
  *   other backup (CH-AC-6).
+ * - Old FTS segments and freed pages kept purged bytes on the live node (#252). Step 6 now runs
+ *   `scrubAfterPurge` (which includes `compactSearchIndex`) after every local purge and once
+ *   after a pull that applied one.
  */
 
 export interface PurgePreview {
@@ -111,9 +114,33 @@ export function purgeEntry(ctx: WriteContext, ref: string, reason: string): Purg
 /**
  * Merges `entries_fts` into a single segment (FTS5 'optimize'). An FTS5 delete only appends a
  * delete marker: the purged entry's tokens stay in older index segments until a merge, and
- * `VACUUM INTO` would copy them into a backup. `ctxd purge --rewrite-backups` runs this before
- * its fresh backup (CH-AC-6). It changes no entry and no event, only the derived index's layout.
+ * `VACUUM INTO` would copy them into a backup. Part of `scrubAfterPurge`, so it runs after every
+ * purge, before `--rewrite-backups` makes its fresh backup (CH-AC-6). It changes no entry and no
+ * event, only the derived index's layout.
  */
 export function compactSearchIndex(db: Database.Database): void {
   db.exec("INSERT INTO entries_fts(entries_fts) VALUES ('optimize')");
+}
+
+export interface PurgeScrubResult {
+  checkpointBusy: boolean;
+}
+
+/**
+ * Step 6 of applying a purge (LLD context hygiene v3 7.6.6): removes the purged bytes from the
+ * live database file and its write-ahead log.
+ * 1. FTS5 'optimize' rewrites the index into one segment, dropping the deleted tokens.
+ * 2. secure_delete (set on every connection by openDatabase) zeroes the cells and pages freed by
+ *    the purge and by the optimize.
+ * 3. A TRUNCATE checkpoint copies the zeroed page images into the main file and empties the WAL.
+ * Another connection (for example the running server) can make the checkpoint busy. The zeroed
+ * images are then already in the WAL, and the next checkpoint copies them over the old pages in the
+ * main file (the same reasoning as migratePeerOutgoingTokens in src/sync/peer-token.ts). Older WAL
+ * frames keep the old bytes until the WAL is reused from its start or deleted when the last
+ * connection closes. Never throws on busy; other database errors propagate.
+ */
+export function scrubAfterPurge(db: Database.Database): PurgeScrubResult {
+  compactSearchIndex(db);
+  const [status] = db.pragma("wal_checkpoint(TRUNCATE)") as { busy: number }[];
+  return { checkpointBusy: Boolean(status?.busy) };
 }

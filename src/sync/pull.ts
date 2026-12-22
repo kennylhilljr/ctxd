@@ -9,6 +9,7 @@ import { verifySigningCutoff, type SigningCutoff } from "../security/event-signa
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { decryptSealed, encryptSealed, type CiphertextEnvelope } from "../sealed/crypto.js";
 import type { SealedPoolStore } from "../sealed/store.js";
+import { scrubAfterPurge } from "../store/purge.js";
 import { syncSignalsForScope } from "../journal/sync.js";
 
 /** POST /v1/pull's request and response bodies (Spec v8 7.1). */
@@ -170,6 +171,7 @@ export async function pullFromPeer(
     | undefined;
   const binding: PeerBinding = { nodeId: peerIdentity?.remote_node_id ?? null, publicKey: peerIdentity?.remote_public_key ?? null, signedCutoff: null };
   const tally: Tally = { pulled: 0, conflicts: 0, purged: 0, deferred: 0, rejected: 0 };
+  let purgedMain = false;
   const count = (result: ApplyResult) => {
     if (result.outcome === "fast-forward") tally.pulled++;
     else if (result.outcome === "conflict-resolved") tally.conflicts++;
@@ -182,6 +184,7 @@ export async function pullFromPeer(
     try {
       event = decodeIncoming(incoming, sealedKeys);
       count(applyDecoded(db, peer.name, binding, incoming, event, signalScopes, sealedStore));
+      if (event.op === "purge" && !isSealedItem(incoming)) purgedMain = true;
       // A purge applied inside a sealed pool can't reach this table in the main database itself.
       if (event.op === "purge") db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(event.entryId);
       return true;
@@ -213,48 +216,66 @@ export async function pullFromPeer(
     })();
   };
 
-  inBatch((signalScopes) => retry(db.prepare(
-    "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL ORDER BY origin_node, origin_seq, event_id",
-  ).all(peer.name) as { event_id: string; raw: string }[], signalScopes));
-
-  /**
-   * Adopt the bound peer's signed signature cutoff (#113) for this pull: its own unsigned events
-   * below it are its history from before it signed, which it may deliver. The first time it
-   * verifies, the peer's refused events from that origin below it are retried at once, so history
-   * refused by an earlier pull, or by an earlier version, heals now. Each was already counted as
-   * rejected this pull by the retry above, so the ones that apply come back out of the tally.
-   */
-  const adoptSigningCutoff = (signing: unknown, signalScopes: Set<string>): void => {
-    if (binding.signedCutoff !== null) return;
-    const cutoff = adoptedCutoff(db, binding, signing);
-    if (cutoff === null) return;
-    binding.signedCutoff = cutoff;
-    const rows = db.prepare(
-      "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL AND origin_node = ? AND origin_seq < ? ORDER BY origin_seq, event_id",
-    ).all(peer.name, binding.nodeId, cutoff) as { event_id: string; raw: string }[];
-    const rejected = tally.rejected;
-    tally.rejected = rejected - retry(rows, signalScopes);
-  };
-
-  let more = true;
   let lastThrough: Record<string, number> = {};
-  while (more) {
-    const res = await fetchImpl(new URL("/v1/pull", peer.url), {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${peer.outgoingToken}` },
-      body: JSON.stringify({ node: selfNodeId, vector, limit: 500 } satisfies PullRequest),
-    });
-    if (!res.ok) throw new Error(`pull from ${peer.name} failed: HTTP ${res.status}`);
-    const body = (await res.json()) as PullResponse;
+  try {
+    inBatch((signalScopes) => retry(db.prepare(
+      "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL ORDER BY origin_node, origin_seq, event_id",
+    ).all(peer.name) as { event_id: string; raw: string }[], signalScopes));
 
-    inBatch((signalScopes) => {
-      adoptSigningCutoff(body.signing, signalScopes);
-      for (const incoming of body.events) attempt(incoming, signalScopes);
-      storeThrough(db, peer.name, body.through);
-    });
-    Object.assign(vector, body.through);
-    lastThrough = body.through;
-    more = body.more;
+    /**
+     * Adopt the bound peer's signed signature cutoff (#113) for this pull: its own unsigned events
+     * below it are its history from before it signed, which it may deliver. The first time it
+     * verifies, the peer's refused events from that origin below it are retried at once, so history
+     * refused by an earlier pull, or by an earlier version, heals now. Each was already counted as
+     * rejected this pull by the retry above, so the ones that apply come back out of the tally.
+     */
+    const adoptSigningCutoff = (signing: unknown, signalScopes: Set<string>): void => {
+      if (binding.signedCutoff !== null) return;
+      const cutoff = adoptedCutoff(db, binding, signing);
+      if (cutoff === null) return;
+      binding.signedCutoff = cutoff;
+      const rows = db.prepare(
+        "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL AND origin_node = ? AND origin_seq < ? ORDER BY origin_seq, event_id",
+      ).all(peer.name, binding.nodeId, cutoff) as { event_id: string; raw: string }[];
+      const rejected = tally.rejected;
+      tally.rejected = rejected - retry(rows, signalScopes);
+    };
+
+    let more = true;
+    while (more) {
+      const res = await fetchImpl(new URL("/v1/pull", peer.url), {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${peer.outgoingToken}` },
+        body: JSON.stringify({ node: selfNodeId, vector, limit: 500 } satisfies PullRequest),
+      });
+      if (!res.ok) throw new Error(`pull from ${peer.name} failed: HTTP ${res.status}`);
+      const body = (await res.json()) as PullResponse;
+
+      inBatch((signalScopes) => {
+        adoptSigningCutoff(body.signing, signalScopes);
+        for (const incoming of body.events) attempt(incoming, signalScopes);
+        storeThrough(db, peer.name, body.through);
+      });
+      Object.assign(vector, body.through);
+      lastThrough = body.through;
+      more = body.more;
+    }
+  } finally {
+    // LLD context hygiene v3 7.6.6 step 6: once per pull that applied a purge to the main database,
+    // drop the purged bytes from old FTS segments, freed pages and the WAL. In `finally`, after each
+    // page's transaction has committed, because a later page that fails would otherwise skip it, and
+    // the next pull no longer sees that purge as new. A failure here must not fail a pull whose events
+    // and cursors are already stored, nor mask the pull's own error: the next scrub (any later purge,
+    // local or pulled) merges the whole index again. A busy checkpoint is fine for the main file,
+    // which gets the zeroed pages at the next checkpoint. Sealed pools are encrypted at rest and not
+    // scrubbed.
+    if (purgedMain) {
+      try {
+        scrubAfterPurge(db);
+      } catch {
+        // See above: best effort here, retried by the next scrub.
+      }
+    }
   }
   // Spec 7.4's tentative-claim check (src/store/claim.ts) reads this: a completed pull counts as
   // "successful" whether or not it carried any new events, so an idle-but-reachable peer still
