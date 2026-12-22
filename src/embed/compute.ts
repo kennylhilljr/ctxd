@@ -21,12 +21,12 @@ import { nowIso } from "../core/time.js";
 import { canonicalJson } from "../store/idempotency.js";
 import { applyEvent } from "../store/materialize.js";
 import type { WriteContext } from "../store/write.js";
-import { EMBEDDING_DIM, MODEL_DTYPE, MODEL_ID, loadEmbedder } from "./model.js";
+import { EMBEDDING_DIM, FULL_MODEL_ID, loadEmbedder } from "./model.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "../store/origin-seq.js";
 import { nextEventHlc } from "../store/hlc.js";
 
-export const FULL_MODEL_ID = `${MODEL_ID}@${MODEL_DTYPE}`;
+export { FULL_MODEL_ID };
 
 /** Finds or creates the synthetic "embed" client (vendor `local`) attributed on embedding events. */
 export function ensureEmbedClient(db: Database.Database, nodeId: string): string {

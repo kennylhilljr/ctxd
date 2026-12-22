@@ -21,7 +21,7 @@ import { formatRef } from "../model/refs.js";
 import { CtxdError } from "../core/errors.js";
 import { score } from "./rank.js";
 import type { RequestContext } from "../server/context.js";
-import { isModelCached, loadEmbedder } from "../embed/model.js";
+import { FULL_MODEL_ID, isModelCached, loadEmbedder } from "../embed/model.js";
 import { vecSearch } from "../embed/vec.js";
 
 /**
@@ -154,7 +154,7 @@ async function hybridRelevance(
   if (!embedder) return null;
 
   const queryVector = await embedder.embed(query);
-  const vecMatches = vecSearch(ctx.db, queryVector, RRF_VEC_CANDIDATES);
+  const vecMatches = vecSearch(ctx.db, queryVector, RRF_VEC_CANDIDATES, FULL_MODEL_ID);
   const vecRankByEntry = new Map(vecMatches.map((m) => [m.entryId, m.rank]));
 
   const known = new Set(rows.map((r) => r.entry_id));

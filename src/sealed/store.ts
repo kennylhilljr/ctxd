@@ -10,6 +10,7 @@ import type { SealedKeyProvider } from "./key-provider.js";
 import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 import { HlcClock } from "../core/hlc.js";
 import { purgeEntry } from "../store/purge.js";
+import { retryPendingEmbeddings } from "../sync/apply.js";
 import { registerOriginSequenceCoordinator } from "../store/origin-seq.js";
 import { databasePath, FileEventKeyProvider, KEY_FILE, registerSigningAuthority } from "../security/event-signatures.js";
 
@@ -273,6 +274,13 @@ export class SealedPoolStore {
     if (!pool?.sealed_file) throw new Error("sealed pool not found");
     const sealed = this.databases.open(`${this.dataDir}/${pool.sealed_file}`, this.keys.get(poolId), false);
     this.register(sealed);
+    // Embedding events stored pending before #227, possibly copied in when the pool was sealed. Best
+    // effort: one that still cannot apply stays pending and must never block the unlock.
+    try {
+      retryPendingEmbeddings(sealed);
+    } catch {
+      // left pending for the next unlock or a later event for the same entry
+    }
     this.openPools.set(poolId, { db: sealed, expiresAt: Date.now() + this.unlockMinutes * 60_000 });
     if (this.purgeReplay) this.replayQueuedPurges(poolId, this.purgeReplay);
   }

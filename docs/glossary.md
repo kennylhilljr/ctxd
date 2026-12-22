@@ -9,7 +9,7 @@
 
 | Term | Definition | Specified in |
 |---|---|---|
-| Brief | A budgeted, deterministic assembly of a scope's most useful entries, in `micro`, `normal` or `full` size | [LLD: Briefs and search](lld/LLD-briefs-search-v1.md) 11.1 |
+| Brief | A budgeted, deterministic assembly of a scope's most useful entries, in `micro`, `normal` or `full` size | [LLD: Briefs and search](lld/LLD-briefs-search-v2.md) 11.1 |
 | Claim (lease) | A time-limited statement that a client is working on a task, optionally with write intent | [LLD: Claims](lld/LLD-claims-v2.md) 7.5 |
 | Client | An agent installation with its own token, for example `claude-code@air`; every write is attributed to one | [LLD: Data model](lld/LLD-data-model-v2.md) 4 |
 | Drift | Files changed under a claim that its declared write intent did not cover | [LLD: Claims](lld/LLD-claims-v2.md) 7.5.4 |
@@ -20,7 +20,7 @@
 | Hook | A client lifecycle event that runs `ctxd hook <event>` | [LLD: Hooks](lld/LLD-hooks-v4.md) 9 |
 | Journal | Short, immutable records of what happened, each with a significance | [Memory and journal](prd/components/PRD-memory-journal-v2.md) |
 | Node | One machine running `ctxd server` with its own replica, role `home` or `roaming` | [LLD: Replication](lld/LLD-replication-v13.md) 7 |
-| Open signal | A blocker, incident, blocking task or open flag, pinned in briefs until resolved | [LLD: Briefs and search](lld/LLD-briefs-search-v1.md) 11.4 |
+| Open signal | A blocker, incident, blocking task or open flag, pinned in briefs until resolved | [LLD: Briefs and search](lld/LLD-briefs-search-v2.md) 11.4 |
 | Part | One independently versioned piece of an entry: content, status, relations, claim, meta or embedding | [LLD: Data model](lld/LLD-data-model-v2.md) 4 |
 | Path | A stable `ctxd://<scope>/<folder>/<file>` address for every entry and folder | [LLD: Data model](lld/LLD-data-model-v2.md) 4.2 |
 | Persona pool | A named set of scope grants shared by the agents assigned to it | [Persona pools and access](prd/components/PRD-pools-access-v4.md) |
@@ -37,7 +37,7 @@
 | Term | Definition | Specified in |
 |---|---|---|
 | A, C, H | Section ownership tags: agent-generated, co-authored (agent drafts, owner decides), human-authored | [SDD standard](standards/spec-driven-development-v1.md) |
-| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v46.md) |
+| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v47.md) |
 | ADR | Architecture decision record: numbered once, superseded rather than versioned | [ADR template](templates/adr-template.md) |
 | Constitution | The rules every agent and document obey; in this repository, `AGENTS.md` | [AGENTS.md](../AGENTS.md) |
 | Contract | The external surface of a component (MCP tools, CLI); changes need owner approval | [contracts/](contracts/) |

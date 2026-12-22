@@ -4,7 +4,7 @@ import type { NodeRole, Replication } from "../core/kinds.js";
 import { nowIso } from "../core/time.js";
 import { mayReplicate } from "../security/policy.js";
 import { redactSecrets, sanitize } from "../security/redact.js";
-import { applyEvent, toWireEvent, type ApplyResult, type EventRow, type WireEvent } from "./apply.js";
+import { applyEvent, retryPendingEmbeddings, toWireEvent, type ApplyResult, type EventRow, type WireEvent } from "./apply.js";
 import { verifySigningCutoff, type SigningCutoff } from "../security/event-signatures.js";
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { decryptSealed, encryptSealed, type CiphertextEnvelope } from "../sealed/crypto.js";
@@ -146,6 +146,14 @@ export async function pullFromPeer(
   sealedKeys?: SealedKeyProvider,
   sealedStore?: SealedPoolStore,
 ): Promise<PullOutcome> {
+  if (!pendingEmbeddingsRetried.has(db)) {
+    try {
+      retryPendingEmbeddings(db);
+      pendingEmbeddingsRetried.add(db);
+    } catch {
+      // Best effort: never blocks the pull. Not marked done, so the next pull tries again (a busy database, for example).
+    }
+  }
   const vector = currentVector(db, peer.name);
   // A row with only one of the two identity columns set still counts as key-bound (fail closed).
   const peerIdentity = db.prepare("SELECT remote_node_id, remote_public_key FROM peers WHERE peer_id = ?").get(peer.peerId) as
@@ -264,6 +272,9 @@ function applyDecoded(
   if (!sealedStore) throw new Error(`sealed event ${incoming.event_id} has no attached-store router`);
   return sealedStore.withPool(incoming.pool_id, apply);
 }
+
+/** Main databases whose pre-#227 pending embeddings this process already retried; a sealed pool retries its own on unlock (SealedPoolStore.unlock). */
+const pendingEmbeddingsRetried = new WeakSet<Database.Database>();
 
 /**
  * Upsert one refused item into `sync_rejections` (#74). The item is kept exactly as received (a
