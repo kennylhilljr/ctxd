@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a brief counts only the entries it delivers as briefed ([#318](https://github.com/kennylhilljr/ctxd/issues/318))
+
+The latest status, open claims and ready tasks (whose claim lines never counted at all), active conventions, recent decisions and preferences sections marked every row as briefed before cutting their lines to the section budget, and the skill catalog did the same before its budget cut, so a scope with many conventions bumped `read_stats.briefed` for entries no agent saw. Open signals listed entries but never counted them. Spec 11.1 says every entry included increments `read_stats.briefed`: each section now counts only the rows whose lines it kept, the open signals shown count, and an entry shown in two delivered sections counts once. The sources-used card reads the same ids, so its count is fixed too. BS-AC-1 regressions in [Test plan v59](docs/test/test-plan-v59.md).
+
 ### Fix: two concurrent `ctxd node add-peer --token` runs on one peer no longer orphan a keychain secret ([#315](https://github.com/kennylhilljr/ctxd/issues/315))
 
 `addPeer` read the peer's outgoing token reference before storing the new secret, then deleted that stale reference after its commit. When a second `add-peer --token` for the same peer committed in between, both runs deleted the same original secret and the second run's secret stayed in the keychain with nothing pointing at it. The update now reads the reference it replaces inside the same immediate transaction as the write and deletes exactly that secret afterwards. A regression test runs a second `add-peer --token` from inside the first run's keychain write and checks that one secret is left.
