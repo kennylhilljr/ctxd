@@ -27,6 +27,7 @@
  */
 import { HlcClock } from "../core/hlc.js";
 import { assembleBrief, assembleBriefParts, recordBriefed, type BriefInput, type BriefSection } from "../brief/assemble.js";
+import { composeBriefText, cutToFit, dropSectionsToFit } from "../brief/budget.js";
 import { runSearch } from "../search/fts.js";
 import { loadAccessSnapshot, resolveAssumedPools } from "../store/snapshot.js";
 import { loadScopeInfos } from "../tools/support.js";
@@ -81,14 +82,6 @@ function sessionStartVariant(ctx: HookContext): string {
   return typeof value === "string" ? value : "startup";
 }
 
-/** SPEC 11.1 priorities 1 to 3 (header, notices, open signals) are never dropped. */
-const LAST_PROTECTED_PRIORITY = 3;
-const CUT_MARKER = "\n…";
-
-function composeBriefText(notices: readonly string[], sections: readonly BriefSection[]): string {
-  return [notices.join(" "), ...sections.map((s) => s.text)].filter((s) => s.length > 0).join("\n\n");
-}
-
 /**
  * BS-AC-5, SPEC 11.1's hard cap for hook injection: drop whole sections from the lowest priority
  * upward until the text fits `maxChars`; notices and open signals are never dropped. The header
@@ -100,19 +93,8 @@ export function fitSessionStartBrief(
   sections: readonly BriefSection[],
   maxChars: number,
 ): { text: string; kept: BriefSection[] } {
-  const kept = [...sections];
-  let text = composeBriefText(notices, kept);
-  while (text.length > maxChars) {
-    const droppable = kept.filter((s) => s.priority > LAST_PROTECTED_PRIORITY);
-    if (droppable.length === 0) break;
-    const lowest = droppable.reduce((a, b) => (b.priority >= a.priority ? b : a));
-    kept.splice(kept.indexOf(lowest), 1);
-    text = composeBriefText(notices, kept);
-  }
-  if (text.length > maxChars) {
-    text = maxChars > CUT_MARKER.length ? `${text.slice(0, maxChars - CUT_MARKER.length)}${CUT_MARKER}` : text.slice(0, Math.max(0, maxChars));
-  }
-  return { text, kept };
+  const kept = dropSectionsToFit(notices, sections, maxChars);
+  return { text: cutToFit(composeBriefText(notices, kept), maxChars), kept };
 }
 
 /** R1 to R4: a brief sized by SessionStart variant, fitted to the configured character budget by dropping low-priority sections (BS-AC-5). */
