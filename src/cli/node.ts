@@ -237,8 +237,9 @@ function storeInKeychain(name: string, write: () => void): boolean {
 export function revokePeer(db: Database.Database, name: string, keychain: KeychainOptions = {}): number {
   // Read and clear run in one IMMEDIATE transaction, which takes the write lock before the read: a
   // concurrent add-peer --token cannot commit a new reference in between, so the secret deleted
-  // below is the one the cleared row pointed to and none is orphaned (#246).
-  const outcome = db.transaction((): { status: "missing" | "revoked" } | { status: "ok"; token: string | null } => {
+  // below is the one the cleared row pointed to and none is orphaned (#246). Call it outside any open
+  // transaction: nested, better-sqlite3 uses a SAVEPOINT and takes no lock up front.
+  const outcome = db.transaction((): { status: "missing" } | { status: "revoked" } | { status: "ok"; token: string | null } => {
     const peer = db.prepare("SELECT peer_id, revoked_at, outgoing_token FROM peers WHERE name = ?").get(name) as { peer_id: string; revoked_at: string | null; outgoing_token: string | null } | undefined;
     if (!peer) return { status: "missing" };
     if (peer.revoked_at) return { status: "revoked" };
