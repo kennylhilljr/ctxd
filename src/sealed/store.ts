@@ -283,6 +283,14 @@ export class SealedPoolStore {
     if (!pool?.sealed_file) throw new Error("sealed pool not found");
     const sealed = this.databases.open(`${this.dataDir}/${pool.sealed_file}`, this.keys.get(poolId), false);
     this.register(sealed);
+    // Reconcile this node's signing pin each time the pool is opened (Spec 7.7, #289), before anything
+    // else touches the handle; withPool still reconciles per request, since the main database can change.
+    try {
+      copyRoutingMetadata(this.main, sealed);
+    } catch (err) {
+      sealed.close(); // a refused signing pin must not leave a decrypted handle open or cached
+      throw err;
+    }
     // Embedding events stored pending before #227, possibly copied in when the pool was sealed. Best
     // effort: one that still cannot apply stays pending and must never block the unlock.
     try {

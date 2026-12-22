@@ -135,7 +135,10 @@ describe.each(sealedProviders)("signing pin across sealed and main databases (#1
     const f = fixture(provider);
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, other, new Date().toISOString());
-    expect(() => f.write("private-a", on())).toThrow(/Public key changed/);
+    // Since #289 the pool is reconciled when it opens and again for the routed request, so the copied main
+    // pin is checked against the key file and refused before the write path's own "Public key changed" check.
+    expect(() => f.write("private-a", on())).toThrow(/disagree on this node's signing key/);
+    expect(f.store.isUnlocked(f.poolId)).toBe(false);
     f.store.close();
     const sealed = f.rawSealed();
     expect((sealed.prepare("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n).toBe(0);
@@ -249,6 +252,44 @@ describe.each(sealedProviders)("signing pin across sealed and main databases (#1
       const after = f.rawSealed();
       expect(pinOf(after, f.nodeId)!.public_key).toBe(other);
       after.close();
+    });
+
+    it("unlock() alone refuses another key and leaves the pool locked (#289)", () => {
+      const f = fixture(provider);
+      const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 2)").run(f.nodeId, other, new Date().toISOString());
+      sealed.close();
+      expect(() => f.store.unlock(f.poolId)).toThrow(/disagree on this node's signing key/);
+      expect(f.store.isUnlocked(f.poolId)).toBe(false);
+      expect(pinOf(f.db, f.nodeId)).toBeUndefined();
+      f.store.close();
+      const after = f.rawSealed();
+      expect(pinOf(after, f.nodeId)!.public_key).toBe(other);
+      after.close();
+    });
+
+    it("unlock() alone refuses matching pins when the main key file differs (#289)", () => {
+      const f = fixture(provider);
+      const other = generateKeyPairSync("ed25519");
+      writeFileSync(join(f.root, "node.ed25519.pem"), other.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      const pinned = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+      f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, pinned, new Date().toISOString());
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, pinned, new Date().toISOString());
+      sealed.close();
+      expect(() => f.store.unlock(f.poolId)).toThrow(/disagree on this node's signing key/);
+      expect(f.store.isUnlocked(f.poolId)).toBe(false);
+    });
+
+    it("unlock() alone promotes a sealed-only pin that matches the root key file (#289)", () => {
+      const f = fixture(provider);
+      const sealed = f.rawSealed();
+      sealed.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 3)").run(f.nodeId, rootKey(f.root, f.nodeId), new Date().toISOString());
+      sealed.close();
+      f.store.unlock(f.poolId);
+      expect(f.store.isUnlocked(f.poolId)).toBe(true);
+      expect(pinOf(f.db, f.nodeId)).toMatchObject({ public_key: rootKey(f.root, f.nodeId), first_signed_seq: 3 });
     });
 
     it("a peer's pin in the sealed database is not promoted, and an unpinned node still writes unsigned", () => {
