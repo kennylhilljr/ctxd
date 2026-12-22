@@ -7,6 +7,7 @@ import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { run } from "../../src/cli/tree.js";
+import { run as runLs } from "../../src/cli/ls.js";
 
 const FOLDERS = [
   "ctxd://_me/preferences/  1 preference entries",
@@ -89,5 +90,75 @@ describe("ctxd tree (CLI run)", () => {
       expect(err.join("\n")).toContain("must be a non-negative integer");
     }
     expect(out).toEqual([]);
+  });
+});
+
+/** A data directory holding a ctxd.db with a node, the human client and an empty _me scope. */
+function seedEmptyMe(): { dir: string; preference: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "ctxd-tree-empty-"));
+  const at = new Date().toISOString();
+  const nodeId = newId();
+  const humanId = newId();
+  const db = openDatabase(join(dir, "ctxd.db"), { create: true });
+  try {
+    db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'air', 'home', ?)").run(nodeId, at);
+    db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'human', 'human', ?, ?, ?)").run(humanId, nodeId, newId(), at);
+    db.prepare("INSERT INTO scopes (scope_id, name, kind, replication, vendor_policy, created_at) VALUES ('_me', '_me', 'me', 'all', 'any', ?)").run(at);
+  } finally {
+    db.close();
+  }
+  const preference = () => {
+    const w = openDatabase(join(dir, "ctxd.db"));
+    try {
+      const ctx: WriteContext = { db: w, clock: new HlcClock(nodeId), nodeId, clientId: humanId };
+      writeEntry(ctx, { scope: "_me", kind: "preference", title: "Prefer short answers", body: "x", request_id: newId() } as never);
+    } finally {
+      w.close();
+    }
+  };
+  return { dir, preference };
+}
+
+describe("ctxd tree and ls on an empty _me (#264)", () => {
+  let empty: ReturnType<typeof seedEmptyMe>;
+  beforeEach(() => {
+    empty = seedEmptyMe();
+  });
+  afterEach(() => {
+    rmSync(empty.dir, { recursive: true, force: true });
+  });
+
+  it("ctxd tree ctxd://_me -L 2 on an empty _me lists the five canonical folders with 0 entries (FS-AC-1)", () => {
+    expect(run(["ctxd://_me", "-L", "2", "--data-dir", empty.dir])).toBe(0);
+    expect(out).toEqual([
+      "ctxd://_me/",
+      "  ctxd://_me/preferences/  0 preference entries",
+      "  ctxd://_me/conventions/  0 convention entries",
+      "  ctxd://_me/lessons/  0 lesson entries",
+      "  ctxd://_me/skills/  0 skill entries",
+      "  ctxd://_me/journal/  0 journal entries",
+    ]);
+    expect(err).toEqual([]);
+  });
+
+  it("ctxd ls ctxd://_me on an empty _me lists the five canonical folders (FS-AC-1)", () => {
+    expect(runLs(["ctxd://_me", "--data-dir", empty.dir])).toBe(0);
+    expect(out).toEqual([
+      "ctxd://_me/  (_me)",
+      "  ctxd://_me/preferences/  0 preference entries",
+      "  ctxd://_me/conventions/  0 convention entries",
+      "  ctxd://_me/lessons/  0 lesson entries",
+      "  ctxd://_me/skills/  0 skill entries",
+      "  ctxd://_me/journal/  0 journal entries",
+    ]);
+    expect(err).toEqual([]);
+  });
+
+  it("a partly filled _me lists all five folders and the counts it has (FS-AC-1)", () => {
+    empty.preference();
+    expect(run(["ctxd://_me", "-L", "2", "--data-dir", empty.dir])).toBe(0);
+    expect(out).toContain("  ctxd://_me/preferences/  1 preference entries");
+    expect(out).toContain("  ctxd://_me/journal/  0 journal entries");
+    expect(out.filter((l) => /^  ctxd:\/\/_me\/[a-z]+\/  /.test(l))).toHaveLength(5);
   });
 });
