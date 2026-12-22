@@ -7,7 +7,7 @@
 | **Date** | 2026-12-18 |
 | **Supersedes** | [PRD v8](PRD-v8.md) |
 | **Parent** | [Vision v1](../vision/vision-v1.md) (draft for the owner's review) |
-| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v6.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v9.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md), [Mobile inbox](components/PRD-mobile-inbox-v2.md) |
+| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v7.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v9.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v4.md), [Mobile inbox](components/PRD-mobile-inbox-v2.md) |
 | **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v11](../spec/SPEC-v11.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v37](../test/test-plan-v37.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
 ## Changes in v9
@@ -28,7 +28,7 @@ Earlier changes are listed in [PRD v8](PRD-v8.md) and before.
 
 It runs on my own Macs only, with a full replica on each machine. Replicas sync privately over Tailscale whenever they can reach each other. Nothing is exposed to the public internet.
 
-The most important part of the product is not the database. It is **when agents read and write**. The [Hooks and agent lifecycle](components/PRD-hooks-v6.md) component PRD defines that in detail: lifecycle hooks load a compact brief when a session starts and capture a handoff when work ends, so continuity does not depend on an agent remembering to use a tool.
+The most important part of the product is not the database. It is **when agents read and write**. The [Hooks and agent lifecycle](components/PRD-hooks-v7.md) component PRD defines that in detail: lifecycle hooks load a compact brief when a session starts and capture a handoff when work ends, so continuity does not depend on an agent remembering to use a tool.
 
 Alongside project knowledge, ctxd keeps **memory** about me (preferences and experience), **skills** (procedures every agent can follow) and a **journal** of what happened, and it can be browsed like a folder of Markdown files.
 
@@ -127,7 +127,7 @@ This parent PRD sets the product's goals, scope and cross-cutting requirements. 
 |---|---|---|---|---|---|
 | [Knowledge model](components/PRD-knowledge-model-v4.md) | What is stored: scopes (including reserved `_me`, `_me.<pool>`, `_hold.<client>`), entry kinds (including `preference`, `skill`, `journal`), statuses, independently versioned parts, references and paths, relationships, history, review-by dates | FR-1, FR-3, FR-29 to FR-32 | KM- | 4, 4.1 to 4.3, 6, 8.2 | [Data model](../lld/LLD-data-model-v1.md), [Write path](../lld/LLD-write-path-v1.md) |
 | [Persona pools and access](components/PRD-pools-access-v4.md) | Who may see and write what: pools, grants, membership by client or tag, per-session personas and persona tokens, profiles, holding scopes, access requests, sealed pools, per-hop checks | FR-10, FR-16, FR-33 to FR-36, FR-42 | PA- | 4, 8.4, 10.5 to 10.7, 11 | [Security and access](../lld/LLD-security-access-v3.md), [MCP server](../lld/LLD-mcp-server-v3.md) |
-| [Hooks and agent lifecycle](components/PRD-hooks-v6.md) | **When agents read and write**: read moments R1 to R8, write moments W1 to W8 (including automatic journal entries), the Stop-hook nudge, per-client behavior, crash sweep, scope resolution, bypass, path guard, status line | FR-7, FR-8, FR-9, FR-27, FR-28 | HK- | 3, 8.1, 8.3, 9 | [Hooks](../lld/LLD-hooks-v3.md) |
+| [Hooks and agent lifecycle](components/PRD-hooks-v7.md) | **When agents read and write**: read moments R1 to R8, write moments W1 to W8 (including automatic journal entries), the Stop-hook nudge, per-client behavior, crash sweep, scope resolution, bypass, path guard, status line | FR-7, FR-8, FR-9, FR-27, FR-28 | HK- | 3, 8.1, 8.3, 9 | [Hooks](../lld/LLD-hooks-v6.md) |
 | [Claims and write intent](components/PRD-claims-v4.md) | Task claims, write intent, overlap policy, drift audit, stale-claim takeover, claim liveness | FR-17, FR-23 to FR-26 | CL- | 4, 7.4, 7.5, 8.2 | [Claims](../lld/LLD-claims-v2.md) |
 | [Trust and safety](components/PRD-trust-safety-v5.md) | Sanitization, capture filters, bypass, path guard, provenance, review queue and remembered approvals, tokens, vendor policy, network exposure, data at rest | FR-11, FR-12, FR-18, FR-21 | TS- | 6, 6.1, 9.9, 10 | [Write path](../lld/LLD-write-path-v1.md), [Security and access](../lld/LLD-security-access-v3.md) |
 | [Context hygiene](components/PRD-context-hygiene-v3.md) | Cleaning bad context: flag, quarantine and revert by source, scope rollback, purge, review-by dates, tidy | FR-37 to FR-41 | CH- | 4, 7.6, 8.2, 11, 13 | [Context hygiene](../lld/LLD-context-hygiene-v1.md) |
@@ -143,7 +143,7 @@ Each component PRD lists its parent, its siblings and the spec sections that imp
 
 ### 6.2 At a glance: when agents read and write
 
-The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md). In short:
+The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v7.md). In short:
 
 - **Reads happen at session boundaries automatically.** Hooks inject a budgeted brief when a session starts, resumes, compacts or clears (R1 to R5). Agents search mid-session when they need history (R6), and Desktop chats load a brief through project instructions (R8).
 - **Writes happen at session boundaries too.**
@@ -183,9 +183,9 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | FR-4 | Idempotent writes via a client-supplied `request_id` with an input fingerprint; reusing an id with different input is refused | P0 | [Replication](components/PRD-replication-v9.md) |
 | FR-5 | Budgeted briefs at `micro`, `normal`, `full`, assembled deterministically (no model call) | P0 | [Briefs](components/PRD-briefs-search-v5.md) |
 | FR-6 | Full-text search (SQLite FTS5) with ranking by relevance, recency and kind | P0 | [Briefs](components/PRD-briefs-search-v5.md) |
-| FR-7 | `ctxd hook <event>` CLI for Claude Code and Codex hook events (Hooks section 7) | P0 | [Hooks](components/PRD-hooks-v6.md) |
-| FR-8 | Stop-hook nudge rules and guards (Hooks section 6), configurable per scope | P0 | [Hooks](components/PRD-hooks-v6.md) |
-| FR-9 | Scope resolution from the working directory through local bindings (repository identity or path mapping); nothing stored in repositories | P0 | [Hooks](components/PRD-hooks-v6.md) |
+| FR-7 | `ctxd hook <event>` CLI for Claude Code and Codex hook events (Hooks section 7) | P0 | [Hooks](components/PRD-hooks-v7.md) |
+| FR-8 | Stop-hook nudge rules and guards (Hooks section 6), configurable per scope | P0 | [Hooks](components/PRD-hooks-v7.md) |
+| FR-9 | Scope resolution from the working directory through local bindings (repository identity or path mapping); nothing stored in repositories | P0 | [Hooks](components/PRD-hooks-v7.md) |
 | FR-10 | Per-client tokens; every write attributed; tokens revocable | P0 | [Pools](components/PRD-pools-access-v4.md) |
 | FR-11 | Review queue: `proposed` entries listed, approved, edited or rejected via `ctxd review` | P0 | [Trust](components/PRD-trust-safety-v5.md) |
 | FR-12 | Redaction on write: strip `<private>` blocks; strip invisible and bidirectional control characters; reject likely secrets in agent writes; redact in place in mechanical hook captures; sanitize before truncating | P0 | [Trust](components/PRD-trust-safety-v5.md) |
@@ -203,8 +203,8 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | FR-24 | Overlap detection between active claims in a scope, with intent policy `observe`, `warn` (default) or `strict`; overlaps from partitioned nodes surfaced after sync | P1 | [Claims](components/PRD-claims-v4.md) |
 | FR-25 | Drift audit on release: changed files (agent-supplied or derived from session git records) compared with declared paths; drift recorded, briefed and reviewable; never modifies the repository | P1 | [Claims](components/PRD-claims-v4.md) |
 | FR-26 | Facts-first stale claims: expired claims return `CLAIM_STALE` with holder, last activity, handoffs and commits since the claim; reclaim requires `take_over: true`; takeovers recorded and briefed | P1 | [Claims](components/PRD-claims-v4.md) |
-| FR-27 | Hook adapters per client with a conformance kit of recorded fixtures per client version | P0 | [Hooks](components/PRD-hooks-v6.md) |
-| FR-28 | Visibility: status line, `ctxd status`, optional sources-used card | P2 | [Hooks](components/PRD-hooks-v6.md) |
+| FR-27 | Hook adapters per client with a conformance kit of recorded fixtures per client version | P0 | [Hooks](components/PRD-hooks-v7.md) |
+| FR-28 | Visibility: status line, `ctxd status`, optional sources-used card | P2 | [Hooks](components/PRD-hooks-v7.md) |
 | FR-29 | `lesson` entry kind, proposed by default, surfaced by relevance | P1 | [Knowledge](components/PRD-knowledge-model-v4.md) |
 | FR-30 | Stable, citable entry references that follow supersession | P1 | [Knowledge](components/PRD-knowledge-model-v4.md) |
 | FR-31 | Typed relationships between entries, with one-hop retrieval and supersession notices | P1 | [Knowledge](components/PRD-knowledge-model-v4.md) |
@@ -288,7 +288,7 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v6.md
 | Write intent is wrong or missing, so overlaps go unnoticed | Overlap detection is conservative; drift audit on release catches what intent missed; omitted intent is shown as "unknown" in briefs |
 | Overlap warnings become noise and get ignored | Default `warn`, not `strict`; overlaps listed once per claim; per-scope policy |
 | Hidden characters smuggle instructions past review | Invisible and bidirectional control characters stripped from all stored text |
-| Sessions killed without an end hook leave claims and records dangling | Crash sweep at the next session start ([Hooks](components/PRD-hooks-v6.md) 7.1) |
+| Sessions killed without an end hook leave claims and records dangling | Crash sweep at the next session start ([Hooks](components/PRD-hooks-v7.md) 7.1) |
 | Briefs grow past what clients show inline | SessionStart cap of about 9,500 characters, enforced by test |
 | Lessons encode a wrong habit that every agent then follows | Lessons are proposed by default, advisory only, and attributed |
 | Bad context spreads before anyone notices | Any agent can flag; flags leave briefs at once; quarantine and revert by source ([Context hygiene](components/PRD-context-hygiene-v3.md)) |
@@ -467,7 +467,7 @@ DataHub's [context management platform post](https://datahub.com/blog/best-conte
 | 1. Breadth of ingestion | Not a goal; ctxd stores curated knowledge and pointers, not a data estate |
 | 2. Metadata and semantic foundation | Typed kinds, parts, relations ([Knowledge model](components/PRD-knowledge-model-v4.md)) |
 | 3. Expert-validated context | Proposed status and the review queue ([Trust and safety](components/PRD-trust-safety-v5.md)) |
-| 4. Freshness through events | Hooks write at session boundaries; event-log sync ([Hooks](components/PRD-hooks-v6.md), [Replication](components/PRD-replication-v9.md)) |
+| 4. Freshness through events | Hooks write at session boundaries; event-log sync ([Hooks](components/PRD-hooks-v7.md), [Replication](components/PRD-replication-v9.md)) |
 | 5. Shareability across agents | Every MCP client, with hooks for Claude Code and Codex |
 | 6. Activation beyond MCP | Hooks, CLI, Desktop project instructions |
 | 7. Provenance, versioning, auditability | Per-client provenance, full history with prior values |

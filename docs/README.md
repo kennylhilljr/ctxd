@@ -60,7 +60,7 @@ Beside the stack:
 |---|---|---|---|---|
 | Knowledge model | [v4](prd/components/PRD-knowledge-model-v4.md) | KM-1 to KM-17 | KM-AC-n | [Data model v3](lld/LLD-data-model-v3.md), [Write path v1](lld/LLD-write-path-v1.md) |
 | Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v4](lld/LLD-security-access-v4.md), [MCP server v4](lld/LLD-mcp-server-v4.md) |
-| Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v6](lld/LLD-hooks-v6.md) |
+| Hooks and agent lifecycle | [v7](prd/components/PRD-hooks-v7.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v6](lld/LLD-hooks-v6.md) |
 | Claims and write intent | [v4](prd/components/PRD-claims-v4.md) | CL-1 to CL-14 | CL-AC-n | [Claims v2](lld/LLD-claims-v2.md) |
 | Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v4](lld/LLD-security-access-v4.md), [Replication v14](lld/LLD-replication-v14.md) 7.7, [Operations v7](lld/LLD-operations-v7.md) 12.1 (export) |
 | Context hygiene | [v3](prd/components/PRD-context-hygiene-v3.md) | CH-1 to CH-12 | CH-AC-n | [Context hygiene v3](lld/LLD-context-hygiene-v3.md) |
