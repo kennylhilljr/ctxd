@@ -139,4 +139,14 @@ describe("test plan traceability", () => {
     expect(row("PA-AC-7")).toContain("records one pool rejection for a bare ID");
     expect(read("test/unit/sealed-get-rejections.test.ts")).toMatch(/\bPA-AC-7\b/);
   });
+
+  it("records the CH-3 decision: an edit does not restore status, unflag is required, review actions tracked in #294 (#284)", () => {
+    const row = sections.split("\n").find((l) => l.startsWith("| CH-AC-1 |")) ?? "";
+    expect(row).toContain("CH-3 is Covered");
+    expect(row).not.toContain("CH-3 is Partial");
+    expect(row).toContain("does not restore `status_before`");
+    expect(row).toContain("ctxd flag <ref> --unflag");
+    expect(row).toMatch(/\(\.\.\/\.\.\/test\/unit\/review\.test\.ts#L\d+\) keeps an entry whose flags an edit closed/);
+    expect(row).toContain("https://github.com/kennylhilljr/ctxd/issues/294");
+  });
 });
