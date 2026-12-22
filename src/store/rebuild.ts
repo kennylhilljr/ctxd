@@ -61,11 +61,13 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
   db.exec(
     "DELETE FROM relations; DELETE FROM entries; DELETE FROM signals; DELETE FROM flags; DELETE FROM leases; DELETE FROM pool_grants; DELETE FROM pool_members; DELETE FROM pools; DELETE FROM client_grants; DELETE FROM acl_cursors;",
   );
-  // Status `lww` siblings are written only by the status conflict policy during apply, so the
-  // replay below re-derives every one of them. Clearing them first drops losers recorded under
-  // an older policy (#198: before schema 29 each node favored its own human client). Other
-  // siblings (content `conflict`, claim races, hygiene's `revert-conflict`) are left alone.
-  db.exec("DELETE FROM entry_siblings WHERE part = 'status' AND reason = 'lww'");
+  // Status `lww` siblings and content `lww`/`conflict` siblings are written only by the status and
+  // content conflict policies during apply, so the replay below re-derives every one of them.
+  // Clearing them first drops losers recorded under an older policy (#198: before schema 29 each
+  // node favored its own human client; #322: before fork choice a node compared a content event
+  // with the tip, not the fork). Other siblings (claim races, hygiene's `revert-conflict`) are
+  // left alone.
+  db.exec("DELETE FROM entry_siblings WHERE (part = 'status' AND reason = 'lww') OR (part = 'content' AND reason IN ('lww', 'conflict'))");
   // Embeddings are re-derived from their events too (Spec 11.2.1), so a vector this node lost or
   // never applied comes back, and one for superseded content does not. The index is created first
   // if missing: no migration adds it, and the schema 29 replay must not fail an open over it.

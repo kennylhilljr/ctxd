@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { compareHlc } from "../core/hlc.js";
+import { LWW_CONTENT_KINDS, type Kind } from "../core/kinds.js";
 
 /**
  * Status history derived from the event log (Spec 7.4, LLD replication v12 7.4.1, #253). Two
@@ -179,5 +180,110 @@ export function recomputeFlagClosures(db: Database.Database, entryId: string): v
     const closer = closers.find((c) => (c.ids ? c.ids.has(flag.flag_id) : compareHlc(flag.flagged_hlc, c.hlc) < 0));
     const resolved = closer?.resolution ?? null;
     if (resolved !== flag.resolved) update.run(resolved, flag.flag_id);
+  }
+}
+
+/** The content part's fields as stored on `entries` (tags as a JSON array string). */
+export interface ContentState {
+  title: string;
+  summary: string;
+  body: string;
+  tags: string;
+}
+
+/** One content update over the state it was written against: absent fields keep their value. Shared with materialize.ts's update handler. */
+export function mergeContent(s: ContentState, payload: Record<string, unknown>): ContentState {
+  const p = payload as { title?: string; body?: string; summary?: string; tags?: string[] };
+  return {
+    title: p.title ?? s.title,
+    summary: p.summary ?? s.summary,
+    body: p.body ?? s.body,
+    tags: p.tags !== undefined ? JSON.stringify(p.tags) : s.tags,
+  };
+}
+
+/**
+ * The entry's content part as of content revision `rev`, replayed from the create event along the
+ * recorded parent chain (#322), so a content conflict winner materializes over its own causal
+ * parent, not over a provisional winner it never saw. Undefined when the chain is incomplete here
+ * (a missing link, a purged payload, or an op other than create and update).
+ */
+export function contentStateAt(db: Database.Database, entryId: string, rev: string): ContentState | undefined {
+  const chain = revChain(db, entryId, rev);
+  const root = chain[chain.length - 1];
+  if (!root || root.part !== "content" || root.op !== "create") return undefined;
+  const created = payloadOf(root) as { title?: unknown; summary?: unknown; body?: unknown; tags?: unknown } | undefined;
+  if (!created || typeof created.title !== "string" || typeof created.summary !== "string" || typeof created.body !== "string" || !Array.isArray(created.tags)) {
+    return undefined;
+  }
+  let state: ContentState = { title: created.title, summary: created.summary, body: created.body, tags: JSON.stringify(created.tags) };
+  for (let i = chain.length - 2; i >= 0; i--) {
+    const ev = chain[i]!;
+    if (ev.part !== "content" || ev.op !== "update") return undefined;
+    const payload = payloadOf(ev);
+    if (!payload) return undefined;
+    state = mergeContent(state, payload);
+  }
+  return state;
+}
+
+/** The losing content revisions a `ctxd review --approve` sees (reason `conflict`), recorded in its payload as `resolves_siblings` (#322). Sorted, like `closes_flags`. */
+export function contentConflictSiblingIds(db: Database.Database, entryId: string): string[] {
+  return (
+    db.prepare("SELECT event_id FROM entry_siblings WHERE entry_id = ? AND part = 'content' AND reason = 'conflict' ORDER BY event_id").all(entryId) as {
+      event_id: string;
+    }[]
+  ).map((r) => r.event_id);
+}
+
+/**
+ * Statuses the `conflicted` overlay never replaces: an entry already conflicted, retired from
+ * reads, or held by a cleanup state whose own writers key off it (quarantine hides the entry and
+ * batch release and revert look for `quarantined`; unflag looks for `flagged`). The conflict shows
+ * again once that state is lifted, because the overlay is re-derived after every status event.
+ */
+const OVERLAY_EXEMPT = new Set(["conflicted", "deleted", "archived", "superseded", "quarantined", "flagged"]);
+
+/**
+ * Re-derives the `conflicted` overlay for one entry (Spec 7.4, #322). A content conflict on a
+ * non-LWW kind does not move `status_rev`, so instead of writing `conflicted` when the conflict is
+ * detected (which a concurrent status event then overwrote, or not, depending on arrival order),
+ * the shown status is derived after every content or status event from two converged inputs: the
+ * status part replayed at the current `status_rev`, and the content conflict siblings. A sibling
+ * is settled by a `resolve` on the winning status chain that lists it in `resolves_siblings`, or,
+ * for a resolve written before the field, one with a later HLC than the losing event. While any
+ * sibling is unsettled the entry shows `conflicted`, unless its status part is in OVERLAY_EXEMPT
+ * (conflicted, deleted, archived, superseded, quarantined or flagged). An entry with no content conflict siblings is left as the
+ * status rule made it. Falls back to the current row when the status chain cannot be replayed.
+ */
+export function recomputeConflictedOverlay(db: Database.Database, entryId: string): void {
+  const entry = db.prepare("SELECT kind, status, status_before, status_rev, purged_at FROM entries WHERE entry_id = ?").get(entryId) as
+    | { kind: Kind; status: string; status_before: string | null; status_rev: string; purged_at: string | null }
+    | undefined;
+  if (!entry || entry.purged_at !== null || LWW_CONTENT_KINDS.has(entry.kind)) return;
+  const siblings = db
+    .prepare(
+      "SELECT s.event_id, ev.hlc FROM entry_siblings s JOIN events ev ON ev.event_id = s.event_id WHERE s.entry_id = ? AND s.part = 'content' AND s.reason = 'conflict'",
+    )
+    .all(entryId) as { event_id: string; hlc: string }[];
+  if (siblings.length === 0) return;
+
+  const resolvers: { hlc: string; ids: Set<string> | null }[] = [];
+  for (const ev of revChain(db, entryId, entry.status_rev)) {
+    if (ev.part !== "status" || ev.op !== "resolve") continue;
+    const payload = payloadOf(ev);
+    if (!payload) continue;
+    const listed = payload.resolves_siblings;
+    resolvers.push({ hlc: ev.hlc, ids: Array.isArray(listed) ? new Set(listed.filter((x): x is string => typeof x === "string")) : null });
+  }
+  const pending = siblings.some((s) => !resolvers.some((r) => (r.ids ? r.ids.has(s.event_id) : compareHlc(s.hlc, r.hlc) < 0)));
+
+  const base = statusStateAt(db, entryId, entry.status_rev);
+  // Without a replayable chain the status part under the overlay is unknown: only add the overlay.
+  const baseStatus = base?.status ?? entry.status;
+  const statusBefore = base ? base.status_before : entry.status_before;
+  const status = pending && !OVERLAY_EXEMPT.has(baseStatus) ? "conflicted" : base ? baseStatus : entry.status;
+  if (status !== entry.status || statusBefore !== entry.status_before) {
+    db.prepare("UPDATE entries SET status = ?, status_before = ? WHERE entry_id = ?").run(status, statusBefore, entryId);
   }
 }

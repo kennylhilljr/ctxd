@@ -16,7 +16,10 @@ import { makeRev, revVersion } from "../../src/core/ids.js";
 import { appendSideEvent, seqAllocator } from "../../src/store/write.js";
 import { applyEvent as materialize } from "../../src/store/materialize.js";
 import { nextEventHlc } from "../../src/store/hlc.js";
-import { openFlagIds } from "../../src/store/status-history.js";
+import { contentConflictSiblingIds, openFlagIds } from "../../src/store/status-history.js";
+import { resolveEntry } from "../../src/store/review.js";
+import { unflagEntry } from "../../src/store/flag.js";
+import { purgeEntry } from "../../src/store/purge.js";
 
 /**
  * RP-AC-5, Spec 7.4 "Status (all kinds)": a human-client event wins, otherwise the later HLC.
@@ -206,7 +209,8 @@ describe("RP-AC-5: status conflicts converge across nodes with distinct human cl
 type StatusOp = "archive" | "supersede" | "activate" | "reviewDate" | "flag" | "unsafeFlag" | "unflag" | "resolve" | "quarantine" | "unquarantine" | "delete" | "edit";
 const STATUS_OPS: StatusOp[] = ["archive", "supersede", "activate", "reviewDate", "flag", "unsafeFlag", "unflag", "resolve", "quarantine", "unquarantine", "delete", "edit"];
 
-function writeOp(n: Node, clientId: string, entryId: string, op: StatusOp): string {
+/** `fields` replaces an edit's default body change (an update carries only the fields it changes). */
+function writeOp(n: Node, clientId: string, entryId: string, op: StatusOp, fields?: Record<string, unknown>): string {
   const row = n.db.prepare("SELECT scope_id, status, status_rev, content_rev, review_after, body FROM entries WHERE entry_id = ?").get(entryId) as {
     scope_id: string;
     status: string;
@@ -244,13 +248,14 @@ function writeOp(n: Node, clientId: string, entryId: string, op: StatusOp): stri
       [payload, prev] = [{ closes_flags: closes() }, null];
       break;
     case "resolve":
-      prev = null;
+      // As `ctxd review --approve` writes it: the content conflict losers it saw (#322).
+      [payload, prev] = [{ resolves_siblings: row.status === "conflicted" ? contentConflictSiblingIds(n.db, entryId) : [] }, null];
       break;
     case "delete":
       part = "content";
       break;
     case "edit":
-      [part, name, base, payload, prev] = ["content", "update", row.content_rev, { body: `edit ${eventId}`, closes_flags: closes() }, { body: row.body }];
+      [part, name, base, payload, prev] = ["content", "update", row.content_rev, { ...(fields ?? { body: `edit ${eventId}` }), closes_flags: closes() }, fields ? null : { body: row.body }];
       break;
   }
   const rev = makeRev(revVersion(base) + 1, eventId);
@@ -263,14 +268,14 @@ function writeOp(n: Node, clientId: string, entryId: string, op: StatusOp): stri
 }
 
 /**
- * Replicated, rebuildable state of one entry: the whole status part, status siblings, content head
- * and flag rows. Content-part siblings are left out: which content losers a node records for an
- * edit chain is a separate content-part question (#322, not part of #253).
+ * Replicated, rebuildable state of one entry: the whole status part, content head, every sibling
+ * (status and content: #322 makes an edit chain record the same content losers on every node) and
+ * flag rows.
  */
 function fullState(n: Node, entryId: string): string {
   return JSON.stringify([
-    n.db.prepare("SELECT status, status_before, review_after, approved_by, approved_hlc, status_rev, content_rev, body FROM entries WHERE entry_id = ?").get(entryId),
-    n.db.prepare("SELECT part, rev, event_id, reason FROM entry_siblings WHERE entry_id = ? AND part = 'status' ORDER BY rev, event_id").all(entryId),
+    n.db.prepare("SELECT status, status_before, review_after, approved_by, approved_hlc, status_rev, content_rev, title, summary, body, tags FROM entries WHERE entry_id = ?").get(entryId),
+    n.db.prepare("SELECT part, rev, event_id, reason FROM entry_siblings WHERE entry_id = ? ORDER BY part, rev, event_id").all(entryId),
     n.db.prepare("SELECT flag_id, problem, flagged_hlc, resolved FROM flags WHERE entry_id = ? ORDER BY flag_id").all(entryId),
   ]);
 }
@@ -281,6 +286,8 @@ function nextMillisecond(): void {
 }
 
 interface OpsScenario {
+  /** Entry kind: `status` (default) has last-writer-wins content; `task` gets the `conflicted` overlay on a content conflict. */
+  kind?: "status" | "task";
   pre: "none" | "flagged" | "quarantined";
   opsA: StatusOp[];
   opsB: StatusOp[];
@@ -295,8 +302,8 @@ interface OpsScenario {
 }
 
 /**
- * One `status`-kind entry (its content is last-writer-wins, so concurrent edits never add the
- * separate `conflicted` overlay) replicated to two nodes, optionally flagged or quarantined first;
+ * One entry of `s.kind` (default `status`, whose content is last-writer-wins, so concurrent edits
+ * never add the `conflicted` overlay; `task` adds it) replicated to two nodes, optionally flagged or quarantined first;
  * then, partitioned, each node writes its ops as one actor; then both sync, in either order.
  */
 function runOps(s: OpsScenario): { a: Node; b: Node; entryId: string; flagEvents: number } {
@@ -304,7 +311,7 @@ function runOps(s: OpsScenario): { a: Node; b: Node; entryId: string; flagEvents
   const a = makeNode(notesId);
   const b = makeNode(notesId);
   const vectors = new Map<string, Record<string, number>>();
-  const created = writeEntry(ctx(a, a.humanId), { scope: "notes", kind: "status", title: "Sample-app rollout", body: "v0", request_id: newId() } as never) as { id: string };
+  const created = writeEntry(ctx(a, a.humanId), { scope: "notes", kind: s.kind ?? "status", title: "Sample-app rollout", body: "v0", request_id: newId() } as never) as { id: string };
   if (s.pre === "flagged") writeOp(a, a.agentId, created.id, "flag");
   if (s.pre === "quarantined") writeOp(a, a.humanId, created.id, "quarantine");
   pull(a, b, vectors);
@@ -504,3 +511,167 @@ describe("RP-AC-5: flags closed before #253 stay closed after an upgrade rebuild
     expect(flagRows(a, created.id).map((f) => [f.problem, f.resolved])).toEqual(before);
   });
 });
+
+/**
+ * #322, Spec 7.4 content of a non-LWW kind: concurrent edits are decided by fork choice, like the
+ * status part, so every node records the same content losers for an edit chain; and the
+ * `conflicted` overlay is derived from those losers and the winning status history, so it does not
+ * depend on whether a status event arrived before or after the conflict.
+ */
+/** Weighted toward edits, so most runs put a content fork against status-moving events. */
+const contentOpsArb = fc.array(fc.oneof({ arbitrary: fc.constant<StatusOp>("edit"), weight: 3 }, { arbitrary: fc.constantFrom(...STATUS_OPS), weight: 2 }), { minLength: 1, maxLength: 3 });
+const contentScenarioArb: fc.Arbitrary<OpsScenario> = opsScenarioArb.chain((s) => fc.record({ opsA: contentOpsArb, opsB: contentOpsArb }).map((ops) => ({ ...s, ...ops, humansA: [...(s.humansA ?? []), false], humansB: [...(s.humansB ?? []), false] })));
+
+describe("RP-AC-5: content conflicts on an edit chain and the conflicted overlay converge (Spec 7.4, #322)", () => {
+  it("RP-AC-5: random pairs of edits and status-moving events on a conflicting kind converge on both nodes, before and after rebuild", async () => {
+    await fc.assert(
+      fc.property(contentScenarioArb, (s) => {
+        const { a, b, entryId } = runOps({ ...s, kind: "task" });
+        const state = fullState(a, entryId);
+        expect(fullState(b, entryId)).toBe(state);
+        rebuild(a.db);
+        rebuild(b.db);
+        expect(fullState(a, entryId)).toBe(state);
+        expect(fullState(b, entryId)).toBe(state);
+      }),
+      { numRuns: Number(process.env.CTXD_PROPERTY_RUNS ?? 150) },
+    );
+  }, 180_000);
+
+  it("RP-AC-5: one edit against a chain of two records the whole losing branch on both nodes (the issue's counterexample)", () => {
+    for (const kind of ["status", "task"] as const) {
+      for (const aFirst of [true, false]) {
+        for (const syncAFirst of [true, false]) {
+          const { a, b, entryId } = runOps({ kind, pre: "none", opsA: ["edit"], opsB: ["edit", "edit"], humanA: false, humanB: false, aFirst, syncAFirst, duplicate: false });
+          expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+          const siblings = a.db.prepare("SELECT reason FROM entry_siblings WHERE entry_id = ? AND part = 'content'").all(entryId) as { reason: string }[];
+          // The earlier branch loses as a whole: A's single edit, or both of B's.
+          expect(siblings.length).toBe(aFirst ? 1 : 2);
+          for (const sib of siblings) expect(sib.reason).toBe(kind === "task" ? "conflict" : "lww");
+        }
+      }
+    }
+  });
+
+  it("RP-AC-5: a content winner is merged over its own parent, not over the losing branch's fields", () => {
+    for (const syncAFirst of [true, false]) {
+      const notesId = newId();
+      const a = makeNode(notesId);
+      const b = makeNode(notesId);
+      const vectors = new Map<string, Record<string, number>>();
+      const created = writeEntry(ctx(a, a.humanId), { scope: "notes", kind: "task", title: "Sample-app rollout", body: "v0", summary: "s0", request_id: newId() } as never) as { id: string; ref: string };
+      pull(a, b, vectors);
+      // A changes the summary; later, B (unaware) changes only the body and wins by HLC.
+      writeOp(a, a.agentId, created.id, "edit", { summary: "summary from A" });
+      nextMillisecond();
+      writeOp(b, b.agentId, created.id, "edit", { body: "body from B" });
+      const order: [Node, Node][] = syncAFirst ? [[a, b], [b, a]] : [[b, a], [a, b]];
+      for (const [from, to] of order) pull(from, to, vectors);
+      for (const n of [a, b]) {
+        expect(n.db.prepare("SELECT summary, body, status FROM entries WHERE entry_id = ?").get(created.id)).toEqual({ summary: "s0", body: "body from B", status: "conflicted" });
+      }
+      expect(fullState(b, created.id)).toBe(fullState(a, created.id));
+    }
+  });
+
+  it("RP-AC-5: a status event concurrent with a content conflict leaves the same status in both delivery orders", () => {
+    for (const syncAFirst of [true, false]) {
+      // A edits; B edits and then flags. On main, A applied the flag after the conflict (flagged) and B the conflict after the flag (conflicted).
+      // The overlay leaves a flagged status part alone, so unflag still finds it; both nodes show flagged.
+      const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: ["edit"], opsB: ["edit", "flag"], humanA: false, humanB: false, aFirst: true, syncAFirst, duplicate: false });
+      for (const n of [a, b]) expect(statusOf(n, entryId)).toMatchObject({ status: "flagged", status_before: "active" });
+      expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+    }
+  });
+
+  it("RP-AC-5: an approval settles only the conflict losers it saw; a later conflict makes the entry conflicted again", () => {
+    const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: ["edit"], opsB: ["edit"], humanA: false, humanB: false, aFirst: true, syncAFirst: true, duplicate: false });
+    const vectors = new Map<string, Record<string, number>>();
+    pull(a, b, vectors);
+    pull(b, a, vectors);
+    expect(statusOf(a, entryId).status).toBe("conflicted");
+    writeOp(a, a.humanId, entryId, "resolve");
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("active");
+    // B, unaware of a further edit on A, edits concurrently: a new conflict loser the approval never saw.
+    writeOp(a, a.agentId, entryId, "edit");
+    nextMillisecond();
+    writeOp(b, b.agentId, entryId, "edit");
+    pull(a, b, vectors);
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  /** A content conflict on a task, synced both ways: both nodes show `conflicted`. */
+  function conflicted(): { a: Node; b: Node; entryId: string; vectors: Map<string, Record<string, number>> } {
+    const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: ["edit"], opsB: ["edit"], humanA: false, humanB: false, aFirst: true, syncAFirst: true, duplicate: false });
+    const vectors = new Map<string, Record<string, number>>();
+    pull(a, b, vectors);
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    return { a, b, entryId, vectors };
+  }
+
+  it("RP-AC-5: a quarantine on a conflicted entry stays quarantined on both nodes, and unquarantine shows the conflict again", () => {
+    const { a, b, entryId, vectors } = conflicted();
+    writeOp(a, a.humanId, entryId, "quarantine");
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("quarantined");
+    writeOp(b, b.humanId, entryId, "unquarantine");
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  it("RP-AC-5: a flagged conflicted entry shows flagged and can be unflagged, which shows the conflict again", () => {
+    const { a, b, entryId, vectors } = conflicted();
+    writeOp(a, a.humanId, entryId, "flag");
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("flagged");
+    unflagEntry(ctx(a, a.humanId), entryId);
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  it("RP-AC-5: approving a proposed entry writes an empty resolves_siblings, so a concurrent conflict stays conflicted", () => {
+    const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: [], opsB: [], humanA: false, humanB: false, aFirst: true, syncAFirst: true, duplicate: false });
+    const vectors = new Map<string, Record<string, number>>();
+    writeOp(a, a.agentId, entryId, "edit");
+    nextMillisecond();
+    writeOp(b, b.agentId, entryId, "edit");
+    // The approver on A sees a proposed entry, not B's concurrent edit.
+    a.db.prepare("UPDATE entries SET status = 'proposed' WHERE entry_id = ?").run(entryId);
+    nextMillisecond();
+    resolveEntry(ctx(a, a.humanId), entryId);
+    const payload = JSON.parse((a.db.prepare("SELECT payload FROM events WHERE entry_id = ? AND op = 'resolve'").get(entryId) as { payload: string }).payload);
+    expect(payload.resolves_siblings).toEqual([]);
+    pull(a, b, vectors);
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  it("RP-AC-5: a purge drops the entry's content conflict siblings, so a rebuilt node matches one that was not rebuilt", () => {
+    const { a, b, entryId, vectors } = conflicted();
+    purgeEntry(ctx(a, a.humanId), entryId, "sample reason");
+    pull(a, b, vectors);
+    expect(contentConflictSiblingIds(a.db, entryId)).toEqual([]);
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+    const before = fullState(a, entryId);
+    rebuild(a.db);
+    expect(fullState(a, entryId)).toBe(before);
+  });
+
+  it("RP-AC-5: a resolve written before resolves_siblings settles the losers older than it, so a rebuild keeps an approved entry active", () => {
+    const { a, entryId } = runOps({ kind: "task", pre: "none", opsA: ["edit"], opsB: ["edit"], humanA: false, humanB: false, aFirst: true, syncAFirst: true, duplicate: false });
+    expect(statusOf(a, entryId).status).toBe("conflicted");
+    nextMillisecond();
+    writeOp(a, a.humanId, entryId, "resolve");
+    a.db.prepare("UPDATE events SET payload = json_remove(payload, '$.resolves_siblings') WHERE entry_id = ? AND op = 'resolve'").run(entryId);
+    rebuild(a.db);
+    expect(statusOf(a, entryId).status).toBe("active");
+  });
+});
+
