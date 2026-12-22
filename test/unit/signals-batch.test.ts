@@ -186,7 +186,7 @@ describe("signals refresh once per batch, not once per event (#270)", () => {
         fc.integer({ min: 0, max: 40 }),
         fc.integer({ min: 1, max: 30 }),
         fc.boolean(),
-        fc.infiniteStream(fc.nat()),
+        fc.iterator(fc.nat(), { minLength: Number.POSITIVE_INFINITY }),
         async (entries, extra, pageSize, shuffle, rand) => {
           const hub = node("hub");
           writeHistory(hub, entries, entries + extra);
