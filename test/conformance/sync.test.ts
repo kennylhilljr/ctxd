@@ -18,6 +18,15 @@ import Database from "better-sqlite3";
 const REPO_ROOT = join(import.meta.dirname, "..", "..");
 const MCP_PORT = 18411;
 const SYNC_PORT = 18412;
+// The CLI runs through tsx directly, as test/conformance/hooks.test.ts does: no npx layer to start
+// on every call, and a SIGTERM reaches tsx itself, which relays it to the server so its port is freed.
+const TSX = join(REPO_ROOT, "node_modules", ".bin", "tsx");
+const CLI = join(REPO_ROOT, "src", "cli", "index.ts");
+// Each CLI call is a fresh tsx process with its own cap. A test's budget is the sum of its calls'
+// caps, so a slow start under a full parallel run is not cut off by vitest's 5 s default first.
+const SPAWN_TIMEOUT_MS = 15_000;
+const LISTENER_TIMEOUT_MS = 10_000;
+const budgetFor = (spawns: number, extraMs = 0): number => spawns * SPAWN_TIMEOUT_MS + extraMs;
 // Outgoing peer tokens live in the keychain; real subprocesses cannot take an injected fake, so they
 // use a file-backed test keychain preloaded into each one, never the developer's real Keychain.
 const KEYCHAIN_ENV = {
@@ -33,10 +42,10 @@ interface Node {
 }
 
 function run(args: string[], env: Record<string, string> = {}): { stdout: string; stderr: string; status: number } {
-  const result = spawnSync("npx", ["tsx", "src/cli/index.ts", ...args], {
+  const result = spawnSync(TSX, [CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: SPAWN_TIMEOUT_MS,
     env: { ...process.env, CTXD_BYPASS: "", ...KEYCHAIN_ENV, ...env },
   });
   return { stdout: result.stdout ?? "", stderr: result.stderr ?? "", status: result.status ?? -1 };
@@ -127,21 +136,24 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     // CTXD_FEATURE_SYNC=1 is both the master switch and (sync.serve defaulting on) what turns
     // the listener on; there is no "serve but never pull" flag combination, by design (a server
     // with no peer to pull from just never has anything for its own interval loop to do).
-    serverA = spawn("npx", ["tsx", "src/cli/index.ts", "server", "--config", a.configPath, "--data-dir", a.dataDir], {
+    serverA = spawn(TSX, [CLI, "server", "--config", a.configPath, "--data-dir", a.dataDir], {
       cwd: REPO_ROOT,
       env: { ...process.env, CTXD_BYPASS: "", ...KEYCHAIN_ENV, CTXD_FEATURE_SYNC: "1" },
     });
     serverA.stdout?.on("data", (d: Buffer) => (serverAOutput += d.toString()));
     serverA.stderr?.on("data", (d: Buffer) => (serverAOutput += d.toString()));
     try {
-      await waitForListener(SYNC_PORT);
+      await waitForListener(SYNC_PORT, LISTENER_TIMEOUT_MS);
     } catch (err) {
       throw new Error(`${(err as Error).message}\nnode A's server output so far:\n${serverAOutput}`);
     }
-  }, 30_000);
+  }, budgetFor(7, LISTENER_TIMEOUT_MS)); // two inits, two identities, three add-peers, then the listener
 
-  afterAll(() => {
-    serverA?.kill("SIGTERM");
+  afterAll(async () => {
+    if (!serverA || serverA.exitCode !== null) return;
+    const exited = new Promise((resolve) => serverA!.once("exit", resolve));
+    serverA.kill("SIGTERM");
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
   });
 
   it("B pulls A's locally-written entry and ends up with the same content", () => {
@@ -154,7 +166,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
 
     const onB = entryByTitle(b.dataDir, text);
     expect(onB?.body).toBe(text);
-  });
+  }, budgetFor(2));
 
   it("A's own doctor and status report real, non-guessed numbers after B's real pull (W3 exit criterion)", () => {
     const statusA = run(["status", "--config", a.configPath, "--data-dir", a.dataDir]);
@@ -169,7 +181,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     const doctorA = run(["doctor", "--config", a.configPath, "--data-dir", a.dataDir]);
     expect(doctorA.stdout).toContain("sync-test-node-b: unreachable (never synced)");
     expect(doctorA.stdout).not.toContain("not tracked yet");
-  });
+  }, budgetFor(2));
 
   it("B's database holds only a keychain reference, never the raw token it presents to A (regression, RP-AC-13)", () => {
     const db = new Database(join(b.dataDir, "ctxd.db"), { readonly: true });
@@ -197,7 +209,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     } finally {
       db.close();
     }
-  });
+  }, budgetFor(1));
 
   it("add-peer refuses a new peer without --node-id/--public-key unless --insecure-unbound is given (#69, RP-AC-17)", () => {
     const refused = addPeer(a, "sync-test-node-c", "http://127.0.0.1:1", undefined);
@@ -207,13 +219,13 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     expect(unbound.status, unbound.stderr).toBe(0);
     expect(unbound.stderr).toContain("not key-bound");
     expect(run(["node", "revoke", "sync-test-node-c", "--config", a.configPath, "--data-dir", a.dataDir]).status).toBe(0);
-  }, 30_000);
+  }, budgetFor(3));
 
   it("a second sync with nothing new applies zero events", () => {
     const sync = run(["sync", "--peer", "sync-test-node-a", "--config", b.configPath, "--data-dir", b.dataDir]);
     expect(sync.status, sync.stderr).toBe(0);
     expect(sync.stdout).toContain("0 applied");
-  });
+  }, budgetFor(1));
 
   it("rejects a pull with no bearer token", async () => {
     const res = await fetch(`http://127.0.0.1:${SYNC_PORT}/v1/pull`, {
