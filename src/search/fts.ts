@@ -21,7 +21,7 @@ import { formatRef } from "../model/refs.js";
 import { CtxdError } from "../core/errors.js";
 import { score } from "./rank.js";
 import type { RequestContext } from "../server/context.js";
-import { FULL_MODEL_ID, isModelCached, loadEmbedder } from "../embed/model.js";
+import { FULL_MODEL_ID, isModelCached, loadEmbedder, modelCacheDir } from "../embed/model.js";
 import { vecSearch } from "../embed/vec.js";
 
 /**
@@ -164,7 +164,7 @@ async function hybridRelevance(
     if (!embedderFailureLogged) {
       embedderFailureLogged = true;
       console.error(
-        `ctxd search: the cached embedding model failed to load or embed the query (${err instanceof Error ? err.message : String(err)}); falling back to full-text search. Run "ctxd model fetch" to repair the cache.`,
+        `ctxd search: the cached embedding model failed to load or embed the query (${err instanceof Error ? err.message : String(err)}); falling back to full-text search. To repair it, delete ${modelCacheDir(ctx.dataDir)} and run "ctxd model fetch".`,
       );
     }
     return null;

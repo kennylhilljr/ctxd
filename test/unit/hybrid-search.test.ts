@@ -355,7 +355,10 @@ describe("runSearch: hybrid relevance (semantic_search on, cached model corrupt)
       expect(embedFailed.results.map((r) => r.title)).toEqual(["Deploy guide"]);
 
       expect(errSpy).toHaveBeenCalledTimes(1);
-      expect(String(errSpy.mock.calls[0]?.[0])).toContain("full-text");
+      const warning = String(errSpy.mock.calls[0]?.[0]);
+      expect(warning).toContain("full-text");
+      expect(warning).toContain(modelCacheDir(f.dataDir));
+      expect(warning).toContain("ctxd model fetch");
     } finally {
       errSpy.mockRestore();
     }

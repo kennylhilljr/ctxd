@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Fix: a corrupt cached embedding model makes search fall back to full text instead of failing ([#321](https://github.com/kennylhilljr/ctxd/issues/321))
 
-Hybrid search checked only that the model's weight file exists, then loaded the model and embedded the query without handling errors. A truncated or corrupt cached model made `pipeline()` or `embed()` throw, and the error escaped `runSearch`, against RP-17 ("falls back to full-text search, never an error"). A load or embed failure now returns full-text results, the same as no cached model, and logs one warning per process to stderr that names `ctxd model fetch` as the repair.
+Hybrid search checked only that the model's weight file exists, then loaded the model and embedded the query without handling errors. A truncated or corrupt cached model made `pipeline()` or `embed()` throw, and the error escaped `runSearch`, against RP-17 ("falls back to full-text search, never an error"). A load or embed failure now returns full-text results, the same as no cached model, and logs one warning per process to stderr. The warning says to delete the model cache directory and run `ctxd model fetch`, since `ctxd model fetch` alone skips a weight file that is already present.
 
 ### Docs: a test keeps the parent PRD's component index in step with the doc map ([#327](https://github.com/kennylhilljr/ctxd/issues/327))
 
