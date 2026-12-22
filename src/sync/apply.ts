@@ -49,7 +49,7 @@ export interface WireEvent {
   scopeId: string;
   entryId: string;
   op: string;
-  part: "content" | "status" | "relations" | "claim" | "meta";
+  part: "content" | "status" | "relations" | "claim" | "meta" | "embedding";
   parentRevs: string[];
   rev: string;
   clientId: string;
@@ -169,6 +169,7 @@ function decide(db: Database.Database, event: WireEvent): Decision {
   const column = HEAD_REV_COLUMN[event.part];
   const head = column && entry ? entry[column] : null;
   if (event.part === "relations") return head !== null ? "fast-forward" : "missing-parent"; // never conflicts (7.4); only needs its entry to exist
+  if (event.part === "embedding") return decideEmbedding(db, event, entry);
   if (head === null) return event.op === "create" && event.parentRevs.length === 0 ? "fast-forward" : "missing-parent";
   if (event.parentRevs.length === 1 && event.parentRevs[0] === head) return "fast-forward";
   // A mismatch doesn't by itself mean a genuine conflict: this event's own origin may simply not
@@ -187,6 +188,19 @@ function decide(db: Database.Database, event: WireEvent): Decision {
   return "concurrent";
 }
 
+/**
+ * Embeddings never conflict (Spec 11.2.1): an embedding event describes the content revision it
+ * carries as `rev`. It waits for its entry, and for that content revision to materialize, since
+ * per-origin pull ordering can deliver a computing peer's vector before another origin's content
+ * edit it describes. Once that revision is current, or known and already superseded, it applies;
+ * materialize.ts's own guard then keeps a superseded vector from overwriting a current one.
+ */
+function decideEmbedding(db: Database.Database, event: WireEvent, entry: EntryState | undefined): Decision {
+  if (entry === undefined) return "missing-parent";
+  if (event.rev === entry.content_rev) return "fast-forward";
+  return revEverRecorded(db, event.entryId, event.rev) ? "fast-forward" : "missing-parent";
+}
+
 // Both checks require `materialized = 1`, not just a stored row: a parent event that is itself
 // still deferred (stored with `materialized = 0`, e.g. a three-hop cross-origin chain where the
 // middle link hasn't resolved yet either) has not actually "arrived" in any sense this decision
@@ -195,7 +209,8 @@ function decide(db: Database.Database, event: WireEvent): Decision {
 // it is permanently materialized, so it would never get a second chance once the real chain
 // catches up (found via /code-review).
 function revEverRecorded(db: Database.Database, entryId: string, rev: string): boolean {
-  return db.prepare("SELECT 1 FROM events WHERE entry_id = ? AND rev = ? AND materialized = 1").get(entryId, rev) !== undefined;
+  // An embedding event carries the rev of the content it describes, so it is never evidence that the rev itself arrived.
+  return db.prepare("SELECT 1 FROM events WHERE entry_id = ? AND rev = ? AND part != 'embedding' AND materialized = 1").get(entryId, rev) !== undefined;
 }
 
 /** `revEverRecorded`'s claim-part counterpart: a claim's own hlc, not a rev, is what a release's parentRevs names. */
@@ -315,6 +330,26 @@ function retryPendingFor(db: Database.Database, entryId: string): void {
       progressed = true;
     }
   }
+}
+
+/**
+ * Re-decides every embedding event still pending. Before #227 every replicated embedding event was
+ * stored pending and never applied; `retryPendingFor` only revisits an entry when another event for
+ * it materializes, so an entry that never changes again would keep its vectors pending forever. The
+ * pull calls this for the main database until one pass succeeds in the process, and a sealed pool on
+ * each unlock. Every entry is tried; the first failure is rethrown at the end.
+ */
+export function retryPendingEmbeddings(db: Database.Database): void {
+  const rows = db.prepare("SELECT DISTINCT entry_id FROM events WHERE part = 'embedding' AND materialized = 0").all() as { entry_id: string }[];
+  let failure: unknown;
+  for (const row of rows) {
+    try {
+      retryPendingFor(db, row.entry_id);
+    } catch (err) {
+      failure ??= err; // one entry that cannot apply must not hold back the others
+    }
+  }
+  if (failure !== undefined) throw failure;
 }
 
 /** Apply one event idempotently (Spec 7.1's puller loop step 1; 7.3). */

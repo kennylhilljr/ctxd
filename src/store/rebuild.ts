@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { applyReplicatedEvent } from "./materialize.js";
 import { syncSignalsForScope } from "../journal/sync.js";
+import { VEC0_TABLE_SQL } from "../embed/vec.js";
 import { fieldsFromRow, verifyEventSignature } from "../security/event-signatures.js";
 
 /**
@@ -62,6 +63,10 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
   // an older policy (#198: before schema 29 each node favored its own human client). Other
   // siblings (content `conflict`, claim races, hygiene's `revert-conflict`) are left alone.
   db.exec("DELETE FROM entry_siblings WHERE part = 'status' AND reason = 'lww'");
+  // Embeddings are re-derived from their events too (Spec 11.2.1), so a vector this node lost or
+  // never applied comes back, and one for superseded content does not. The index is created first
+  // if missing: no migration adds it, and the schema 29 replay must not fail an open over it.
+  db.exec(`${VEC0_TABLE_SQL} DELETE FROM embeddings_vec0; DELETE FROM embeddings;`);
 
   const events = db.prepare(`SELECT * FROM events${keepPending ? " WHERE materialized = 1" : ""} ORDER BY hlc, event_id`).all() as ({
     event_id: string;
@@ -85,7 +90,7 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
   const touchedScopes = new Set<string>();
   for (const e of events) {
     const fields = fieldsFromRow(e);
-    if (e.part !== "content" && e.part !== "status" && e.part !== "relations" && e.part !== "claim" && e.part !== "meta") continue;
+    if (e.part !== "content" && e.part !== "status" && e.part !== "relations" && e.part !== "claim" && e.part !== "meta" && e.part !== "embedding") continue;
     applyReplicatedEvent(db, {
       eventId: e.event_id,
       scopeId: e.scope_id,
@@ -116,5 +121,12 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
   // materialized state. Left stale, a `materialized = 0` row surviving from before the rebuild
   // would make a later live sync event for the same entry retry (and so double-apply) an event
   // this rebuild already handled (sync/apply.ts's `retryPendingFor`).
-  if (!keepPending) db.exec("UPDATE events SET materialized = 1 WHERE materialized = 0");
+  // The one exception is an embedding whose content revision is not in the log yet: replay found
+  // nothing to apply it to, so it stays pending for sync/apply.ts to retry once that content arrives.
+  if (!keepPending) {
+    db.exec(
+      `UPDATE events SET materialized = 1 WHERE materialized = 0
+       AND NOT (part = 'embedding' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.entry_id = events.entry_id AND c.rev = events.rev AND c.part != 'embedding'))`,
+    );
+  }
 }

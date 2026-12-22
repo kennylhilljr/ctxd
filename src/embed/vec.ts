@@ -42,8 +42,13 @@ export interface VecMatch {
   rank: number;
 }
 
-/** Nearest neighbors to `queryVector` by vec0's default (L2-on-normalized, equivalent to cosine) distance, best first. */
-export function vecSearch(db: Database.Database, queryVector: readonly number[], limit: number): VecMatch[] {
+/**
+ * Nearest neighbors to `queryVector` by vec0's default (L2-on-normalized, equivalent to cosine) distance, best first.
+ * With `modelId`, only vectors from that model are returned: a query vector is comparable only with vectors from
+ * the model that embedded it, and replicated vectors from a peer's other model share this index when their
+ * dimension matches (Spec 11.2.1).
+ */
+export function vecSearch(db: Database.Database, queryVector: readonly number[], limit: number, modelId?: string): VecMatch[] {
   const rows = db
     .prepare(
       `SELECT e.entry_id AS entryId, e.model_id AS modelId
@@ -51,6 +56,7 @@ export function vecSearch(db: Database.Database, queryVector: readonly number[],
        WHERE v.embedding MATCH ? AND k = ?
        ORDER BY v.distance`,
     )
-    .all(JSON.stringify(queryVector), limit) as { entryId: string; modelId: string }[];
+    .all(JSON.stringify(queryVector), limit)
+    .filter((r) => modelId === undefined || (r as { modelId: string }).modelId === modelId) as { entryId: string; modelId: string }[];
   return rows.map((r, i) => ({ ...r, rank: i + 1 }));
 }

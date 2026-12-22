@@ -11,7 +11,9 @@ import type { RequestContext } from "../../src/server/context.js";
 import { runSearch } from "../../src/search/fts.js";
 import { EMBEDDING_DIM, MODEL_ID, MODEL_REVISION, modelCacheDir, type Embedder } from "../../src/embed/model.js";
 import { upsertVecIndex } from "../../src/embed/vec.js";
-import { FULL_MODEL_ID } from "../../src/embed/compute.js";
+import { embedPendingEntries, FULL_MODEL_ID } from "../../src/embed/compute.js";
+import { servePull } from "../../src/sync/pull.js";
+import { applyEvent } from "../../src/sync/apply.js";
 
 /** Places a dummy weight file at the path isModelCached checks, so hybridRelevance's gate passes before the injected fakeLoader takes over. */
 function fakeModelCache(dataDir: string): void {
@@ -44,11 +46,11 @@ interface Fixture {
   dataDir: string;
 }
 
-function setup(): Fixture {
+function setup(scopeId: string = newId()): Fixture {
   const db = freshDb();
   const nodeId = newId();
   db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'air', 'home', ?)").run(nodeId, now());
-  db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(newId(), now());
+  db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(scopeId, now());
   const humanId = newId();
   db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'human', 'human', ?, ?, ?)").run(
     humanId,
@@ -242,5 +244,88 @@ describe("runSearch: hybrid relevance (semantic_search on, model cached via the 
       fakeLoader,
     );
     expect(result.results.map((r) => r.title)).not.toContain("Other scope entry");
+  });
+});
+
+describe("runSearch: hybrid search over vectors synced from a computing node (Spec 11.2.1, #227)", () => {
+  /** Everything `to` has not yet seen from `from`, via servePull and applyEvent (the HTTP puller's logic minus the transport). */
+  function pull(from: Fixture, to: Fixture): void {
+    const vector: Record<string, number> = {};
+    let more = true;
+    while (more) {
+      const res = servePull(from.db, "home", { node: to.nodeId, vector, limit: 500 });
+      for (const event of res.events) {
+        if ("sealed" in event) throw new Error("unexpected sealed event");
+        applyEvent(to.db, event);
+      }
+      Object.assign(vector, res.through);
+      more = res.more;
+    }
+  }
+
+  /** A computing node writes and embeds two notes; a second node pulls them and never computes a vector itself. */
+  async function syncedPair(): Promise<{ computing: Fixture; serving: Fixture; synonymMatch: { id: string } }> {
+    const scopeId = newId();
+    const computing = setup(scopeId);
+    const serving = setup(scopeId);
+    const synonymMatch = note(computing, "Release runbook", "Steps to deploy a new version.");
+    note(computing, "Unrelated", "This entry is about something else entirely.");
+    await expect(embedPendingEntries(writeCtx(computing), computing.dataDir, 20, fakeLoader)).resolves.toEqual({ embedded: 2 });
+    pull(computing, serving);
+    return { computing, serving, synonymMatch };
+  }
+
+  // Partial coverage of RP-AC-6: the serving node has semantic_search.compute off, but still uses a
+  // cached model to embed the query. The criterion's "no embedding model" clause is tracked separately.
+  it("RP-AC-6 (partial): a node with semantic_search.compute off serves a vector-only match from vectors it never computed", async () => {
+    const { computing, serving, synonymMatch } = await syncedPair();
+
+    // Every vector the serving node holds came from the computing node's embedding events.
+    const embeddingOrigins = serving.db.prepare("SELECT DISTINCT origin_node FROM events WHERE part = 'embedding'").all() as { origin_node: string }[];
+    expect(embeddingOrigins).toEqual([{ origin_node: computing.nodeId }]);
+    expect(serving.db.prepare("SELECT COUNT(*) AS n FROM events WHERE part = 'embedding' AND materialized = 0").get()).toEqual({ n: 0 });
+    expect(serving.db.prepare("SELECT entry_id FROM embeddings WHERE entry_id = ?").get(synonymMatch.id)).toEqual({ entry_id: synonymMatch.id });
+
+    // "ship" appears in no entry, so only the synced vector can match it.
+    fakeModelCache(serving.dataDir);
+    const flags = new Map([
+      ["semantic_search", true],
+      ["semantic_search.compute", false],
+    ]);
+    const result = await runSearch(requestCtx(serving, flags), { scope: "notes", query: "ship", limit: 10, max_tokens: 4000, include_proposed: true }, fakeLoader);
+    const titles = result.results.map((r) => r.title);
+    expect(titles[0]).toBe("Release runbook");
+    expect(titles.indexOf("Release runbook")).toBeLessThan(titles.indexOf("Unrelated"));
+
+    // Control: full text alone finds nothing for the same query.
+    const ftsOnly = await runSearch(requestCtx(serving, new Map([["semantic_search", false]])), {
+      scope: "notes",
+      query: "ship",
+      limit: 10,
+      max_tokens: 4000,
+      include_proposed: true,
+    });
+    expect(ftsOnly.results).toEqual([]);
+  });
+
+  it("falls back to full text, without loading a model, on a node holding synced vectors but no cached model", async () => {
+    const { serving } = await syncedPair();
+    const flags = new Map([
+      ["semantic_search", true],
+      ["semantic_search.compute", false],
+    ]);
+    const neverLoad = async (): Promise<Embedder | null> => {
+      throw new Error("the loader must not run without a cached model");
+    };
+    const result = await runSearch(requestCtx(serving, flags), { scope: "notes", query: "deploy", limit: 10, max_tokens: 4000, include_proposed: true }, neverLoad);
+    expect(result.results.map((r) => r.title)).toEqual(["Release runbook"]);
+  });
+
+  it("ignores a synced vector from another model, which the local query vector cannot be compared with", async () => {
+    const { serving, synonymMatch } = await syncedPair();
+    serving.db.prepare("UPDATE embeddings SET model_id = 'other/model@q8' WHERE entry_id = ?").run(synonymMatch.id);
+    fakeModelCache(serving.dataDir);
+    const result = await runSearch(requestCtx(serving, SEMANTIC_SEARCH_ON), { scope: "notes", query: "ship", limit: 10, max_tokens: 4000, include_proposed: true }, fakeLoader);
+    expect(result.results.map((r) => r.title)).not.toContain("Release runbook");
   });
 });

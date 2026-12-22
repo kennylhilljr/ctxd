@@ -6,6 +6,7 @@ import { persistOverlaps, scanOverlappingLeases } from "../claims/overlap.js";
 import { canonicalJson } from "./idempotency.js";
 import { isHumanAuthored } from "./event-author.js";
 import { removeFromVecIndex, upsertVecIndex } from "../embed/vec.js";
+import { EMBEDDING_DIM, FULL_MODEL_ID } from "../embed/model.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
 import { syncSignalsForScope } from "../journal/sync.js";
@@ -95,7 +96,8 @@ function isStaleByHlc(incomingHlc: string, referenceHlc: string): boolean {
 
 /** The event that currently holds `rev` for this entry, whatever part it was recorded under (ranks share a rev value with their creating event: Spec v6 4, status_rev/content_rev/relations_rev all start equal to the create event's own rev). */
 function eventHoldingRev(db: Database.Database, entryId: string, rev: string): { event_id: string; hlc: string; payload: string } | undefined {
-  return db.prepare("SELECT event_id, hlc, payload FROM events WHERE entry_id = ? AND rev = ?").get(entryId, rev) as
+  // An embedding event carries its content's rev (Spec 11.2.1) but never holds it.
+  return db.prepare("SELECT event_id, hlc, payload FROM events WHERE entry_id = ? AND rev = ? AND part != 'embedding'").get(entryId, rev) as
     | { event_id: string; hlc: string; payload: string }
     | undefined;
 }
@@ -146,6 +148,33 @@ function mergeAndUpdateContent(
     "UPDATE entries SET title = ?, summary = ?, body = ?, tags = ?, content_rev = ?, content_version = ?, updated_by = ?, updated_hlc = ? WHERE entry_id = ?",
   ).run(merged.title, merged.summary, merged.body, merged.tags, rev, revVersion(rev), clientId, hlc, entryId);
   if (!skipFts) syncFtsRow(db, entryId, current);
+  dropStaleEmbeddings(db, entryId, rev);
+}
+
+function isWellFormedVector(p: { model_id: unknown; dim: unknown; vector: unknown } | null): boolean {
+  return (
+    typeof p === "object" &&
+    p !== null &&
+    typeof p.model_id === "string" &&
+    Number.isInteger(p.dim) &&
+    (p.dim as number) > 0 &&
+    Array.isArray(p.vector) &&
+    p.vector.length === p.dim &&
+    p.vector.every((x) => typeof x === "number" && Number.isFinite(x))
+  );
+}
+
+/**
+ * Embeddings describe current content only (Spec 11.2.1): once content moves to `rev`, a vector for
+ * any other revision is dropped, so search falls back to full text for this entry until a vector
+ * for `rev` arrives, and every node holds the same vectors whatever order content and embedding
+ * events reach it in.
+ */
+function dropStaleEmbeddings(db: Database.Database, entryId: string, rev: string): void {
+  const stale = db.prepare("SELECT rowid FROM embeddings WHERE entry_id = ? AND rev != ?").all(entryId, rev) as { rowid: number }[];
+  if (stale.length === 0) return;
+  for (const row of stale) removeFromVecIndex(db, row.rowid);
+  db.prepare("DELETE FROM embeddings WHERE entry_id = ? AND rev != ?").run(entryId, rev);
 }
 
 /** Materializes one status/status event: a status change, or a review_after-only change (the Markdown mirror's review date). Shared by the fast-forward path and a conflict's winner, so both apply it identically. */
@@ -773,16 +802,31 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     return;
   }
 
-  // Embeddings (SPEC 11.2.1): current content only, like FTS -- a later vector for the same
-  // (entry, model) replaces the earlier one; a different model_id is kept alongside, never
-  // overwritten, so a model change is additive rather than a silent mix of vector spaces.
+  // Embeddings (SPEC 11.2.1): current content only, like FTS -- a vector for the entry's current
+  // content_rev replaces whatever (entry, model) held before; a different model_id is kept
+  // alongside, never overwritten, so a model change is additive rather than a silent mix of vector
+  // spaces. A vector for a superseded revision (replicated out of order) or an absent or purged
+  // entry writes nothing, and two computations of the same revision keep the greater HLC, so
+  // every node converges on the same row whatever order the events arrive in.
   if (e.part === "embedding" && e.op === "update") {
     const p = e.payload as unknown as { model_id: string; dim: number; vector: number[] };
+    // A malformed vector, or one claiming the local model without its shape, is stored as an event only.
+    if (!isWellFormedVector(p) || (p.model_id === FULL_MODEL_ID && p.dim !== EMBEDDING_DIM)) return;
+    const entry = db.prepare("SELECT content_rev, purged_at FROM entries WHERE entry_id = ?").get(e.entryId) as
+      | { content_rev: string; purged_at: string | null }
+      | undefined;
+    if (!entry || entry.purged_at !== null || entry.content_rev !== e.rev) return;
+    const current = db.prepare("SELECT rev, updated_hlc FROM embeddings WHERE entry_id = ? AND model_id = ?").get(e.entryId, p.model_id) as
+      | { rev: string; updated_hlc: string }
+      | undefined;
+    if (current && current.rev === e.rev && isStaleByHlc(e.hlc, current.updated_hlc)) return;
     db.prepare(
       `INSERT INTO embeddings (entry_id, model_id, dim, vector, rev, updated_hlc) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (entry_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector, rev = excluded.rev, updated_hlc = excluded.updated_hlc`,
     ).run(e.entryId, p.model_id, p.dim, JSON.stringify(p.vector), e.rev, e.hlc);
-    upsertVecIndex(db, e.entryId, p.model_id, p.dim, p.vector);
+    // Only the local model's vectors are indexed: hybrid search embeds the query with that model,
+    // and another model's vectors in the same k-nearest search would crowd out comparable ones.
+    if (p.model_id === FULL_MODEL_ID) upsertVecIndex(db, e.entryId, p.model_id, p.dim, p.vector);
     return;
   }
 

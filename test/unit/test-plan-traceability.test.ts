@@ -100,6 +100,10 @@ describe("test plan traceability", () => {
     for (const f of ["test/unit/access-rejections.test.ts", "test/unit/mcp-access-rejections.test.ts"]) expect(read(f), f).toMatch(/\bPA-AC-1\b/);
   });
 
+  it("keeps RP-AC-6 Diverges only for its no-embedding-model clause, tracked apart from #227", () => {
+    expect(rows.find((r) => r.id === "RP-AC-6")?.status).toBe("Diverges");
+  });
+
   it("marks MI-AC-8 Covered, since the inbox excludes a sealed pool's scope (#234)", () => {
     expect(rows.find((r) => r.id === "MI-AC-8")?.status).toBe("Covered");
   });

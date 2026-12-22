@@ -15,6 +15,8 @@ import { writeEntry } from "../../src/store/write.js";
 import { purgeEntry } from "../../src/store/purge.js";
 import { toWireEvent, type EventRow } from "../../src/sync/apply.js";
 import { pullFromPeer, servePull } from "../../src/sync/pull.js";
+import { embedPendingEntries, ensureEmbedClient } from "../../src/embed/compute.js";
+import { EMBEDDING_DIM } from "../../src/embed/model.js";
 
 const scratch: string[] = [];
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -116,6 +118,23 @@ describe.each(sealedProviders)("sealed pools (Spec v9 section 10.6), $name provi
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
     f.store.lock(f.poolId);
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 0 });
+  });
+
+  it("applies an embedding event left pending before #227 when the pool is unlocked", async () => {
+    const f = fixture(provider);
+    const unit = async () => ({ embed: async () => [1, ...new Array<number>(EMBEDDING_DIM - 1).fill(0)] });
+    const ctx = { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: ensureEmbedClient(f.db, f.nodeId) };
+    await expect(embedPendingEntries(ctx, f.root, 20, unit)).resolves.toEqual({ embedded: 1 });
+    // What the old apply left behind: the event stored pending and no vector.
+    f.db.prepare("UPDATE events SET materialized = 0 WHERE part = 'embedding'").run();
+    f.db.exec("DELETE FROM embeddings_vec0; DELETE FROM embeddings;");
+    const relative = f.store.seal(f.poolId, f.nodeId);
+    f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(relative, f.poolId);
+
+    f.store.unlock(f.poolId);
+    expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT COUNT(*) AS n FROM events WHERE part = 'embedding' AND materialized = 0").get())).toEqual({ n: 0 });
+    expect(f.store.withPool(f.poolId, (db) => db.prepare("SELECT COUNT(*) AS n FROM embeddings").get())).toEqual({ n: 1 });
+    f.store.lock(f.poolId);
   });
 
   it("allocates one origin sequence across shared and sealed databases", () => {
