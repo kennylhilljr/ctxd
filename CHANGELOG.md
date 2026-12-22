@@ -4,9 +4,14 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: two concurrent `ctxd node add-peer --token` runs on one peer no longer orphan a keychain secret ([#315](https://github.com/kennylhilljr/ctxd/issues/315))
+
+`addPeer` read the peer's outgoing token reference before storing the new secret, then deleted that stale reference after its commit. When a second `add-peer --token` for the same peer committed in between, both runs deleted the same original secret and the second run's secret stayed in the keychain with nothing pointing at it. The update now reads the reference it replaces inside the same immediate transaction as the write and deletes exactly that secret afterwards. A regression test runs a second `add-peer --token` from inside the first run's keychain write and checks that one secret is left.
+
 ### Fix: concurrent flag, unflag, resolve, quarantine, unquarantine and delete events go through the status conflict check ([#253](https://github.com/kennylhilljr/ctxd/issues/253))
 
 Spec 7.4's status rule used to check only `op = status`, so two nodes could end with different status after concurrent flag, unflag, resolve, quarantine, unquarantine, content-part `delete` or review_after-only status events. Every event that moves `status_rev` is now checked: the first event each branch took after the common ancestor decides (human first, then later HLC), the winner sets the whole status part over its causal parent, a losing flag or quarantine keeps its flag row and batch membership, and flag closures follow the winning history. Design: [LLD: Replication v15](docs/lld/LLD-replication-v15.md) 7.4.2; RP-AC-5 regressions in [Test plan v58](docs/test/test-plan-v58.md). Content-part follow-ups are tracked in [#322](https://github.com/kennylhilljr/ctxd/issues/322).
+
 ### Docs: hybrid search on a compute-off node needs the model cached to embed the query ([#283](https://github.com/kennylhilljr/ctxd/issues/283))
 
 Hybrid search compares the query's vector with stored vectors, so the node serving it must embed the query with the model that computed them. ADR 0004 said serving needed only `sqlite-vec` and the synced vectors. The owner chose option A on the issue: `semantic_search.compute` controls only entry vectors, and a node without the cached model serves full text. [Replication v10](docs/prd/components/PRD-replication-v10.md) narrows RP-17 and RP-AC-6 to match, and lists the owner-written passages that still describe model-free serving (RQ-4). [ADR 0005](docs/adr/0005-hybrid-query-model.md) records the context, options and consequences, Status Proposed until the owner writes its Decision. No runtime change; [Test plan v57](docs/test/test-plan-v57.md) marks RP-AC-6 Covered by the existing tests.

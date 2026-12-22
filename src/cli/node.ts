@@ -78,7 +78,7 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
     console.error("ctxd node: --insecure-unbound cannot be combined with --node-id and --public-key.");
     return 1;
   }
-  const existing = db.prepare("SELECT peer_id, url, role, remote_node_id, remote_public_key, outgoing_token, revoked_at FROM peers WHERE name = ?").get(name) as { peer_id: string; url: string; role: string; remote_node_id: string | null; remote_public_key: string | null; outgoing_token: string | null; revoked_at: string | null } | undefined;
+  const existing = db.prepare("SELECT peer_id, url, role, remote_node_id, remote_public_key, revoked_at FROM peers WHERE name = ?").get(name) as { peer_id: string; url: string; role: string; remote_node_id: string | null; remote_public_key: string | null; revoked_at: string | null } | undefined;
   if (existing?.revoked_at) {
     // Checked before anything else so a revoked row, the keychain and the token files stay untouched (#195).
     console.error(`ctxd node: peer "${name}" was revoked at ${existing.revoked_at}; a revoked peer name cannot be reused. Add the machine under a different name.`);
@@ -103,19 +103,30 @@ export function addPeer(db: Database.Database, name: string, url: string, opts: 
       console.error(`ctxd node: peer "${name}" is already bound to a different public key.`);
       return 1;
     }
-    // Matches only a still-active row: a revoke that lands after the check above leaves the row
-    // alone, and commitPeerOutgoingToken then deletes the keychain secret it just wrote.
+    // The previous reference is read inside the same immediate transaction as the update, so the
+    // secret deleted afterwards is the one this call actually replaced, even when another
+    // add-peer --token for the same peer committed in between (#315). Matches only a still-active
+    // row: a revoke that lands after the check above leaves the row alone, and
+    // commitPeerOutgoingToken then deletes the keychain secret this call just wrote.
+    let replaced: string | null = null;
     const update = (ref: string | null): boolean =>
       db.transaction(() => {
+        const current = db.prepare("SELECT outgoing_token FROM peers WHERE peer_id = ? AND revoked_at IS NULL").get(existing.peer_id) as { outgoing_token: string | null } | undefined;
+        if (!current) return false;
         const changed = db.prepare("UPDATE peers SET url = ?, outgoing_token = COALESCE(?, outgoing_token), remote_node_id = COALESCE(remote_node_id, ?), remote_public_key = COALESCE(remote_public_key, ?) WHERE peer_id = ? AND revoked_at IS NULL")
           .run(url, ref, opts.nodeId ?? null, opts.publicKey ?? null, existing.peer_id).changes;
         if (changed === 0) return false;
         if (opts.nodeId && opts.publicKey) pinPublicKey(db, opts.nodeId, opts.publicKey, bindingCutoff(db, opts.nodeId));
+        // With no new reference, COALESCE keeps the old one, so nothing was replaced.
+        if (ref !== null) replaced = current.outgoing_token;
         return true;
-      })();
+      }).immediate();
     let updated = false;
     if (opts.token) {
-      if (!storeInKeychain(name, () => { updated = commitPeerOutgoingToken(existing.peer_id, opts.token!, existing.outgoing_token, update, opts.keychain); })) return 1;
+      if (!storeInKeychain(name, () => {
+        updated = commitPeerOutgoingToken(existing.peer_id, opts.token!, null, update, opts.keychain);
+        if (updated) deletePeerOutgoingToken(replaced, opts.keychain);
+      })) return 1;
     } else {
       updated = update(null);
     }
