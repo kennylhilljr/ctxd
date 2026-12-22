@@ -206,7 +206,7 @@ describe("writeEntry (SPEC v6 section 6)", () => {
       expected_rev: created.rev,
       request_id: requestId(),
     } as never);
-    expect("held" in first).toBe(false);
+    if ("held" in first) throw new Error("unexpected hold");
 
     try {
       writeEntry(ctxFor(f, f.humanId), {
@@ -223,6 +223,10 @@ describe("writeEntry (SPEC v6 section 6)", () => {
       expect(err).toBeInstanceOf(CtxdError);
       expect((err as CtxdError).code).toBe("REV_CONFLICT");
     }
+    // LLD write path section 6: the rejection row records the current revision (#280).
+    expect(f.db.prepare("SELECT code, detail FROM rejections WHERE client_id = ?").all(f.humanId)).toEqual([
+      { code: "REV_CONFLICT", detail: `current_rev: ${first.rev}` },
+    ]);
   });
 
   it("is idempotent: the same request_id and input returns the same result without a second write", () => {
@@ -262,8 +266,10 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     } catch (err) {
       expect((err as CtxdError).code).toBe("REDACTED_SECRET");
     }
-    const rejection = f.db.prepare("SELECT code FROM rejections WHERE client_id = ?").get(f.agentId) as { code: string };
+    const rejection = f.db.prepare("SELECT code, detail FROM rejections WHERE client_id = ?").get(f.agentId) as { code: string; detail: string | null };
     expect(rejection.code).toBe("REDACTED_SECRET");
+    // LLD write path section 6: detector names only, never matched text (#280).
+    expect(rejection.detail).toBe("detectors: aws-access-key-id");
     const count = f.db.prepare("SELECT COUNT(*) AS n FROM entries").get() as { n: number };
     expect(count.n).toBe(0);
   });
@@ -289,6 +295,7 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     }[];
     expect(rows).toHaveLength(1);
     expect(rows[0]!.code).toBe("REDACTED_SECRET");
+    expect(rows[0]!.detail).toBe("detectors: aws-access-key-id");
     const recorded = JSON.stringify(rows[0]);
     // Every 4-character window of the secret, so a prefix, suffix or masked fragment also fails.
     for (let i = 0; i + 4 <= secret.length; i++) {
@@ -330,8 +337,8 @@ describe("writeEntry (SPEC v6 section 6)", () => {
     } catch (err) {
       expect((err as CtxdError).code).toBe("REDACTED_SECRET");
     }
-    expect(f.db.prepare("SELECT client_id, scope_id, tool, code FROM rejections").all()).toEqual([
-      { client_id: f.agentId, scope_id: f.privateAScopeId, tool: "context_write", code: "REDACTED_SECRET" },
+    expect(f.db.prepare("SELECT client_id, scope_id, tool, code, detail FROM rejections").all()).toEqual([
+      { client_id: f.agentId, scope_id: f.privateAScopeId, tool: "context_write", code: "REDACTED_SECRET", detail: "detectors: github-token" },
     ]);
     const tables = f.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
     for (const { name } of tables) {

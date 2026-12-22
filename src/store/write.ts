@@ -83,10 +83,25 @@ export function nextOriginSeq(db: Database.Database, nodeId: string): number {
 /** Rejections reject() recorded, so a caller whose transaction rolled the row back can record it again (#238). */
 const recordedRejections = new WeakMap<CtxdError, { entryId?: string; code: string; detail?: string }>();
 
+/**
+ * A rejection row's `detail`: detector names or the current revision, never request content
+ * (LLD write path section 6). Detector names are kept only when they look like names, so matched
+ * text can never reach the row (KM-AC-4).
+ */
+function rejectionDetail(err: CtxdError): string | undefined {
+  if (err.code === "REDACTED_SECRET" && Array.isArray(err.details.detectors)) {
+    const names = err.details.detectors.filter((d): d is string => typeof d === "string" && /^[a-z0-9-]+$/.test(d));
+    if (names.length > 0) return `detectors: ${names.join(",")}`;
+  }
+  if (err.code === "REV_CONFLICT" && typeof err.details.current_rev === "string") return `current_rev: ${err.details.current_rev}`;
+  return err.hint;
+}
+
 /** Reject with `err`, first recording a metadata-only rejection row (SPEC v6 section 6). */
 function reject(db: Database.Database, clientId: string, scopeId: string | undefined, entryId: string | undefined, err: CtxdError): never {
-  recordRejection(db, { clientId, scopeId, entryId, tool: "context_write", code: err.code, detail: err.hint });
-  recordedRejections.set(err, { entryId, code: err.code, detail: err.hint });
+  const detail = rejectionDetail(err);
+  recordRejection(db, { clientId, scopeId, entryId, tool: "context_write", code: err.code, detail });
+  recordedRejections.set(err, { entryId, code: err.code, detail });
   throw err;
 }
 
