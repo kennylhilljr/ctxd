@@ -107,4 +107,13 @@ describe("test plan traceability", () => {
   it("marks MI-AC-3 Covered, since the inbox payload bound counts unknown fields (#240)", () => {
     expect(rows.find((r) => r.id === "MI-AC-3")?.status).toBe("Covered");
   });
+
+  it("marks FF-AC-4 Covered by the byte-identical tools/list test, and no longer lists it as a gap (#169)", () => {
+    expect(rows.find((r) => r.id === "FF-AC-4")?.status).toBe("Covered");
+    const row = sections.split("\n").find((l) => l.startsWith("| FF-AC-4 |")) ?? "";
+    expect(row).toMatch(/\(\.\.\/\.\.\/test\/unit\/tool-footprint\.test\.ts#L\d+\)/);
+    expect(row).toContain("FF-AC-4: serves a byte-identical tools/list payload");
+    const gaps = plan.slice(plan.indexOf("## Gaps to close first"), plan.indexOf("\n## BS:"));
+    expect(gaps).not.toMatch(/^\| FF-AC-4 \|/m);
+  });
 });
