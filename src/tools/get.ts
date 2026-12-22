@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { accessLevel, atLeast, visibleOrRestricted, type ScopeInfo } from "../access/level.js";
 import { recordAccessDenied } from "../store/rejections.js";
+import { sealedPoolsForEntry, sealedPoolsForSkill } from "../sealed/lookup.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
 import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
@@ -71,6 +72,30 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     return false;
   };
 
+  // A target missing from this database may sit in a sealed pool (#273). The main database's
+  // sealed-entry lookup says which pool, without opening the file; a pool none of whose scopes the
+  // client can read is a denied read, recorded once per pool per call as `pool:<id>` (PA-AC-1).
+  // The response is the same empty result either way. A pool the client can read stays a silent
+  // miss: this adds no new routing.
+  const main = ctx.sealedStore?.mainDatabase() ?? db;
+  let mainAccess: { snapshot: ReturnType<typeof loadAccessSnapshot>; scopeById: Map<string, ScopeInfo> } | undefined;
+  const canReadPool = (poolId: string): boolean => {
+    mainAccess ??= { snapshot: loadAccessSnapshot(main), scopeById: new Map(loadScopeInfos(main).map(({ row, info }) => [row.scope_id, info])) };
+    const grants = main.prepare("SELECT scope_id FROM pool_grants WHERE pool_id = ?").all(poolId) as { scope_id: string }[];
+    return grants.some(({ scope_id }) => {
+      const info = mainAccess!.scopeById.get(scope_id);
+      return !!info && atLeast(accessLevel(client, info, mainAccess!.snapshot, Date.now(), ctx.assumedPools), "read");
+    });
+  };
+  const denySealed = (poolIds: string[]): void => {
+    for (const poolId of poolIds) {
+      const key = `pool:${poolId}`;
+      if (denied.has(key) || canReadPool(poolId)) continue;
+      denied.add(key);
+      recordAccessDenied(main, ctx.clientId, key, "context_get");
+    }
+  };
+
   const entries: EntryOut[] = [];
   const folders: FolderOut[] = [];
 
@@ -80,7 +105,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       if (row) {
         const s = scopeById.get(row.scope_id)!;
         entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
-      }
+      } else denySealed(sealedPoolsForSkill(main, id.slice("skill:".length)));
       continue;
     }
     if (id.startsWith("ctxd://")) {
@@ -97,7 +122,11 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     if (!ref) throw new CtxdError("VALIDATION", `Not a valid id, reference, path or skill name: ${id}`, {}, "ids");
     const row = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`).get(ref.id) as EntryRow | undefined;
     // Unreadable, missing or hidden (SK-AC-3) resolves to nothing, not an error.
-    if (!row || !readOrDeny(row.scope_id) || isHiddenProposedSkill(ctx, row)) continue;
+    if (!row) {
+      denySealed(sealedPoolsForEntry(main, ref.id));
+      continue;
+    }
+    if (!readOrDeny(row.scope_id) || isHiddenProposedSkill(ctx, row)) continue;
     const s = scopeById.get(row.scope_id)!;
     entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
   }

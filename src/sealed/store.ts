@@ -13,6 +13,7 @@ import { purgeEntry } from "../store/purge.js";
 import { retryPendingEmbeddings } from "../sync/apply.js";
 import { registerOriginSequenceCoordinator } from "../store/origin-seq.js";
 import { databasePath, FileEventKeyProvider, KEY_FILE, registerSigningAuthority } from "../security/event-signatures.js";
+import { refreshSealedLookup } from "./lookup.js";
 
 export interface SealedDatabaseProvider {
   open(path: string, key: Buffer, create: boolean): Database.Database;
@@ -232,8 +233,14 @@ function eraseContent(db: Database.Database, scopes: string[]): void {
   })();
 }
 
+/** Rows this connection has inserted, updated or deleted since it opened (SQLite total_changes()). */
+function totalChanges(db: Database.Database): number {
+  return (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+}
+
 export class SealedPoolStore {
-  private readonly openPools = new Map<string, { db: Database.Database; expiresAt: number }>();
+  /** `lookupChanges` is the handle's total_changes() when the lookup was last refreshed from it (-1: never). */
+  private readonly openPools = new Map<string, { db: Database.Database; expiresAt: number; lookupChanges: number }>();
   constructor(
     private readonly main: Database.Database,
     private readonly dataDir: string,
@@ -261,6 +268,8 @@ export class SealedPoolStore {
     copyRoutingMetadata(this.main, sealed);
     transferContent(this.main, sealed, scopes);
     copyAccessMetadata(this.main, sealed);
+    // Before the erase: if indexing fails, the content is still in the main database and nothing is lost (#273).
+    refreshSealedLookup(this.main, poolId, sealed);
     eraseContent(this.main, scopes);
     sealed.close();
     void nodeId;
@@ -281,7 +290,10 @@ export class SealedPoolStore {
     } catch {
       // left pending for the next unlock or a later event for the same entry
     }
-    this.openPools.set(poolId, { db: sealed, expiresAt: Date.now() + this.unlockMinutes * 60_000 });
+    const opened = { db: sealed, expiresAt: Date.now() + this.unlockMinutes * 60_000, lookupChanges: -1 };
+    this.openPools.set(poolId, opened);
+    // Index or re-index on every authorized open: this is how a pool sealed before schema 30 gets its lookup rows (#273).
+    this.syncLookup(poolId, opened);
     if (this.purgeReplay) this.replayQueuedPurges(poolId, this.purgeReplay);
   }
 
@@ -290,7 +302,7 @@ export class SealedPoolStore {
     if (!opened) {
       const pool = this.main.prepare("SELECT sealed_file FROM pools WHERE pool_id = ? AND storage = 'sealed'").get(poolId) as { sealed_file: string } | undefined;
       if (!pool?.sealed_file) return;
-      opened = { db: this.databases.open(`${this.dataDir}/${pool.sealed_file}`, this.keys.get(poolId), false), expiresAt: 0 };
+      opened = { db: this.databases.open(`${this.dataDir}/${pool.sealed_file}`, this.keys.get(poolId), false), expiresAt: 0, lookupChanges: -1 };
       this.register(opened.db);
     }
     opened.db.close();
@@ -390,6 +402,9 @@ export class SealedPoolStore {
     const opened = this.openPools.get(poolId);
     if (!opened) throw new Error("sealed pool failed to unlock");
     opened.expiresAt = Date.now() + this.unlockMinutes * 60_000;
+    // The metadata copies below rewrite rows on every request; they are not sealed-entry writes,
+    // so they must not make the lookup look stale (#273).
+    const beforeCopy = totalChanges(opened.db);
     try {
       copyRoutingMetadata(this.main, opened.db);
     } catch (err) {
@@ -397,8 +412,41 @@ export class SealedPoolStore {
       throw err;
     }
     copyAccessMetadata(this.main, opened.db);
-    return request(opened.db);
+    if (opened.lookupChanges === beforeCopy) opened.lookupChanges = totalChanges(opened.db);
+    let result: T;
+    try {
+      result = request(opened.db);
+    } catch (err) {
+      this.syncLookup(poolId, opened); // a callback can commit and then throw
+      throw err;
+    }
+    if (result instanceof Promise) {
+      return result.finally(() => this.syncLookup(poolId, opened)) as T;
+    }
+    this.syncLookup(poolId, opened);
+    return result;
   }
+
+  /**
+   * Bring the main database's sealed-entry lookup (#273) up to date with an open sealed handle,
+   * only when that handle has written something since the last refresh. Never throws: a failed
+   * refresh leaves the old projection and is retried after the next routed request, and must not
+   * turn an already committed sealed write into an error.
+   */
+  private syncLookup(poolId: string, opened: { db: Database.Database; lookupChanges: number }): void {
+    if (!opened.db.open) return;
+    try {
+      const changes = totalChanges(opened.db);
+      if (changes === opened.lookupChanges) return;
+      refreshSealedLookup(this.main, poolId, opened.db);
+      opened.lookupChanges = changes;
+    } catch {
+      // keep lookupChanges as it was, so the next request retries
+    }
+  }
+
+  /** The main database: where the sealed-entry lookup and every rejection row live, whichever database a request was routed to. */
+  mainDatabase(): Database.Database { return this.main; }
 
   /** Resolve a scope to its sealed store, or use the ordinary database for an unsealed scope. */
   forScope<T>(scopeId: string, request: (db: Database.Database) => T): T {

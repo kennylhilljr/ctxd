@@ -132,4 +132,11 @@ describe("test plan traceability", () => {
     expect(line).toMatch(/\(\.\.\/\.\.\/test\/unit\/mcp-claim-precheck\.test\.ts#L\d+\)/);
     expect(read("test/unit/mcp-claim-precheck.test.ts")).toMatch(/\bPA-AC-1\b/);
   });
+
+  it("cites the sealed get rejection tests under PA-AC-1 and PA-AC-7 (#273)", () => {
+    const row = (id: string) => sections.split("\n").find((l) => l.startsWith(`| ${id} |`)) ?? "";
+    expect(row("PA-AC-1")).toContain("records one pool rejection for a bare ID");
+    expect(row("PA-AC-7")).toContain("records one pool rejection for a bare ID");
+    expect(read("test/unit/sealed-get-rejections.test.ts")).toMatch(/\bPA-AC-7\b/);
+  });
 });
