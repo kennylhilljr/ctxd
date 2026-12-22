@@ -495,7 +495,7 @@ describe("brief claim overlaps (CL-AC-1 brief clause, CL-10)", () => {
     const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "micro" }) as { brief: string };
     expect(out.brief).toContain("- claimed by human: AAAA");
     expect(out.brief).toContain("- claimed by human: BBBB");
-    expect(out.brief).not.toContain("(more:");
+    expect(out.brief).toMatch(/Open claims \/ ready tasks:\n- claimed by human: A+[^\n]*\n- claimed by human: B+/); // both claim lines are kept, first (#261)
     // Both claims share their paths, so each line must keep its overlap tail even when cut.
     expect(out.brief.split("\n").filter((l) => l.startsWith("- claimed by human:") && l.endsWith("; overlaps 1)"))).toHaveLength(2);
   });
@@ -606,5 +606,32 @@ describe("context_brief total character budget (BS-AC-1, SPEC 11.1)", () => {
     const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
     expect(out.brief).toBe(parts.sections.map((s) => s.text).join("\n\n"));
     expect(out.brief).toContain("Journal highlights:");
+  });
+});
+
+describe("brief browse hints (LLD Briefs and search)", () => {
+  // LLD Briefs and search: a truncated section ends with the folder to browse (issue #261).
+  it("ends a truncated open claims / ready tasks section with a tasks browse hint", () => {
+    const f = setup();
+    for (let i = 0; i < 5; i++) {
+      const summary = `Task ${i} summary: `.padEnd(200, "x");
+      writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "task", title: `Task ${i}`, summary, body: "b", request_id: newId() } as never);
+    }
+    const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    const s = brief.split("\n\n").find((x) => x.startsWith("Open claims / ready tasks:"));
+    expect(s).toBeDefined();
+    expect(s?.endsWith("\n(more: ctxd://notes/tasks/)")).toBe(true);
+    // The normal section cap (950 characters) can't hold five 202-character lines.
+    expect(s?.split("\n").filter((l) => l.startsWith("- ")).length).toBeLessThan(5);
+  });
+
+  it("adds no browse hint when every open claim / ready task fits", () => {
+    const f = setup();
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "task", title: "Task", summary: "Short task", body: "b", request_id: newId() } as never);
+    const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    const s = brief.split("\n\n").find((x) => x.startsWith("Open claims / ready tasks:"));
+    expect(s).toBeDefined();
+    expect(s).toContain("- Short task");
+    expect(s).not.toContain("(more:");
   });
 });
