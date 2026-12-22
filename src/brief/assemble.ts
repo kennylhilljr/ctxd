@@ -332,7 +332,9 @@ export function assembleBriefParts(
     ];
     if (lines.length) {
       const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`);
-      // Task lines follow the claim lines; only the tasks whose lines survived the cut count.
+      // Claim lines (each showing its task's title) come first, then task lines; only the lines
+      // that survived the cut count. A task both claimed and ready is counted once by recordBriefed.
+      claims.slice(0, fit.shown).forEach((c) => touchBriefed(c.task_id));
       tasks.slice(0, Math.max(0, fit.shown - claims.length)).forEach((t) => touchBriefed(t.entry_id));
       push(7, ["Open claims / ready tasks:", ...fit.lines].join("\n"));
     }

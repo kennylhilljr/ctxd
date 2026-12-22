@@ -676,11 +676,14 @@ describe("brief read_stats.briefed counts only delivered lines (BS-AC-1, SPEC 11
   it("counts only the ready tasks and decisions whose lines fit, after the claim lines (BS-AC-1, #318)", () => {
     const f = setup();
     handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Claim A", paths: ["src/a/*.ts"], ttl_minutes: 60 });
+    const claimed = (f.db.prepare("SELECT task_id FROM leases WHERE state = 'active'").get() as { task_id: string }).task_id;
     const tasks = Array.from({ length: 5 }, (_, i) => add(f, { kind: "task", title: `Task ${i}`, summary: `Task ${i} `.padEnd(300, "t") }));
     const decisions = Array.from({ length: 5 }, (_, i) => add(f, { kind: "decision", title: `Decision ${i}`, summary: "d".repeat(300) }));
 
     const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
     const taskShown = tasks.map((_, i) => brief.includes(`- Task ${i} t`));
+    expect(brief).toContain("- claimed by human: Claim A");
+    expect(briefedOf(f, claimed)).toBe(1); // the claim line shows its task's title, so it counts
     expect(taskShown.filter(Boolean).length).toBeGreaterThan(0);
     expect(taskShown.filter(Boolean).length).toBeLessThan(tasks.length);
     tasks.forEach((t, i) => expect(briefedOf(f, t.id), `Task ${i}`).toBe(taskShown[i] ? 1 : 0));
