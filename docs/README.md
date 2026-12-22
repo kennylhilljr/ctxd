@@ -36,7 +36,7 @@ flowchart TB
 | L2 Component PRDs | `prd/components/PRD-<component>-vN.md` | Table below | H and C, acceptance criteria A | the owner; `product-writer` |
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v12](spec/SPEC-v12.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
-| L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v8](contracts/cli-reference-v8.md) | A, human review at Gate 3 | `component-designer` |
+| L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v9](contracts/cli-reference-v9.md) | A, human review at Gate 3 | `component-designer` |
 | L4 Test plan | `test/test-plan-vN.md` | [Test plan v57](test/test-plan-v57.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
@@ -60,7 +60,7 @@ Beside the stack:
 |---|---|---|---|---|
 | Knowledge model | [v4](prd/components/PRD-knowledge-model-v4.md) | KM-1 to KM-17 | KM-AC-n | [Data model v3](lld/LLD-data-model-v3.md), [Write path v1](lld/LLD-write-path-v1.md) |
 | Persona pools and access | [v4](prd/components/PRD-pools-access-v4.md) | PA-1 to PA-21 | PA-AC-n | [Security and access v4](lld/LLD-security-access-v4.md), [MCP server v4](lld/LLD-mcp-server-v4.md) |
-| Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v5](lld/LLD-hooks-v5.md) |
+| Hooks and agent lifecycle | [v6](prd/components/PRD-hooks-v6.md) | HK-1 to HK-26 | HK-AC-n | [Hooks v6](lld/LLD-hooks-v6.md) |
 | Claims and write intent | [v4](prd/components/PRD-claims-v4.md) | CL-1 to CL-14 | CL-AC-n | [Claims v2](lld/LLD-claims-v2.md) |
 | Trust and safety | [v5](prd/components/PRD-trust-safety-v5.md) | TS-1 to TS-17 | TS-AC-n | [Write path v1](lld/LLD-write-path-v1.md), [Security and access v4](lld/LLD-security-access-v4.md), [Replication v14](lld/LLD-replication-v14.md) 7.7, [Operations v7](lld/LLD-operations-v7.md) 12.1 (export) |
 | Context hygiene | [v3](prd/components/PRD-context-hygiene-v3.md) | CH-1 to CH-12 | CH-AC-n | [Context hygiene v3](lld/LLD-context-hygiene-v3.md) |

@@ -27,6 +27,7 @@ export const FLAG_REGISTRY: readonly FlagDef[] = [
   { name: "hooks.crash_sweep", default: true, milestone: "M2", description: "Orphaned-session sweep at SessionStart", offMeans: "Orphaned sessions are left as they are", parent: "hooks" },
   { name: "hooks.path_guard", default: true, milestone: "M2", description: "PreToolUse block on ctxd's own data folder", offMeans: "File tools may touch ctxd's data folder", parent: "hooks" },
   { name: "hooks.prompt_search", default: false, milestone: "M2", description: "Read moment R7: search hints on each prompt", offMeans: "No search on each prompt (read moment R7)", parent: "hooks" },
+  { name: "hooks.sources_card", default: false, milestone: "M4", description: "Record the ctxd entries injected or read each turn for the sources-used card (HK-20)", offMeans: "No references are recorded and ctxd sources-card prints nothing, so the ctxd-sources mod shows no card", parent: "hooks" },
   { name: "claims.mechanical_release", default: true, milestone: "M2", description: "Automatic claim release when a session's work is committed and clean", offMeans: "Claims are released only explicitly" },
   { name: "review.remembered_rules", default: true, milestone: "M2", description: "Review rules that auto-accept matching writes", offMeans: "Remembered approval rules are ignored; everything proposed waits for review" },
   { name: "metering", default: true, milestone: "M1", description: "Per-response size and token metering", offMeans: "Response sizes are not recorded" },

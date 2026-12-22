@@ -60,11 +60,12 @@ export function readStateFile<T>(path: string): T | undefined {
  * Take `path`'s lock (same semantics as `writeStateFileLocked`'s own: bounded 200ms wait, a
  * stale lock over 5s is broken), run `fn`, then release. Resolves to `undefined`, without
  * running `fn`, if the lock could not be taken in time (SPEC 9.7's per-session lock reused by
- * `ctxd worker`, outside this module's own state-file writes).
+ * `ctxd worker`, outside this module's own state-file writes). `waitMs` shortens the wait; 0
+ * tries once, for a caller on a hook's critical path.
  */
-export async function withLock<T>(path: string, fn: () => T | Promise<T>): Promise<T | undefined> {
+export async function withLock<T>(path: string, fn: () => T | Promise<T>, waitMs: number = LOCK_WAIT_MS): Promise<T | undefined> {
   mkdirSync(dirname(path), { recursive: true });
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   while (!tryLockOnce(path)) {
     if (Date.now() >= deadline) return undefined;
     await sleep(LOCK_POLL_MS);

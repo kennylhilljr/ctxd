@@ -6,8 +6,9 @@ import { HOOK_HANDLERS, withDeadline, type HookContext, type HookResult } from "
 import { isFlagOn } from "../config/flags.js";
 import { crashSweep, sweepLeftoverTickets } from "./crashSweep.js";
 import { checkPathGuard } from "./pathGuard.js";
-import { promptSearchHandler, sessionStartBrief, subagentStartBrief } from "./readMoments.js";
+import { promptSearchHandler, sessionStartBriefWithSources, subagentStartBrief } from "./readMoments.js";
 import { postToolUseHandler, preCompactHandler, sessionEndHandler, stopHandler } from "./writeMoments.js";
+import { recordToolSources } from "./sourcesCard.js";
 
 function guardedPrefixes(ctx: HookContext): string[] {
   const prefixes = [ctx.dataDir, "~/.config/ctxd/"];
@@ -28,7 +29,7 @@ HOOK_HANDLERS["session-start"] = async (ctx: HookContext): Promise<HookResult> =
       await sweepLeftoverTickets(ctx.db, ctx.nodeId, ctx.dataDir, graceMinutes, ctx.flags, ctx.configPath ?? "");
     });
   }
-  return gated("hooks.session_start", sessionStartBrief)(ctx);
+  return gated("hooks.session_start", sessionStartBriefWithSources)(ctx);
 };
 
 HOOK_HANDLERS["subagent-start"] = gated("hooks.session_start", subagentStartBrief);
@@ -50,4 +51,7 @@ HOOK_HANDLERS["stop"] = (ctx: HookContext): Promise<HookResult> => stopHandler(c
 
 HOOK_HANDLERS["session-end"] = gated("hooks.session_end", sessionEndHandler);
 
-HOOK_HANDLERS["post-tool-use"] = gated("hooks.commit_journal", postToolUseHandler);
+HOOK_HANDLERS["post-tool-use"] = async (ctx: HookContext): Promise<HookResult> => {
+  if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordToolSources(ctx);
+  return gated("hooks.commit_journal", postToolUseHandler)(ctx);
+};
