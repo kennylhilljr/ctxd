@@ -21,7 +21,7 @@ Earlier changes are listed in [v6](PRD-hooks-v6.md) and before. These correction
 - **R3 comes from SessionStart `compact` on both clients** (HK-2). Section 4 said Codex R3 came from PostCompact. Codex ignores a PostCompact hook's plain stdout, so PostCompact cannot add model context; after compaction Codex fires SessionStart with `source: "compact"`, as Claude Code does. ctxd installs no PostCompact hook. Section 7's Codex table now maps PreCompact to W2 only.
 - **Codex hook timeouts** (HK-14). Section 7 said Codex runs hooks with about 1 second by default, at most 3 seconds, and runs `async` hooks synchronously. That holds only for SessionEnd. Codex defaults every other command hook to 600 seconds, and skips an `async` hook outside SessionEnd. The 3 seconds is ctxd's own budget, set on every Codex hook.
 - **HQ-1 and HQ-2 resolved**, by Spec v11 section 16 items 1 and 2.
-- **Links.** The header points to PRD v9, Spec v12, hooks LLD v6, MCP server LLD v4 and test plan v57; sibling links point to current versions.
+- **Links.** The header points to PRD v10, Spec v12, hooks LLD v6, MCP server LLD v4 and test plan v57; sibling links point to current versions.
 
 ## 1. Purpose
 

@@ -183,7 +183,7 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 | [PRD v10](docs/prd/PRD-v10.md) (parent) | Vision, goals, scope, requirements, milestones, risks, and the index of component PRDs |
 | [Knowledge model](docs/prd/components/PRD-knowledge-model-v4.md) | What is stored: kinds, statuses, versioned parts, references and paths, relationships, history |
 | [Persona pools and access](docs/prd/components/PRD-pools-access-v4.md) | Who sees and writes what: personas, tokens, sealed pools, holding scopes, access requests |
-| [Hooks and agent lifecycle](docs/prd/components/PRD-hooks-v6.md) | When agents read and write: hooks, the Stop-hook nudge, per-client behavior, crash sweep |
+| [Hooks and agent lifecycle](docs/prd/components/PRD-hooks-v7.md) | When agents read and write: hooks, the Stop-hook nudge, per-client behavior, crash sweep |
 | [Claims and write intent](docs/prd/components/PRD-claims-v4.md) | Task claims, write intent, overlap, drift, stale-claim takeover |
 | [Trust and safety](docs/prd/components/PRD-trust-safety-v5.md) | Redaction, capture filters, path guard, provenance, review queue, tokens |
 | [Context hygiene](docs/prd/components/PRD-context-hygiene-v3.md) | Flag, quarantine and revert, rollback, purge, tidy |
