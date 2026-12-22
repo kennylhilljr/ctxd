@@ -187,7 +187,7 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 | [Claims and write intent](docs/prd/components/PRD-claims-v4.md) | Task claims, write intent, overlap, drift, stale-claim takeover |
 | [Trust and safety](docs/prd/components/PRD-trust-safety-v5.md) | Redaction, capture filters, path guard, provenance, review queue, tokens |
 | [Context hygiene](docs/prd/components/PRD-context-hygiene-v3.md) | Flag, quarantine and revert, rollback, purge, tidy |
-| [Replication and offline work](docs/prd/components/PRD-replication-v9.md) | Per-machine replicas, sync over Tailscale, per-part conflicts |
+| [Replication and offline work](docs/prd/components/PRD-replication-v10.md) | Per-machine replicas, sync over Tailscale, per-part conflicts |
 | [Briefs and search](docs/prd/components/PRD-briefs-search-v5.md) | What agents receive: tiers, open signals, skill catalog, importance, caps, ergonomics |
 | [Filesystem view](docs/prd/components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing, the Markdown mirror |
 | [Skills](docs/prd/components/PRD-skills-v3.md) | Shared, approved, versioned procedures for every agent |

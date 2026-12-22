@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Docs: hybrid search on a compute-off node needs the model cached to embed the query ([#283](https://github.com/kennylhilljr/ctxd/issues/283))
+
+Hybrid search compares the query's vector with stored vectors, so the node serving it must embed the query with the model that computed them. ADR 0004 said serving needed only `sqlite-vec` and the synced vectors. The owner chose option A on the issue: `semantic_search.compute` controls only entry vectors, and a node without the cached model serves full text. [Replication v10](docs/prd/components/PRD-replication-v10.md) narrows RP-17 and RP-AC-6 to match, and lists the owner-written passages that still describe model-free serving (RQ-4). [ADR 0005](docs/adr/0005-hybrid-query-model.md) records the context, options and consequences, Status Proposed until the owner writes its Decision. No runtime change; [Test plan v57](docs/test/test-plan-v57.md) marks RP-AC-6 Covered by the existing tests.
+
 ### Docs: an edit that closes a flag leaves the entry flagged until a human unflags it ([#284](https://github.com/kennylhilljr/ctxd/issues/284))
 
 Decision recorded for CH-3: an edit closes an entry's open flags with resolution `edit` but deliberately does not restore `status_before`. Under Spec 7.6.1 only the human `ctxd flag <ref> --unflag` restores status, so an agent cannot return a flagged entry to briefs with a trivial edit. `ctxd review` already lists such an entry with a line saying to unflag it. Running edit, supersede and archive from review is tracked in [#294](https://github.com/kennylhilljr/ctxd/issues/294). CH-3 is Covered in [Test plan v56](docs/test/test-plan-v56.md).
