@@ -58,8 +58,11 @@
  * Bumped to 29 (#198): no layout change. Status-rev-holding events carry `payload.author`, and the
  * migration replays the event log so status materialized under the old per-node human lookup
  * converges (Spec 7.4).
+ * Bumped to 30 (#251): `node_hlc_clocks` holds the highest event hlc each node has allocated,
+ * shared by every process on the node, so two processes writing in the same millisecond never
+ * stamp the same hlc (Spec 5, 7.3).
  */
-export const SCHEMA_VERSION = 29;
+export const SCHEMA_VERSION = 30;
 
 export const SCHEMA_SQL = `
 CREATE TABLE nodes (
@@ -73,6 +76,14 @@ CREATE TABLE nodes (
 CREATE TABLE node_origin_sequences (
   node_id TEXT PRIMARY KEY,
   next_seq INTEGER NOT NULL
+);
+
+-- Highest event hlc this node has allocated (physical ms, counter). Every process builds its own
+-- HlcClock, so this shared row is what keeps two processes from stamping the same hlc (Spec 5).
+CREATE TABLE node_hlc_clocks (
+  node_id  TEXT PRIMARY KEY,
+  physical INTEGER NOT NULL,
+  counter  INTEGER NOT NULL
 );
 
 CREATE TABLE node_keys (

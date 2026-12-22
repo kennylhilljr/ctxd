@@ -30,6 +30,7 @@ const CARRY_BEFORE_REBUILD = [
   "nodes",
   "node_keys",
   "node_origin_sequences",
+  "node_hlc_clocks",
   "node_encryption_keys",
   "clients",
   "persona_tokens",

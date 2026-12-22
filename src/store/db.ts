@@ -194,6 +194,15 @@ export function migrateSchema(db: Database.Database): void {
       db.pragma("user_version = 29");
     }).immediate();
   }
+  const nodeHlcVersion = db.pragma("user_version", { simple: true }) as number;
+  if (nodeHlcVersion === 29 && SCHEMA_VERSION >= 30) {
+    // #251: no seeding needed. nextEventHlc merges the largest stored hlc before it allocates, so
+    // the first allocation already lands above every stored event and creates the row.
+    db.transaction(() => {
+      db.exec("CREATE TABLE IF NOT EXISTS node_hlc_clocks (node_id TEXT PRIMARY KEY, physical INTEGER NOT NULL, counter INTEGER NOT NULL)");
+      db.pragma("user_version = 30");
+    })();
+  }
   const sequenceVersion = db.pragma("user_version", { simple: true }) as number;
   if (sequenceVersion !== SCHEMA_VERSION) {
     db.close();
