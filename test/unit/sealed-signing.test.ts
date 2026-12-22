@@ -146,6 +146,14 @@ describe.each(sealedProviders)("signing pin across sealed and main databases (#1
     expect(pinOf(f.db, f.nodeId)!.public_key).toBe(other);
   });
 
+  it("a main pin for another key refuses an unsealed signed write with a key-change error", () => {
+    const f = fixture(provider);
+    const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
+    f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, other, new Date().toISOString());
+    expect(() => f.write("sample-app", on())).toThrow(/Public key changed/);
+    expect(f.db.prepare("SELECT 1 FROM events WHERE origin_node = ?").get(f.nodeId)).toBeUndefined();
+  });
+
   it("a failure writing the main pin aborts the sealed write instead of leaving it unsigned", () => {
     const f = fixture(provider);
     f.db.exec("CREATE TRIGGER refuse_pin BEFORE INSERT ON node_keys BEGIN SELECT RAISE(ABORT, 'pin refused'); END;");
