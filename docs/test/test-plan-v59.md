@@ -6,7 +6,7 @@
 | **Date** | 2026-12-22 |
 | **Layer** | L4 verification: maps every acceptance criterion to the tests that verify it |
 | **Owner** | A (agent-generated) by persona `test-architect`; the owner reviews coverage, not each case, at Gate 3 |
-| **Inputs** | Acceptance criteria in the current component PRDs ([PRD v9](../prd/PRD-v9.md) section 6.1 lists them); tests in `test/unit/`, `test/conformance/` and `cloud/mobile-inbox-worker/test/` |
+| **Inputs** | Acceptance criteria in the current component PRDs ([PRD v10](../prd/PRD-v10.md) section 6.1 lists them); tests in `test/unit/`, `test/conformance/` and `cloud/mobile-inbox-worker/test/` |
 | **Supersedes** | [v58](test-plan-v58.md). v59 re-resolves the four `test/conformance/sync.test.ts` links (RP-AC-4, RP-AC-13, RP-AC-17, RP-AC-18) by title after #305 gave each spawning test its own timeout, which moved them down 12 lines. Counts unchanged. Every other row, status and count is carried over from v58 |
 | **Strategy** | [Spec v12](../spec/SPEC-v12.md) section 14 (test layers and tooling) |
 
@@ -67,7 +67,7 @@ Criteria: [PRD-context-hygiene-v3](../prd/components/PRD-context-hygiene-v3.md).
 
 ## FF: Feature flags
 
-Criteria: [PRD-feature-flags-v4](../prd/components/PRD-feature-flags-v4.md).
+Criteria: [PRD-feature-flags-v5](../prd/components/PRD-feature-flags-v5.md).
 
 | ID | Status | Verified by | Note |
 |---|---|---|---|

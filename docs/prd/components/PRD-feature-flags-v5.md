@@ -5,7 +5,7 @@
 | **Status** | Draft v5 |
 | **Date** | 2026-12-22 |
 | **Supersedes** | [v4](PRD-feature-flags-v4.md) |
-| **Parent** | [ctxd PRD v9](../PRD-v9.md) |
+| **Parent** | [ctxd PRD v10](../PRD-v10.md) |
 | **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v7.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Replication](PRD-replication-v10.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
 | **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 3.1, 7.7 (signing on a node that has signed), 9.1 (R7) and 13 (`features`); detail in [LLD: Configuration](../../lld/LLD-configuration-v3.md) and [LLD: Replication](../../lld/LLD-replication-v15.md) 7.7 |
 | **Acceptance tests** | [Test plan v59](../../test/test-plan-v59.md), FF section |

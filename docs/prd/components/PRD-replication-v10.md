@@ -5,8 +5,8 @@
 | **Status** | Draft v10 |
 | **Date** | 2026-12-22 |
 | **Supersedes** | [v9](PRD-replication-v9.md) |
-| **Parent** | [ctxd PRD v8](../PRD-v8.md) |
-| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v5.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
+| **Parent** | [ctxd PRD v10](../PRD-v10.md) |
+| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v7.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v5.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
 | **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2, 11.2.1, 12 and 13 (`node`); detail in [LLD: Replication](../../lld/LLD-replication-v14.md), [LLD: Data model](../../lld/LLD-data-model-v3.md), [LLD: Briefs and search](../../lld/LLD-briefs-search-v3.md) |
 | **Acceptance tests** | [Test plan v57](../../test/test-plan-v57.md), RP section |
 | **ADRs** | [0001 Local-first replicated store](../../adr/0001-local-first-replicated-store.md), [0002 Event log sync](../../adr/0002-event-log-sync.md), [0004 Embeddings replicate](../../adr/0004-embeddings-replicate.md), [0005 Hybrid query model](../../adr/0005-hybrid-query-model.md) |
