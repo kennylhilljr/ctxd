@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import Database from "better-sqlite3";
-import { SCHEMA_SQL, SCHEMA_VERSION } from "./schema.js";
+import { SCHEMA_SQL, SCHEMA_VERSION, SEALED_ENTRY_LOOKUP_SQL } from "./schema.js";
 import { replayEventLog } from "./rebuild.js";
 import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 
@@ -201,6 +201,15 @@ export function migrateSchema(db: Database.Database): void {
     db.transaction(() => {
       db.exec("CREATE TABLE IF NOT EXISTS node_hlc_clocks (node_id TEXT PRIMARY KEY, physical INTEGER NOT NULL, counter INTEGER NOT NULL)");
       db.pragma("user_version = 30");
+    })();
+  }
+  const sealedLookupVersion = db.pragma("user_version", { simple: true }) as number;
+  if (sealedLookupVersion === 30 && SCHEMA_VERSION >= 31) {
+    // #273: starts empty. A pool sealed before this version is indexed on its next authorized
+    // unlock (SealedPoolStore refreshes the lookup whenever it opens a sealed file).
+    db.transaction(() => {
+      db.exec(SEALED_ENTRY_LOOKUP_SQL);
+      db.pragma("user_version = 31");
     })();
   }
   const sequenceVersion = db.pragma("user_version", { simple: true }) as number;

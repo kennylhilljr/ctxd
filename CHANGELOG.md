@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a denied get of a sealed entry by bare ID or skill name records a rejection ([#273](https://github.com/kennylhilljr/ctxd/issues/273))
+
+A `context_get` by bare entry ID or `skill:<name>` carries no scope, so it ran against the main database, where a sealed entry is absent: a denied get looked like a missing target and left no audit row (PA-AC-1). Schema version 31 adds `sealed_entry_lookup` to the main database, a local projection of each sealed pool holding only entry ID, pool id, active or tombstoned state, and a SHA-256 of `skill:<name>` for active skills. It is filled at seal time, on every authorized unlock and after every routed request. When a get misses and the lookup names a pool the caller cannot read, one rejection with scope `pool:<pool id>` is recorded; the response is unchanged, and no sealed file is opened or key requested (PA-AC-7). Pools sealed before this version are indexed on their next unlock. [Security and access LLD v4](docs/lld/LLD-security-access-v4.md) 10.6.3 documents what the table reveals; [test plan v54](docs/test/test-plan-v54.md) maps the new tests.
+
 ### Fix: Claude Code hook deadlines follow the timeouts ctxd installs ([#277](https://github.com/kennylhilljr/ctxd/issues/277))
 
 ctxd's internal deadline for a Claude Code hook was 80% of Claude Code's 600 second default, 480 seconds on every event but SessionStart and Stop, while `ctxd install-hooks` gives those hooks 2 to 5 seconds. The Claude Code adapter now carries the per-event timeouts ctxd installs, `install-hooks` reads the same table, and the deadline is 80% of the installed timeout measured from process start (SessionStart and Stop keep their 1 second cap). Codex is unchanged. [Hooks LLD v5](docs/lld/LLD-hooks-v5.md) records the rule in 9.1.

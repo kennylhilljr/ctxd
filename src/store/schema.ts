@@ -61,8 +61,26 @@
  * Bumped to 30 (#251): `node_hlc_clocks` holds the highest event hlc each node has allocated,
  * shared by every process on the node, so two processes writing in the same millisecond never
  * stamp the same hlc (Spec 5, 7.3).
+ * Bumped to 31 (#273): `sealed_entry_lookup` maps each sealed entry ID (and each active sealed
+ * skill's name hash) to its pool, so a denied get by bare ID or skill name is audited without
+ * opening the sealed file (PA-AC-1, PA-AC-7, Spec 10.6).
  */
-export const SCHEMA_VERSION = 30;
+export const SCHEMA_VERSION = 31;
+
+/**
+ * Local, derived, never replicated (Spec 10.6, #273): entry ID to sealed pool, entry state, and the
+ * SHA-256 of `skill:<name>` for an active skill. No scope, name or content. No foreign keys, since
+ * a rebuild deletes and recreates pools around it.
+ */
+export const SEALED_ENTRY_LOOKUP_SQL = `CREATE TABLE IF NOT EXISTS sealed_entry_lookup (
+  entry_id     TEXT NOT NULL,
+  pool_id      TEXT NOT NULL,
+  state        TEXT NOT NULL CHECK (state IN ('active','tombstoned')),
+  skill_hash   TEXT,                   -- sha256("skill:" || name), active skills only
+  PRIMARY KEY (entry_id, pool_id)
+);
+CREATE INDEX IF NOT EXISTS sealed_entry_lookup_pool ON sealed_entry_lookup(pool_id);
+CREATE INDEX IF NOT EXISTS sealed_entry_lookup_skill ON sealed_entry_lookup(skill_hash) WHERE skill_hash IS NOT NULL;`;
 
 export const SCHEMA_SQL = `
 CREATE TABLE nodes (
@@ -304,6 +322,8 @@ CREATE TABLE sealed_purge_queue (
   requested_at TEXT NOT NULL,
   PRIMARY KEY (pool_id, entry_id)
 );
+
+${SEALED_ENTRY_LOOKUP_SQL}
 
 CREATE TABLE client_grants (           -- temporary grants
   client_id    TEXT NOT NULL,
