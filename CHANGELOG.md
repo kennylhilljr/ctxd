@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: purge scrubs the live database file ([#252](https://github.com/kennylhilljr/ctxd/issues/252))
+
+A plain `ctxd purge`, or a purge applied through sync, erased the entry but left its text on disk: the search index kept the deleted tokens in older segments, and freed pages kept the old bytes, until a later FTS merge or `VACUUM`. Every database connection now runs with `secure_delete` on, and after a local purge, and once after a pull that applied a purge, the node merges the search index and checkpoints the write-ahead log, so the purged text is no longer in the database file or the WAL. Pages freed by an older version keep their bytes until a `VACUUM`. [LLD: Context hygiene v3](docs/lld/LLD-context-hygiene-v3.md) adds this as step 6 of 7.6.6, and [Test plan v53](docs/test/test-plan-v53.md) maps the new tests to CH-AC-4.
+
 ### Fix: a client in a pool only through a tag gets that pool's access ([#268](https://github.com/kennylhilljr/ctxd/issues/268))
 
 `clientInfoOf` built the access check's client with no tags, so a client that belonged to a pool only through a `tag:<tag>` member (`ctxd pool add-member <pool> tag:<tag>`) got none of that pool's scopes on any request path: briefs, search, `context_get`, handoff and the session working set. The SessionStart hook's unassigned check read the tags itself and saw the pool, so such a client got neither its brief nor the unassigned notice, only "ctxd unavailable". `clientInfoOf` now reads the client's stored tags, and the hook uses it. The write path already read tags and is unchanged.

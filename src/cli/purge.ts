@@ -3,8 +3,9 @@
  * only, confirmed. `--rewrite-backups` (step 5, CH-AC-6) then makes a fresh encrypted backup
  * through `ctxd backup`'s own code and deletes every other backup, local and in `copy_to` while
  * `backups.copy` is on, wrapped sealed files and node-key companions included, so the purged
- * content does not survive in a backup until it expires. The search index is compacted first, so
- * the fresh backup holds none of the purged entry's tokens either. Its prerequisites (the `backups` flag
+ * content does not survive in a backup until it expires. Every purge, with or without the option,
+ * then compacts the search index and checkpoints the WAL (step 6, `scrubAfterPurge`), so neither
+ * the live database file nor the fresh backup holds the purged entry's tokens. Its prerequisites (the `backups` flag
  * and `[backup] age_recipient`) are checked before anything is erased. The one `--yes` confirms
  * both the purge and the deletion; without it the command only previews both, so a non-TTY run
  * without `--yes` changes nothing.
@@ -16,7 +17,7 @@ import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./c
 import { backupDirs, backupStamp, listOtherBackups, resolveBackupSettings, runBackup, type BackupSettings } from "./backup.js";
 import { loadConfig } from "../config/config.js";
 import { openDatabase } from "../store/db.js";
-import { compactSearchIndex, previewPurge, purgeEntry } from "../store/purge.js";
+import { previewPurge, purgeEntry, scrubAfterPurge } from "../store/purge.js";
 import { CtxdError } from "../core/errors.js";
 
 const USAGE = "Usage: ctxd purge <ref> --reason <text> [--rewrite-backups] [--yes]";
@@ -73,11 +74,21 @@ export function run(argv: string[]): number {
     const ctx = resolveHumanWriteContext(db);
     const result = purgeEntry(ctx, ref, values.reason);
     console.log(`ctxd purge: ${result.ref} erased at ${result.purged_at}.`);
+    try {
+      if (scrubAfterPurge(db).checkpointBusy) {
+        console.log("ctxd purge: another process holds the database open, so the erased bytes may stay in the write-ahead log until it is checkpointed and reused, or until the last connection closes.");
+      }
+    } catch (err) {
+      // The entry is already erased; only the scrub of the live file (step 6) failed. The next
+      // purge on this node, or the next pull that applies one, merges the whole index again.
+      console.error(`ctxd purge: the entry is erased, but scrubbing the database file failed, so the purged bytes may stay in the database file or its WAL until the next purge on this node: ${message(err)}`);
+      if (backup) console.error(`ctxd purge: --rewrite-backups made no backup and deleted none, since a fresh backup would copy those bytes.`);
+      return 1;
+    }
     if (!backup) return 0;
 
     let fresh: string;
     try {
-      compactSearchIndex(db);
       fresh = runBackup(db, { dataDir, ...backup }).path;
     } catch (err) {
       console.error(`ctxd purge: the fresh backup failed, so no backup was deleted by --rewrite-backups and older ones still hold the purged content: ${message(err)}`);
