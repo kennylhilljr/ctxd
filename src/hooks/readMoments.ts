@@ -35,8 +35,8 @@ import { accessLevel, atLeast, poolsOf } from "../access/level.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
-import { kindsForRefs, recordSources } from "./sourcesCard.js";
-import { findRefs } from "../model/refs.js";
+import { isFlagOn } from "../config/flags.js";
+import { kindsForRefs, recordSources, refsForEntryIds } from "./sourcesCard.js";
 
 /** SPEC v6 9.1's stated SessionStart fallback text, used for any failure building the brief. */
 const UNAVAILABLE_NOTICE = "ctxd unavailable; proceeding without shared context.";
@@ -95,8 +95,11 @@ export function fitSessionStartBrief(
   return { text: cutToFit(composeBriefText(notices, kept), maxChars), kept };
 }
 
-/** R1 to R4: a brief sized by SessionStart variant, fitted to the configured character budget by dropping low-priority sections (BS-AC-5). */
-export function sessionStartBrief(ctx: HookContext): HookResult {
+/**
+ * R1 to R4: a brief sized by SessionStart variant, fitted to the configured character budget by dropping low-priority sections (BS-AC-5).
+ * `briefedOut` receives the ids of the entries in the sections actually delivered, for the sources-used card (HK-20).
+ */
+export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): HookResult {
   if (!ctx.scope) return ctx.scopeNotice ? { text: ctx.scopeNotice } : undefined;
   const size: BriefInput["size"] = sessionStartVariant(ctx) === "startup" ? "normal" : "micro";
   const maxChars = ctx.config?.hooks.session_start_max_chars ?? ctx.adapter.limits.sessionStartMaxChars ?? 9500;
@@ -113,10 +116,25 @@ export function sessionStartBrief(ctx: HookContext): HookResult {
     const { notices, sections } = assembleBriefParts(rc, { scope, size });
     const { text, kept } = fitSessionStartBrief([...lead, ...notices], sections, maxChars);
     recordBriefed(ctx.db, kept);
+    for (const section of kept) briefedOut?.push(...section.entryIds);
     return { text };
   } catch {
     return { text: UNAVAILABLE_NOTICE };
   }
+}
+
+/** SessionStart with the sources-used card (HK-20): the brief, then its entries recorded toward the first answer's card when `hooks.sources_card` is on. */
+export async function sessionStartBriefWithSources(ctx: HookContext): Promise<HookResult> {
+  if (!isFlagOn(ctx.flags, "hooks.sources_card")) return sessionStartBrief(ctx);
+  const briefed: string[] = [];
+  const result = sessionStartBrief(ctx, briefed);
+  try {
+    // lockWaitMs 0: on contention the card loses these refs, but the brief never waits on it.
+    await recordSources(ctx.dataDir, ctx.sessionRef, refsForEntryIds(ctx.db, briefed), Date.now(), 0);
+  } catch {
+    // a failed kind lookup only costs the card; the brief is unaffected
+  }
+  return result;
 }
 
 /** R5: a micro brief so a spawned subagent follows the same conventions; skips silently on failure (its own stated fallback, unlike R1's notice). */
@@ -146,25 +164,10 @@ export async function promptSearchHandler(ctx: HookContext): Promise<HookResult>
   try {
     const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 200, include_proposed: false });
     if (result.results.length === 0) return undefined;
+    // lockWaitMs 0, as at SessionStart: the hint is on the prompt's critical path, the card is not.
+    if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, result.results.map((r) => r.ref)), Date.now(), 0);
     return { text: result.results.map((r) => `${r.ref} ${r.title}`).join("\n") };
   } catch {
     return undefined;
   }
-}
-
-/** R1 to R4 with sources recording (HK-20): a brief sized by SessionStart variant, with any ctxd references in it recorded to the session's sources file. */
-export async function sessionStartBriefWithSources(ctx: HookContext): Promise<HookResult> {
-  const result = sessionStartBrief(ctx);
-  if (result?.text && result.text !== UNAVAILABLE_NOTICE) {
-    try {
-      const refs = findRefs(result.text);
-      if (refs.length > 0) {
-        const refStrs = refs.map((r) => `ctxd:${r.scope}/${r.id}`);
-        await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, refStrs));
-      }
-    } catch {
-      // never break a hook over sources recording
-    }
-  }
-  return result;
 }
