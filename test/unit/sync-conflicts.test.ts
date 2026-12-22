@@ -215,16 +215,16 @@ describe("status conflicts (Spec 7.4): a human event wins regardless of HLC", ()
     expect((f.db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(created.id) as { status: string }).status).toBe("active");
   });
 
-  // A review_after-only event sharing status_rev with a status change is still order dependent
-  // (issue 253); this only pins that the conflict winner no longer writes an undefined status.
-  it("RP-AC-5: a winning concurrent review_after-only status event (the Markdown mirror's review date) applies without writing an undefined status", () => {
+  // The winning event decides the whole status part as a delta over its own causal parent (#253):
+  // a review_after-only winner carries the parent's status, not the concurrent loser's.
+  it("RP-AC-5: a winning concurrent review_after-only status event (the Markdown mirror's review date) carries its causal parent's status (#253)", () => {
     const f = setup();
     const created = writeEntry(wctx(f, f.humanId), { scope: "notes", kind: "task", title: "T", body: "b", request_id: newId() } as never) as { id: string; rev: string };
     const earlier = concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.agentId, hlc: hlcAt(1000, f.nodeId), status: "archived", author: "agent" });
     const reviewDate: WireEvent = { ...concurrentStatus(f, { entryId: created.id, parentRev: created.rev, clientId: f.humanId, hlc: hlcAt(2000, f.nodeId), status: "unused" }), payload: { review_after: "2027-01-15", author: "human" }, prev: { review_after: null } };
     applyEvent(f.db, earlier);
     expect(() => applyEvent(f.db, reviewDate)).not.toThrow();
-    expect(f.db.prepare("SELECT status, review_after, status_rev FROM entries WHERE entry_id = ?").get(created.id)).toEqual({ status: "archived", review_after: "2027-01-15", status_rev: reviewDate.rev });
+    expect(f.db.prepare("SELECT status, review_after, status_rev FROM entries WHERE entry_id = ?").get(created.id)).toEqual({ status: "active", review_after: "2027-01-15", status_rev: reviewDate.rev });
   });
 
   it("between two non-human events, the later HLC wins", () => {
@@ -261,15 +261,16 @@ describe("a winning conflict resolution closes open flags, like any other conten
     const f = setup();
     const created = writeEntry(wctx(f, f.humanId), { scope: "notes", kind: "fact", title: "F", body: "v0", request_id: newId() } as never) as { id: string; ref: string; rev: string };
     flagEntry(wctx(f, f.humanId), { ref: created.ref, problem: "stale", reason: "outdated" });
+    const { flag_id: flagId } = f.db.prepare("SELECT flag_id, resolved FROM flags WHERE entry_id = ?").get(created.id) as { flag_id: string; resolved: string | null };
     expect((f.db.prepare("SELECT resolved FROM flags WHERE entry_id = ?").get(created.id) as { resolved: string | null }).resolved).toBeNull();
 
     // The entry's status flipped to 'flagged' when flagEntry ran; re-read its post-flag content
     // rev as the baseline both concurrent updates build from.
     const flagged = f.db.prepare("SELECT content_rev FROM entries WHERE entry_id = ?").get(created.id) as { content_rev: string };
-    const a = concurrentUpdate(f, { entryId: created.id, parentRev: flagged.content_rev, clientId: f.humanId, hlc: hlcAt(1000, f.nodeId), payload: { body: "A" } });
-    const b = concurrentUpdate(f, { entryId: created.id, parentRev: flagged.content_rev, clientId: f.humanId, hlc: hlcAt(2000, f.nodeId), payload: { body: "B" } });
+    const a = concurrentUpdate(f, { entryId: created.id, parentRev: flagged.content_rev, clientId: f.humanId, hlc: hlcAt(1000, f.nodeId), payload: { body: "A", closes_flags: [flagId] } });
+    const b = concurrentUpdate(f, { entryId: created.id, parentRev: flagged.content_rev, clientId: f.humanId, hlc: hlcAt(2000, f.nodeId), payload: { body: "B", closes_flags: [flagId] } });
     applyEvent(f.db, a);
-    applyEvent(f.db, b); // later HLC: wins, and should close the open flag same as an ordinary edit
+    applyEvent(f.db, b); // later HLC: wins, and closes the flag it observed, same as an ordinary edit
 
     const flag = f.db.prepare("SELECT resolved FROM flags WHERE entry_id = ?").get(created.id) as { resolved: string | null };
     expect(flag.resolved).toBe("edit");

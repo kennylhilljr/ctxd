@@ -4,6 +4,9 @@ import { syncSignalsForScope } from "../journal/sync.js";
 import { VEC0_TABLE_SQL } from "../embed/vec.js";
 import { fieldsFromRow, verifyEventSignature } from "../security/event-signatures.js";
 
+/** Ops whose recorded parent_revs the replay passes on, because materialize.ts checks them for a concurrent arrival (Spec 7.4). */
+const PARENT_REV_OPS: ReadonlySet<string> = new Set(["update", "status", "flag", "unflag", "resolve", "quarantine", "unquarantine", "delete", "claim", "release"]);
+
 /**
  * Rebuilds materialized state (entries, relations, signals, FTS) from the event log, the
  * source of truth (ADR 0002). Used by `ctxd rebuild` and to recover from a corrupted replica.
@@ -97,12 +100,12 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
       entryId: e.entry_id,
       op: e.op,
       part: e.part,
-      // Only content/update, status/status and claim/release events ever consult parentRevs
-      // (Spec 7.4's conflict check); parsing it for every other op/part would be pure waste on
-      // a full rebuild. Passed through at all so a rebuild re-derives the same conflict/lww/
-      // claim-race resolution live sync apply already made, whatever order these events replay
+      // Only content updates, status_rev-moving ops (#253) and claim/release events ever consult
+      // parentRevs (Spec 7.4's conflict check); parsing it for every other op/part would be pure
+      // waste on a full rebuild. Passed through at all so a rebuild re-derives the same conflict/
+      // lww/claim-race resolution live sync apply already made, whatever order these events replay
       // in (SPEC v8 7.4's convergence property, store/materialize.ts's own docstring).
-      parentRevs: e.op === "update" || e.op === "status" || e.op === "claim" || e.op === "release" ? (JSON.parse(e.parent_revs) as string[]) : [],
+      parentRevs: PARENT_REV_OPS.has(e.op) ? (JSON.parse(e.parent_revs) as string[]) : [],
       rev: e.rev,
       clientId: e.client_id,
       hlc: e.hlc,

@@ -166,7 +166,9 @@ function decide(db: Database.Database, event: WireEvent): Decision {
     if (target !== undefined && claimHlcEverRecorded(db, event.entryId, target)) return "concurrent";
     return "missing-parent";
   }
-  const column = HEAD_REV_COLUMN[event.part];
+  // A content-part `delete` (7.6.3's revert tombstone) changes only the status part and names the
+  // status_rev it read as its parent, so it is checked against status_rev (#253).
+  const column = event.part === "content" && event.op === "delete" ? "status_rev" : HEAD_REV_COLUMN[event.part];
   const head = column && entry ? entry[column] : null;
   if (event.part === "relations") return head !== null ? "fast-forward" : "missing-parent"; // never conflicts (7.4); only needs its entry to exist
   if (event.part === "embedding") return decideEmbedding(db, event, entry);

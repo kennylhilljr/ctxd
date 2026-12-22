@@ -16,6 +16,7 @@ import { formatRef, parseRef } from "../model/refs.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent } from "./materialize.js";
+import { openFlagIds } from "./status-history.js";
 import { appendAclEvent } from "./acl.js";
 import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadScopeById } from "./snapshot.js";
 import { syncSignalsForScope } from "../journal/sync.js";
@@ -307,7 +308,8 @@ function performDirectWrite(
       const eventId = newId();
       const hlc = nextEventHlc(ctx.db, ctx.clock);
       contentRev = makeRev(revVersion(existing.content_rev) + 1, eventId);
-      const payload: Record<string, unknown> = { title };
+      // `closes_flags`: the flags this edit saw open, the only ones it closes (SPEC 7.6.1, #253).
+      const payload: Record<string, unknown> = { title, closes_flags: openFlagIds(db, existing.entry_id) };
       // "prev... prior values of the changed fields of this part" (schema.ts): recorded so a
       // later revert (SPEC 7.6.3) can restore exactly what this update is about to overwrite,
       // without guessing at it from some other event.
@@ -393,7 +395,7 @@ function markSuperseded(db: Database.Database, ctx: WriteContext, target: NonNul
   const eventId = newId();
   const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(target.statusRev) + 1, eventId);
-  const payload = { status: "superseded" };
+  const payload = { status: "superseded", closes_flags: openFlagIds(db, target.id) };
   const prev = { status: target.status };
   appendSideEvent(db, ctx, allocSeq, { scopeId: target.scopeId, entryId: target.id, op: "status", part: "status", rev, parentRevs: [target.statusRev], payload, prev, eventId, hlc });
   applyEvent(db, { eventId, scopeId: target.scopeId, entryId: target.id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev }, { signalScopes: touchedScopes });
