@@ -6,8 +6,13 @@ export function registerOriginSequenceCoordinator(db: Database.Database, coordin
   coordinators.set(db, coordinator);
 }
 
+/** The database that holds this node's shared allocation rows: the main database for a sealed pool. */
+export function originCoordinator(db: Database.Database): Database.Database {
+  return coordinators.get(db) ?? db;
+}
+
 export function allocateOriginSeq(db: Database.Database, nodeId: string): number {
-  const coordinator = coordinators.get(db) ?? db;
+  const coordinator = originCoordinator(db);
   const maximum = (coordinator.prepare("SELECT COALESCE(MAX(origin_seq), 0) AS value FROM events WHERE origin_node = ?").get(nodeId) as { value: number }).value;
   const row = coordinator.prepare(
     `INSERT INTO node_origin_sequences (node_id, next_seq) VALUES (?, ?)

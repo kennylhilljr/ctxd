@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Sync: two processes on one node never stamp the same hlc ([#251](https://github.com/kennylhilljr/ctxd/issues/251))
+
+Every process on a node (`ctxd server`, a CLI command, a hook) builds its own clock, so two of them writing in the same millisecond could give two events the identical hlc, and rebuild and the conflict rules could then break that tie differently from live apply. `nextEventHlc` now reserves each hlc through a per-node high-water row, `node_hlc_clocks`, in one atomic UPSERT: the clock's value when it is ahead, otherwise the row plus one counter step. Every hlc a node allocates is now strictly greater than every one it allocated before, from any process or connection. Schema version 30; a version 29 database gains the table in place on open. [LLD: Data model v3](docs/lld/LLD-data-model-v3.md) 5 and [Test plan v51](docs/test/test-plan-v51.md) RP-AC-1.
+
 ### Fix: secret and revision-conflict rejection rows record their detail ([#280](https://github.com/kennylhilljr/ctxd/issues/280))
 
 The write path LLD section 6 says a refused write's `rejections` row records the error code and the detector names or revision numbers. `reject()` stored the error's hint, which neither error sets, so `detail` was empty for every REDACTED_SECRET and REV_CONFLICT row. A REDACTED_SECRET row now records `detectors: <names>` (names only, never matched text) and a REV_CONFLICT row records `current_rev: <rev>`, on the direct path and on the held path. [Test plan v50](docs/test/test-plan-v50.md) KM-AC-4, TS-AC-1, TS-AC-2.

@@ -271,6 +271,21 @@ describe("openDatabase (SPEC v6 section 4)", () => {
     reopened.close();
   });
 
+  it("migrates a version-29 database by adding node_hlc_clocks (#251, Spec 5, RP-AC-1)", () => {
+    const path = tmpDbPath();
+    const fresh = openDatabase(path, { create: true });
+    expect(fresh.prepare("SELECT COUNT(*) AS n FROM node_hlc_clocks").get()).toEqual({ n: 0 });
+    fresh.exec("DROP TABLE node_hlc_clocks");
+    fresh.pragma("user_version = 29");
+    fresh.close();
+
+    const migrated = openDatabase(path);
+    expect(migrated.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+    const columns = (migrated.prepare("PRAGMA table_info(node_hlc_clocks)").all() as { name: string }[]).map((c) => c.name);
+    expect(columns).toEqual(["node_id", "physical", "counter"]);
+    migrated.close();
+  });
+
   it("enforces foreign keys", () => {
     const path = tmpDbPath();
     const db = openDatabase(path, { create: true });

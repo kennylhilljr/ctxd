@@ -101,6 +101,9 @@ describe("nextEventHlc (Spec 7.3, RP-AC-1)", () => {
     writeEntry(ctxWith(f, 0), { scope: "notes", kind: "note", title: "corrupted", body: "b", request_id: newId() } as never);
     // Sorts above every valid hlc but is not one; sync now refuses such an hlc before storage.
     f.db.prepare("UPDATE events SET hlc = ? WHERE hlc > ?").run(`${decodeHlc(valid).physical.toString(16).padStart(13, "0")}-zzzz`, valid);
+    // Legacy data has no reservation row (#251); the row from the writes above would otherwise
+    // still hold the corrupted event's slot and, correctly, place the next hlc above it.
+    f.db.exec("DELETE FROM node_hlc_clocks");
     const next = nextEventHlc(f.db, new HlcClock(f.nodeId, () => Date.now() - HOUR));
     expect(next > valid).toBe(true);
     expect(decodeHlc(next).physical).toBe(decodeHlc(valid).physical);
