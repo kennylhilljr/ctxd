@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a corrupt cached embedding model makes search fall back to full text instead of failing ([#321](https://github.com/kennylhilljr/ctxd/issues/321))
+
+Hybrid search checked only that the model's weight file exists, then loaded the model and embedded the query without handling errors. A truncated or corrupt cached model made `pipeline()` or `embed()` throw, and the error escaped `runSearch`, against RP-17 ("falls back to full-text search, never an error"). A load or embed failure now returns full-text results, the same as no cached model, and logs one warning per process to stderr. The warning says to delete the model cache directory and run `ctxd model fetch`, since `ctxd model fetch` alone skips a weight file that is already present.
+
 ### Docs: a test keeps the parent PRD's component index in step with the doc map ([#327](https://github.com/kennylhilljr/ctxd/issues/327))
 
 PRD v9's component index kept linking Replication PRD v9 after Replication v10 was mapped, so the authoritative index and the doc map disagreed; its companion docs also still linked Spec v11 and Test plan v37. [PRD v10](docs/prd/PRD-v10.md) (from #283) already points at the current versions, so no document changes here. A new doc consistency test checks whichever parent PRD the map lists: it is the latest on disk, its component index links exactly the component PRD versions the map lists, and every other component PRD link matches the map, except in the change list and resolved open questions, which record history. Spec, LLD, contract and test plan links only have to resolve to a file, since those version more often than the parent PRD.
