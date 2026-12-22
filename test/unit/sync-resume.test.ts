@@ -146,10 +146,10 @@ describe("RP-AC-4: sync stopped mid-transfer and restarted", () => {
     expect(eventIds(target.db)).toEqual(eventIds(hub.db));
     const before = materialized(target.db);
 
-    // Simulate a crash after the last page's events were applied but before its `through` was
-    // stored: pullFromPeer applies each event in its own transaction and stores the page's
-    // watermark afterwards, so that window exists. The watermark is wound back one page, so the
-    // restart is sent those events again.
+    // Simulate a watermark behind the events already stored (pullFromPeer now commits a page's
+    // events and its `through` together, #270, but a restored backup or an older version can
+    // still leave one behind). The watermark is wound back one page, so the restart is sent those
+    // events again.
     const hubSeqs = seqs(hub.db);
     target.db.prepare("UPDATE sync_state SET through_seq = ? WHERE peer_node = 'hub'").run(hubSeqs[hubSeqs.length - 1 - PAGE]);
     const already = eventIds(hub.db).length;

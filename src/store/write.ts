@@ -331,7 +331,7 @@ function performDirectWrite(
         prev.tags = JSON.parse(beforeUpdate.tags);
       }
       appendPrimaryEvent(db, ctx, input, hash, allocSeq, { scopeId: scope.id, entryId, op: "update", part: "content", rev: contentRev, parentRevs: [existing.content_rev], payload, prev, eventId, hlc });
-      applyEvent(db, { eventId, scopeId: scope.id, entryId, op: "update", part: "content", rev: contentRev, clientId: ctx.clientId, hlc, payload, prev });
+      applyEvent(db, { eventId, scopeId: scope.id, entryId, op: "update", part: "content", rev: contentRev, clientId: ctx.clientId, hlc, payload, prev }, { signalScopes: touchedScopes });
     } else {
       entryId = newId();
       const eventId = newId();
@@ -374,12 +374,13 @@ function performDirectWrite(
         origin: ctx.origin ?? null,
       };
       appendPrimaryEvent(db, ctx, input, hash, allocSeq, { scopeId: scope.id, entryId, op: "create", part: "content", rev: contentRev, parentRevs: [], payload, eventId, hlc });
-      applyEvent(db, { eventId, scopeId: scope.id, entryId, op: "create", part: "content", rev: contentRev, clientId: ctx.clientId, hlc, payload, prev: null });
+      applyEvent(db, { eventId, scopeId: scope.id, entryId, op: "create", part: "content", rev: contentRev, clientId: ctx.clientId, hlc, payload, prev: null }, { signalScopes: touchedScopes });
 
       if (supersedesTarget) markSuperseded(db, ctx, supersedesTarget, allocSeq, touchedScopes);
       for (const link of links) addRelation(db, ctx, scope.id, entryId, link, allocSeq, touchedScopes);
     }
 
+    // Every apply above collected its scope instead of refreshing it (#270); refresh each once, inside the transaction.
     for (const scopeId of touchedScopes) syncSignalsForScope(db, scopeId);
     return { entryId, contentRev, finalStatus: existing ? existing.status : status };
   })();
@@ -395,8 +396,7 @@ function markSuperseded(db: Database.Database, ctx: WriteContext, target: NonNul
   const payload = { status: "superseded" };
   const prev = { status: target.status };
   appendSideEvent(db, ctx, allocSeq, { scopeId: target.scopeId, entryId: target.id, op: "status", part: "status", rev, parentRevs: [target.statusRev], payload, prev, eventId, hlc });
-  applyEvent(db, { eventId, scopeId: target.scopeId, entryId: target.id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev });
-  touchedScopes.add(target.scopeId);
+  applyEvent(db, { eventId, scopeId: target.scopeId, entryId: target.id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev }, { signalScopes: touchedScopes });
 }
 
 function addRelation(
@@ -417,7 +417,7 @@ function addRelation(
   const linkId = newId();
   const payload = { type: link.type, ref: link.ref, note: link.note ?? null, link_id: linkId };
   appendSideEvent(db, ctx, allocSeq, { scopeId, entryId, op: "relate", part: "relations", rev, parentRevs: [], payload, prev: null, eventId, hlc });
-  applyEvent(db, { eventId, scopeId, entryId, op: "relate", part: "relations", rev, clientId: ctx.clientId, hlc, payload, prev: null });
+  applyEvent(db, { eventId, scopeId, entryId, op: "relate", part: "relations", rev, clientId: ctx.clientId, hlc, payload, prev: null }, { signalScopes: touchedScopes });
   const linkTarget = parseRef(link.ref);
   if (linkTarget?.scope) {
     const ts = loadScopeByName(db, linkTarget.scope);

@@ -16,7 +16,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --coverage",
     "test:watch": "vitest",
-    "bench:search": "tsx scripts/bench-search.ts"
+    "bench:search": "tsx scripts/bench-search.ts",
+    "bench:signals": "tsx scripts/bench-signals.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

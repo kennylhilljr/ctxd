@@ -229,12 +229,13 @@ function claimHlcEverRecorded(db: Database.Database, entryId: string, claimHlc: 
 // a non-conflicting replicated claim still needs the write-intent overlap check against other
 // tasks that only that entry point runs (Spec 7.4); a local claim never reaches this function at
 // all, so it is never run twice for the same claim.
-function materializeByDecision(db: Database.Database, event: WireEvent, decision: Decision): void {
+function materializeByDecision(db: Database.Database, event: WireEvent, decision: Decision, signalScopes?: Set<string>): void {
   const forMaterialize = { ...event, part: event.part as EventForMaterialize["part"] };
+  const opts = { signalScopes };
   if (decision === "concurrent" || event.part === "claim") {
-    materializeReplicatedEvent(db, { ...forMaterialize, parentRevs: event.parentRevs });
+    materializeReplicatedEvent(db, { ...forMaterialize, parentRevs: event.parentRevs }, opts);
   } else {
-    materializeEvent(db, forMaterialize);
+    materializeEvent(db, forMaterialize, opts);
   }
 }
 
@@ -301,7 +302,7 @@ export function toWireEvent(row: EventRow): WireEvent {
  * that entry alone, never about another one. Loops to a fixpoint: materializing one deferred event
  * can itself unblock the next one chained after it.
  */
-function retryPendingFor(db: Database.Database, entryId: string): void {
+function retryPendingFor(db: Database.Database, entryId: string, signalScopes?: Set<string>): void {
   let progressed = true;
   while (progressed) {
     progressed = false;
@@ -324,7 +325,7 @@ function retryPendingFor(db: Database.Database, entryId: string): void {
           db.prepare("UPDATE events SET payload = ?, prev = NULL, payload_stripped = 1, materialized = 1 WHERE event_id = ?").run(JSON.stringify({ purged: true }), row.event_id);
           return;
         }
-        materializeByDecision(db, event, decision);
+        materializeByDecision(db, event, decision, signalScopes);
         db.prepare("UPDATE events SET materialized = 1 WHERE event_id = ?").run(row.event_id);
       })();
       progressed = true;
@@ -352,8 +353,17 @@ export function retryPendingEmbeddings(db: Database.Database): void {
   if (failure !== undefined) throw failure;
 }
 
+export interface SyncApplyOptions {
+  /**
+   * Collect the scope of every materialized event here instead of refreshing its signals per
+   * event (#270; see `ApplyEventOptions.signalScopes`). The caller refreshes each collected scope
+   * before its own transaction commits. Omitted, each event refreshes its scope at once.
+   */
+  signalScopes?: Set<string>;
+}
+
 /** Apply one event idempotently (Spec 7.1's puller loop step 1; 7.3). */
-export function applyEvent(db: Database.Database, event: WireEvent): ApplyResult {
+export function applyEvent(db: Database.Database, event: WireEvent, opts: SyncApplyOptions = {}): ApplyResult {
   if (db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) {
     return { outcome: "already-known" };
   }
@@ -409,13 +419,13 @@ export function applyEvent(db: Database.Database, event: WireEvent): ApplyResult
     if (decision === "purged") return { outcome: "purge-stripped" };
     if (decision === "missing-parent") return { outcome: "deferred" };
 
-    materializeByDecision(db, event, decision);
+    materializeByDecision(db, event, decision, opts.signalScopes);
     return { outcome: decision === "concurrent" ? "conflict-resolved" : "fast-forward" };
   })();
 
   // A deferred sibling for this same entry (stuck on this event's own prior absence) might now be
   // unblocked.
-  if (materialized) retryPendingFor(db, event.entryId);
+  if (materialized) retryPendingFor(db, event.entryId, opts.signalScopes);
 
   return result;
 }
