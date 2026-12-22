@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: `ctxd tree` and `ctxd ls` show _me's five folders when empty ([#264](https://github.com/kennylhilljr/ctxd/issues/264))
+
+FS-AC-1 asks `ctxd tree ctxd://_me -L 2` for the preference, convention, lesson, skill and journal folders. context_get built a scope's children only from the kinds that had entries, so a fresh `_me` listed none. The `_me` scope now always lists those five, with `0 <kind> entries` for an empty one, followed by any other kinds it holds. Project scopes are unchanged. [Test plan v45](docs/test/test-plan-v45.md) adds the tests to FS-AC-1.
+
 ### Test: `tools/list` is the same with every flag off and on ([#169](https://github.com/kennylhilljr/ctxd/issues/169))
 
 A new test starts the MCP server with every registered feature flag off, then with every flag on, calls `tools/list` over HTTP each time and requires the two response bodies to be byte-for-byte identical (FF-AC-4). The flag lists come from the registry, so a new flag is covered automatically. [Test plan v44](docs/test/test-plan-v44.md) marks FF-AC-4 Covered. No behavior change.

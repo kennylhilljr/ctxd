@@ -116,4 +116,10 @@ describe("test plan traceability", () => {
     const gaps = plan.slice(plan.indexOf("## Gaps to close first"), plan.indexOf("\n## BS:"));
     expect(gaps).not.toMatch(/^\| FF-AC-4 \|/m);
   });
+
+  it("cites an empty _me test under FS-AC-1 (#264)", () => {
+    expect(rows.find((r) => r.id === "FS-AC-1")?.status).toBe("Covered");
+    const line = sections.split("\n").find((l) => l.startsWith("| FS-AC-1 |"));
+    expect(line).toContain("on an empty _me lists the five canonical folders");
+  });
 });

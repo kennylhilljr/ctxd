@@ -28,6 +28,9 @@ function childFolderPath(scope: string, kind: Kind, scopeKind: ScopeKind): strin
   return `ctxd://${scope}/${folderFor(kind, scopeKind)}/`;
 }
 
+/** FS-AC-1: the _me scope folder always lists these folders, in this order, even when they are empty (#264). */
+const ME_FOLDER_KINDS: readonly Kind[] = ["preference", "convention", "lesson", "skill", "journal"];
+
 /**
  * context_get (SPEC v6 sections 4.2, 8.2): ids as ULIDs, ctxd: references, ctxd:// paths, or
  * skill:<name>; folder listings with generated abstracts/overviews; one-hop related entries
@@ -289,13 +292,20 @@ function resolvePath(
     if (!scope || !canRead(scope.row.scope_id)) return; // unreadable -> resolves to nothing
     if (parsed.type === "scope") {
       // Another agent's proposed skill does not count toward the listing (SK-AC-3).
-      const counts = db
+      const queried = db
         .prepare(
           `SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status NOT IN ('deleted','purged')
              AND NOT (kind = 'skill' AND status = 'proposed' AND ? = 0 AND created_by != ?)
            GROUP BY kind`,
         )
         .all(scope.row.scope_id, ctx.vendor === "human" ? 1 : 0, ctx.clientId) as { kind: Kind; n: number }[];
+      const counts =
+        scope.info.kind === "me"
+          ? [
+              ...ME_FOLDER_KINDS.map((kind) => ({ kind, n: queried.find((c) => c.kind === kind)?.n ?? 0 })),
+              ...queried.filter((c) => !ME_FOLDER_KINDS.includes(c.kind)),
+            ]
+          : queried;
       folders.push({
         path: `ctxd://${parsed.scope}/`,
         abstract: scope.row.name,

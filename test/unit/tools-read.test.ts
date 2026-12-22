@@ -522,4 +522,13 @@ describe("context_get superseded_by (KM-AC-2, LLD Data model 4)", () => {
     // The human can read every hop and gets the end of the chain.
     expect(humanGet(f, [first.ref]).entries[0]!.superseded_by).toBe(last.ref);
   });
+
+  it("a project scope folder still lists only the kinds that have entries (#264)", () => {
+    const f = setup();
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "decision", title: "Decision A", body: "a", request_id: newId() } as never);
+    const result = contextGet(requestCtx(f, f.humanId, "human", "human"), { ids: ["ctxd://notes/"], related: false, max_tokens: 4000 }) as {
+      folders: { children: { path: string }[] }[];
+    };
+    expect(result.folders[0]!.children.map((c) => c.path)).toEqual(["ctxd://notes/decisions/"]);
+  });
 });
