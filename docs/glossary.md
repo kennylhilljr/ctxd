@@ -17,7 +17,7 @@
 | Event | An immutable record of one change to one part of one entry; the event log is the source of truth | [ADR 0002](adr/0002-event-log-sync.md) |
 | Holding scope | `_hold.<client>`: where writes an agent may not place are held, `proposed`, for the owner, who promotes, discards or adopts them with `ctxd hold` | [LLD: Write path](lld/LLD-write-path-v1.md) 6, [LLD: Security and access](lld/LLD-security-access-v3.md) 10.5.1 |
 | HLC | Hybrid logical clock that orders events across nodes | [LLD: Data model](lld/LLD-data-model-v3.md) 5 |
-| Hook | A client lifecycle event that runs `ctxd hook <event>` | [LLD: Hooks](lld/LLD-hooks-v4.md) 9 |
+| Hook | A client lifecycle event that runs `ctxd hook <event>` | [LLD: Hooks](lld/LLD-hooks-v5.md) 9 |
 | Journal | Short, immutable records of what happened, each with a significance | [Memory and journal](prd/components/PRD-memory-journal-v2.md) |
 | Node | One machine running `ctxd server` with its own replica, role `home` or `roaming` | [LLD: Replication](lld/LLD-replication-v14.md) 7 |
 | Open signal | A blocker, incident, blocking task or open flag, pinned in briefs until resolved | [LLD: Briefs and search](lld/LLD-briefs-search-v2.md) 11.4 |

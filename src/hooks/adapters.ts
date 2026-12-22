@@ -54,11 +54,31 @@ export interface HookAdapter {
      * the timeout ctxd installs.
      */
     hookBudgetMs?: number;
+    /**
+     * The timeout ctxd itself installs for each event, in milliseconds. When an event has an
+     * entry, its deadline is 80% of that entry instead of 80% of defaultTimeoutMs, measured from
+     * the start of the call (LLD Hooks 9.1).
+     */
+    installedTimeoutMs?: Readonly<Partial<Record<CtxdHookEvent, number>>>;
     sessionStartMaxChars?: number;
     /** Events whose output this client ignores even when present. */
     outputIgnoredOn?: CtxdHookEvent[];
   };
 }
+
+/**
+ * The per-event timeouts `ctxd install-hooks --client claude-code` writes (src/cli/install-hooks.ts
+ * reads them from here, so the two cannot drift). ctxd installs no UserPromptSubmit hook.
+ */
+export const CLAUDE_CODE_INSTALLED_TIMEOUT_MS: Readonly<Partial<Record<CtxdHookEvent, number>>> = {
+  "session-start": 5000,
+  "subagent-start": 5000,
+  "pre-compact": 5000,
+  stop: 5000,
+  "session-end": 2000,
+  "post-tool-use": 5000,
+  "pre-tool-use": 3000,
+};
 
 export const CLAUDE_CODE_ADAPTER: HookAdapter = {
   id: "claude-code",
@@ -88,6 +108,8 @@ export const CLAUDE_CODE_ADAPTER: HookAdapter = {
     maxTimeoutMs: 600_000,
     asyncSupported: true,
     sessionEndBudgetMs: 1500,
+    // Claude Code's 600 s default never applies to the hooks ctxd installs (#277).
+    installedTimeoutMs: CLAUDE_CODE_INSTALLED_TIMEOUT_MS,
     sessionStartMaxChars: 9500,
   },
 };
