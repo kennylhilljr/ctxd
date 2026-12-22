@@ -252,8 +252,8 @@ const OVERLAY_EXEMPT = new Set(["conflicted", "deleted", "archived", "superseded
  * status part replayed at the current `status_rev`, and the content conflict siblings. A sibling
  * is settled by a `resolve` on the winning status chain that lists it in `resolves_siblings`, or,
  * for a resolve written before the field, one with a later HLC than the losing event. While any
- * sibling is unsettled the entry shows `conflicted`, unless its status part is already conflicted,
- * deleted, archived or superseded. An entry with no content conflict siblings is left as the
+ * sibling is unsettled the entry shows `conflicted`, unless its status part is in OVERLAY_EXEMPT
+ * (conflicted, deleted, archived, superseded, quarantined or flagged). An entry with no content conflict siblings is left as the
  * status rule made it. Falls back to the current row when the status chain cannot be replayed.
  */
 export function recomputeConflictedOverlay(db: Database.Database, entryId: string): void {
