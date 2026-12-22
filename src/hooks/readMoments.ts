@@ -30,8 +30,8 @@ import { assembleBrief, assembleBriefParts, recordBriefed, type BriefInput, type
 import { composeBriefText, cutToFit, dropSectionsToFit } from "../brief/budget.js";
 import { runSearch } from "../search/fts.js";
 import { loadAccessSnapshot, resolveAssumedPools } from "../store/snapshot.js";
-import { loadScopeInfos } from "../tools/support.js";
-import { accessLevel, atLeast, poolsOf, type ClientInfo } from "../access/level.js";
+import { clientInfoOf, loadScopeInfos } from "../tools/support.js";
+import { accessLevel, atLeast, poolsOf } from "../access/level.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
@@ -67,9 +67,7 @@ function requestContextOf(ctx: HookContext): RequestContext {
 function unassignedWithoutAccess(ctx: HookContext, rc: RequestContext, scopeName: string): boolean {
   const found = loadScopeInfos(ctx.db).find(({ row }) => row.name === scopeName);
   if (!found) return false;
-  const row = ctx.db.prepare("SELECT tags FROM clients WHERE client_id = ?").get(rc.clientId) as { tags: string } | undefined;
-  const tags = row ? (JSON.parse(row.tags) as string[]) : [];
-  const client: ClientInfo = { id: rc.clientId, vendor: rc.vendor, tags };
+  const client = clientInfoOf(rc);
   const snapshot = loadAccessSnapshot(ctx.db);
   return poolsOf(client, snapshot).length === 0 && !atLeast(accessLevel(client, found.info, snapshot, Date.now(), rc.assumedPools), "read");
 }
