@@ -169,8 +169,11 @@ describe("signals refresh once per batch, not once per event (#270)", () => {
     writeHistory(hub, 10, 40);
     const target = node("target");
     const [page] = servePages(hub, target.nodeId, 1000);
-    const bad = { ...(page!.events[0] as WireEvent), eventId: newId(), hlc: "not-an-hlc" };
-    const outcome = await pullPages(target, addBenchPeer(target), [{ ...page!, events: [bad, ...page!.events] }]);
+    // Mid-page, so the refusal comes after earlier events already collected their scope.
+    const mid = Math.floor(page!.events.length / 2);
+    const bad = { ...(page!.events[mid] as WireEvent), eventId: newId(), hlc: "not-an-hlc" };
+    const events = [...page!.events.slice(0, mid), bad, ...page!.events.slice(mid)];
+    const outcome = await pullPages(target, addBenchPeer(target), [{ ...page!, events }]);
     expect(outcome.rejected).toBe(1);
     expect(count(target, "sync_rejections")).toBe(1);
     expect(expectRecomputeAgrees(target)).toEqual(allSignals(hub.db));
