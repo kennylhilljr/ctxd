@@ -21,6 +21,7 @@ import {
   type EntryRow,
 } from "../tools/support.js";
 import type { RequestContext } from "../server/context.js";
+import { cutToFit, dropSectionsToFit } from "./budget.js";
 
 /**
  * context_brief (SPEC v6 section 11.1): a deterministic, priority-ordered, token-budgeted brief
@@ -35,9 +36,10 @@ import type { RequestContext } from "../server/context.js";
  *   only (both leases active and not suspended), alongside proposed/conflicted counts and the sync
  *   freshness notice (M3 slice 7, below). Interrupted-work, lost/taken-over claim and drift notices
  *   are still not surfaced here.
- * - Spec gives a concrete total budget (session_start_max_chars, default 9,500) only for the
- *   *hook-injected* brief, not for a plain context_brief tool call. The BASE_CHARS constants below
- *   are this file's own reasonable choice, not a spec number.
+ * - BASE_CHARS below is SPEC 11.1's character budget for a plain context_brief tool call. Section
+ *   soft caps add up to the whole budget before headings, hints and notices, so assembleBrief
+ *   enforces the total by dropping whole sections, lowest priority first (BS-AC-1, src/brief/budget.ts).
+ *   The SessionStart hook applies its own configured cap instead (session_start_max_chars, BS-AC-5).
  */
 
 export interface BriefInput {
@@ -91,11 +93,20 @@ export function recordBriefed(db: Database.Database, sections: readonly BriefSec
   for (const s of sections) for (const id of s.entryIds) bumpBriefed(db, id);
 }
 
-/** context_brief's output: the SPEC 8.2 shape, with `brief` the body sections joined. */
+/**
+ * context_brief's output: the SPEC 8.2 shape, with `brief` the body sections joined. Notices plus
+ * `brief` stay within the size's character budget (SPEC 11.1, BS-AC-1): whole sections are dropped
+ * from the lowest priority upward, and only the sections delivered count as briefed. Notices and
+ * open signals are never dropped; if they alone are over, `brief` is cut, marker included.
+ */
 export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
   const { notices, sections, ...header } = assembleBriefParts(ctx, input);
-  recordBriefed(ctx.db, sections);
-  return { ...header, brief: sections.map((s) => s.text).join("\n\n"), notices };
+  const budget = BASE_CHARS[input.size];
+  const kept = dropSectionsToFit(notices, sections, budget);
+  recordBriefed(ctx.db, kept);
+  const noticeText = notices.join(" ");
+  const room = budget - (noticeText ? noticeText.length + 2 : 0);
+  return { ...header, brief: cutToFit(kept.map((s) => s.text).join("\n\n"), Math.max(0, room)), notices };
 }
 
 /**

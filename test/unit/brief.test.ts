@@ -521,3 +521,90 @@ describe("brief claim overlaps (CL-AC-1 brief clause, CL-10)", () => {
     expect(out.brief).not.toContain("overlaps");
   });
 });
+
+// BS-AC-1 and SPEC 11.1's tool-call budget: the section soft caps alone add up to the whole budget,
+// so headings, "(more: ...)" hints, notices and open signals could push a crowded scope's brief over
+// it. assembleBrief drops whole sections from the lowest priority up until notices plus body fit.
+describe("context_brief total character budget (BS-AC-1, SPEC 11.1)", () => {
+  const budgets = { micro: 3000, normal: 9500, full: 28_500 } as const;
+  const words = (word: string, n: number): string => Array.from({ length: n }, (_, i) => `${word}${i}`).join(" ");
+
+  /** Every section of a full brief filled to (or past) its soft cap, plus a notice and open signals. */
+  function crowd(f: Fixture): { handoffId: string; journalIds: string[] } {
+    const w = writeCtx(f, f.humanId);
+    const add = (kind: string, title: string, summary: string, body: string, extra: Record<string, unknown> = {}): string => {
+      const created = writeEntry(w, { scope: "notes", kind, title, summary, body, request_id: newId(), ...extra } as never);
+      if ("held" in created) throw new Error("unexpected hold");
+      return created.id;
+    };
+    for (let i = 0; i < 5; i++) add("journal", `Blocker ${i}`, `Blocked on partition fixture ${i} ${words("blocked", 15)}`, "Waiting.", { significance: "blocker" });
+    add("decision", "Pending call", "Pending call", "x");
+    f.db.prepare("UPDATE entries SET status = 'proposed' WHERE title = 'Pending call'").run();
+    for (let i = 0; i < 3; i++) add("status", `Status ${i}`, `partition convergence ${words(`status${i}x`, 40)}`, words("body", 50));
+    const handoffId = add("handoff", "Handoff", "partition tests half done", words("handoff", 3000));
+    add("brief", "Overview", "Overview", words("pinned", 3000));
+    for (let i = 0; i < 5; i++) handleClaim(w, { scope: "notes", action: "claim", title: `Claim ${i} ${words("claim", 20)}`, paths: [`src/part${i}/*.ts`], ttl_minutes: 120 });
+    for (let i = 0; i < 6; i++) add("convention", `Convention ${i}`, words(`convention${i}x`, 30), "x");
+    for (let i = 0; i < 5; i++) add("decision", `Decision ${i}`, words(`decision${i}x`, 30), "x");
+    for (let i = 0; i < 3; i++) add("lesson", `partition lesson ${i} ${words("lesson", 30)}`, "partition", "partition convergence");
+    const journalIds = [0, 1, 2].map((i) => add("journal", `Milestone ${i}`, `Milestone ${i} ${words("milestone", 300)}`, "x", { significance: "milestone" }));
+    return { handoffId, journalIds };
+  }
+
+  const totalOf = (notices: readonly string[], brief: string): number =>
+    [notices.join(" "), brief].filter((s) => s.length > 0).join("\n\n").length;
+
+  it("keeps notices plus body within the micro, normal and full budgets in a crowded scope, dropping whole sections (BS-AC-1)", () => {
+    const f = setup();
+    crowd(f);
+    for (const size of ["micro", "normal", "full"] as const) {
+      const parts = assembleBriefParts(requestCtx(f, f.humanId, "human"), { scope: "notes", size });
+      const before = totalOf(parts.notices, parts.sections.map((s) => s.text).join("\n\n"));
+      expect(before, `${size} fixture must start over budget`).toBeGreaterThan(budgets[size]);
+
+      const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size }) as { brief: string; notices: string[] };
+      expect(totalOf(out.notices, out.brief), size).toBeLessThanOrEqual(budgets[size]);
+      expect(out.notices, size).toEqual(parts.notices); // notices are never dropped
+      const kept = out.brief.split("\n\n");
+      const all = parts.sections.map((s) => s.text);
+      for (const chunk of kept) expect(all, size).toContain(chunk); // whole sections only, nothing cut mid-text
+      expect(kept[0], size).toMatch(/^Open signals:/); // open signals are never dropped
+      // Lowest priority goes first: every kept section outranks every dropped one.
+      const keptPriorities = parts.sections.filter((s) => kept.includes(s.text)).map((s) => s.priority);
+      const dropped = parts.sections.filter((s) => !kept.includes(s.text)).map((s) => s.priority);
+      expect(dropped.length, size).toBeGreaterThan(0);
+      expect(Math.max(...keptPriorities), size).toBeLessThan(Math.min(...dropped));
+    }
+  });
+
+  it("a crowded normal brief still carries a cap-filling handoff and the open claims (BS-AC-1)", () => {
+    const f = setup();
+    crowd(f);
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string; notices: string[] };
+    expect(out.brief).toContain("Latest handoff:\n- human: partition tests half done\nhandoff0");
+    expect(out.brief).toContain("(more: ctxd://notes/handoffs/)");
+    expect(out.brief).toContain("Open claims / ready tasks:");
+    expect(out.brief).toContain("- claimed by human: Claim 0");
+    expect(out.notices).toContain("1 proposed entry awaiting review.");
+    expect(out.brief).not.toContain("Journal highlights:"); // priority 13, the first to go
+  });
+
+  it("does not count entries in a dropped section as briefed (BS-AC-1, SPEC 11.1 read_stats)", () => {
+    const f = setup();
+    const { handoffId, journalIds } = crowd(f);
+    assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" });
+    const briefed = (id: string) => (f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(id) as { briefed: number } | undefined)?.briefed ?? 0;
+    expect(briefed(handoffId)).toBe(1);
+    for (const id of journalIds) expect(briefed(id)).toBe(0);
+  });
+
+  it("leaves a brief under its budget unchanged (BS-AC-1)", () => {
+    const f = setup();
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "status", title: "Status", body: "On track.", request_id: newId() } as never);
+    writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "journal", significance: "milestone", title: "M", summary: "Shipped", body: "x", request_id: newId() } as never);
+    const parts = assembleBriefParts(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" });
+    const out = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    expect(out.brief).toBe(parts.sections.map((s) => s.text).join("\n\n"));
+    expect(out.brief).toContain("Journal highlights:");
+  });
+});
