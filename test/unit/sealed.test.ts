@@ -2,7 +2,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { HlcClock } from "../../src/core/hlc.js";
 import { makeRev, newId } from "../../src/core/ids.js";
 import { FileEventKeyProvider, pinPublicKey, signingCutoffAttestation } from "../../src/security/event-signatures.js";
@@ -44,8 +44,8 @@ describe("sealed envelopes (Spec v9 section 10.6)", () => {
     expect(() => decryptSealed(envelope, key, "event-b")).toThrow();
   });
 
-  it("round trips arbitrary replicated payloads", () => {
-    fc.assert(fc.property(fc.uint8Array({ maxLength: 4096 }), fc.string(), (bytes, eventId) => {
+  it("round trips arbitrary replicated payloads", async () => {
+    await fc.assert(fc.property(fc.uint8Array({ maxLength: 4096 }), fc.string(), (bytes, eventId) => {
       const key = Buffer.alloc(32, 11);
       const envelope = encryptSealed(Buffer.from(bytes), key, eventId);
       expect(decryptSealed(envelope, key, eventId)).toEqual(Buffer.from(bytes));

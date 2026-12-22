@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -329,8 +329,8 @@ function dumpHash(db: Database.Database): string {
 }
 
 describe("ctxd rebuild replays quarantine/revert/release events (AGENTS.md: sync/apply changes need convergence tests)", () => {
-  it("is deterministic across random sequences of edits followed by quarantine and either revert or release (property test)", () => {
-    fc.assert(
+  it("is deterministic across random sequences of edits followed by quarantine and either revert or release (property test)", async () => {
+    await fc.assert(
       fc.property(
         fc.record({
           updates: fc.array(fc.string({ minLength: 1, maxLength: 20 }), { minLength: 0, maxLength: 3 }),

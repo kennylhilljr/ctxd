@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { computeSignals, type SignalEntry, type SignalRelation, signalLine } from "../../src/journal/signals.js";
 import { digestRequestId, isoWeek, parseWhen, timeWindow } from "../../src/journal/time.js";
@@ -103,13 +103,13 @@ describe("open signals (SPEC v6 11.4)", () => {
     expect(s).toEqual([{ entryId: "c", scope: "notes", source: "flag", openedHlc: "h2", resolvedHlc: "h6", resolvedBy: "flag" }]);
   });
 
-  it("is independent of input order and never repeats an (entry, source) pair", () => {
+  it("is independent of input order and never repeats an (entry, source) pair", async () => {
     const entries = [entry("1"), entry("2", { significance: "incident" }), entry("f", { kind: "note", significance: null }), task("t"), task("u")];
     const relations = [rel("f", "resolved", "1", "h5"), rel("f", "resolved", "2", "h6"), rel("f", "resolved", "1", "h4"), rel("t", "blocks", "u", "h3")];
     const flags = [{ entry: "1", flaggedHlc: "h9" }, { entry: "t", flaggedHlc: "h8" }];
     const expected = computeSignals(entries, relations, flags);
     expect(new Set(expected.map((x) => `${x.entryId}/${x.source}`)).size).toBe(expected.length);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.shuffledSubarray(entries, { minLength: 5, maxLength: 5 }), fc.shuffledSubarray(relations, { minLength: 4, maxLength: 4 }), (e, r) => {
         expect(computeSignals(e, r, [...flags].reverse())).toEqual(expected);
       }),

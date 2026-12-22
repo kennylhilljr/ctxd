@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { encodeHlc, HlcClock } from "../../src/core/hlc.js";
 import { deterministicId, makeRev, newId } from "../../src/core/ids.js";
@@ -384,7 +384,7 @@ describe("replicated names that would escape the Markdown mirror are rejected (i
   });
 
   // FS-AC-7, FS-AC-8
-  it("property: any mix of valid and invalid content and skill creates, applied in any order, materializes the same state of exactly the valid ones, and a rebuild agrees", () => {
+  it("property: any mix of valid and invalid content and skill creates, applied in any order, materializes the same state of exactly the valid ones, and a rebuild agrees", async () => {
     // [slug, extra payload, valid?]
     const cases: [string, Record<string, unknown>, boolean][] = [
       ["peer-note-aaa111", {}, true],
@@ -397,7 +397,7 @@ describe("replicated names that would escape the Markdown mirror are rejected (i
       ["peer-skill-ggg777", { kind: "skill", skill_name: null }, false],
       ["peer-skill-hhh888", { kind: "skill", skill_name: "../escape" }, false],
     ];
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uniqueArray(fc.integer({ min: 0, max: cases.length - 1 }), { minLength: 1, maxLength: cases.length }), fc.boolean(), (picks, reverse) => {
         const builder = setup();
         const scopeId = deterministicId("scope", "sample-app");
@@ -441,10 +441,10 @@ describe("replicated names that would escape the Markdown mirror are rejected (i
   });
 
   // FS-AC-6
-  it("property: any mix of valid and invalid scope_create events, in any order, converges on exactly the valid scopes, and a rebuild agrees", () => {
+  it("property: any mix of valid and invalid scope_create events, in any order, converges on exactly the valid scopes, and a rebuild agrees", async () => {
     const names = ["sample-app", "project-b", "notes", "../escape", "a/b", "Sample-App", "..", "x\\y"];
     const valid = new Set(["sample-app", "project-b", "notes"]);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.integer({ min: 0, max: names.length - 1 }), { minLength: 1, maxLength: 10 }), fc.integer(), (picks, seed) => {
         const f = setup();
         const events = picks.map((i) => aclWireEvent(f, deterministicId("scope", names[i]!), {
@@ -490,7 +490,7 @@ describe("locally written names that would escape the Markdown mirror are reject
   });
 
   // FS-AC-7: a local write cannot supply a slug; it is derived from the title, always inside the grammar.
-  it("derives every locally written slug from the title inside the slug grammar, whatever the title or a supplied slug (FS-AC-7)", () => {
+  it("derives every locally written slug from the title inside the slug grammar, whatever the title or a supplied slug (FS-AC-7)", async () => {
     const f = setup();
     appendAclEvent(local(f), deterministicId("scope", "sample-app"), { action: "scope_create", name: "sample-app", kind: "project", replication: "all", vendor_policy: "any" });
     const slugOf = (id: string) => (f.db.prepare("SELECT slug FROM entries WHERE entry_id = ?").get(id) as { slug: string }).slug;
@@ -500,7 +500,7 @@ describe("locally written names that would escape the Markdown mirror are reject
       expect(isValidSlug(slugOf(written.id))).toBe(true);
       expect(slugOf(written.id)).not.toContain("escaped");
     }
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ minLength: 1, maxLength: 200 }).filter((t) => t.trim().length > 0), (title) => {
         let written: ReturnType<typeof writeEntry>;
         try {

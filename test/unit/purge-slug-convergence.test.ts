@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { makeRev, newId } from "../../src/core/ids.js";
@@ -104,8 +104,8 @@ function assertConverged(a: SimNode, b: SimNode, entryId: string, token: string,
 }
 
 describe("purge placeholder slug convergence (#204, Spec 7.3, property)", () => {
-  it("CH-AC-4: converges to the same neutral stub across delivery orders, concurrent purges, old-format events and rebuilds", () => {
-    fc.assert(
+  it("CH-AC-4: converges to the same neutral stub across delivery orders, concurrent purges, old-format events and rebuilds", async () => {
+    await fc.assert(
       fc.property(
         fc.stringMatching(/^[a-z]{6,12}$/),
         fc.boolean(), // purge delivered before create

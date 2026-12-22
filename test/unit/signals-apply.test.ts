@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -208,8 +208,8 @@ function choose(db: Database.Database, sql: string, n: number): string | undefin
 }
 
 describe("signals convergence property (Spec 11.4, RP-AC-5, #226)", () => {
-  it("every node derives identical signals, equal to a from-scratch recompute, under random flags, unflags, resolves and partitions", () => {
-    fc.assert(
+  it("every node derives identical signals, equal to a from-scratch recompute, under random flags, unflags, resolves and partitions", async () => {
+    await fc.assert(
       fc.property(fc.array(opArb, { minLength: 5, maxLength: 20 }), (ops) => {
         const scopeId = newId();
         const nodes = Array.from({ length: NODES }, (_, i) => makeNode(`n${i}`, scopeId));

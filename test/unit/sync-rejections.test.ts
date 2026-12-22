@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { encodeHlc, HlcClock } from "../../src/core/hlc.js";

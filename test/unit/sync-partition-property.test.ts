@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId, revVersion } from "../../src/core/ids.js";
@@ -392,7 +392,7 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
   // 50 random op sequences, each against 3 full SQLite DBs with multiple heal rounds, occasionally
   // runs past vitest's 5s default (particularly on a slow CI runner or an unlucky seed with a long
   // deferred-event chain), so this needs its own, more generous budget rather than flaking.
-  it("is deterministic across random sequences of operations, random partitions, heals and delivery order", () => {
+  it("is deterministic across random sequences of operations, random partitions, heals and delivery order", async () => {
     // `release` is in the mix, including a human client releasing a claim it never held
     // (store/claim.ts's `releaseTask` override). That lets two continuations of the same claim
     // exist at once: the holder's renewal on one node, and on another a human release followed
@@ -409,7 +409,7 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
       fc.record({ kind: fc.constant("sync" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }),
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(opArb, { minLength: 10, maxLength: 60 }), (ops) => {
         const { nodes, taskIds } = setupNodes();
         runOps(nodes, ops, taskIds);
@@ -677,7 +677,7 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
     });
   }
 
-  it("converges and rebuilds to the live state under random clock skew, backward jumps and restarts (RP-AC-1, CL-AC-6)", () => {
+  it("converges and rebuilds to the live state under random clock skew, backward jumps and restarts (RP-AC-1, CL-AC-6)", async () => {
     const skewArb = fc.integer({ min: -2 * 60 * 60_000, max: 2 * 60 * 60_000 });
     const opArb: fc.Arbitrary<Op> = fc.oneof(
       { weight: 2, arbitrary: fc.record({ kind: fc.constant("create" as const), node: fc.nat({ max: N - 1 }), title: fc.string({ minLength: 1, maxLength: 8 }), body: fc.string({ minLength: 1, maxLength: 16 }) }) },
@@ -687,7 +687,7 @@ describe("N-node partition property suite (Spec 7.3's convergence property, the 
       { weight: 4, arbitrary: fc.record({ kind: fc.constant("sync" as const), node: fc.nat({ max: N - 1 }), pick: fc.nat() }) },
       { weight: 1, arbitrary: fc.record({ kind: fc.constant("clock" as const), node: fc.nat({ max: N - 1 }), skewMs: skewArb }) },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(skewArb, { minLength: N, maxLength: N }), fc.array(opArb, { minLength: 10, maxLength: 50 }), (skews, ops) => {
         const { nodes, taskIds } = setupNodes();
         nodes.forEach((n, i) => {

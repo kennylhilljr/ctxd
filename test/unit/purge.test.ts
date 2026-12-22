@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -240,8 +240,8 @@ function dumpHashWithLeases(db: Database.Database): string {
 // an unrelated update, must rebuild to identical state, with the purged entry's stub row present
 // both before and after the rebuild (not just absent both times).
 describe("ctxd rebuild reconstructs a purged entry's stub row regardless of replay order (property test, SPEC v7 7.6.6)", () => {
-  it("matches pre-rebuild state across random event orders including a purge", () => {
-    fc.assert(
+  it("matches pre-rebuild state across random event orders including a purge", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.record({ title: fc.string({ minLength: 1, maxLength: 20 }), body: fc.string({ minLength: 1, maxLength: 30 }) }), {
           minLength: 2,
