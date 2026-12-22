@@ -39,7 +39,7 @@ import { resolveAssumedPools } from "../store/snapshot.js";
 import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
-import { sessionStatePath, type Checkpoint } from "./checkpoint.js";
+import { isSafeSessionRef, sessionStatePath, type Checkpoint } from "./checkpoint.js";
 import { evaluateStop, initialSessionState, type NudgeConfig, type SessionState, type StopObservation } from "./nudge.js";
 import { gitBranch, gitChangedFiles, gitHead, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
 
@@ -280,6 +280,7 @@ export function applySessionEndTicket(db: Database.Database, nodeId: string, tic
 
 /** `sessions/<sessionRef>.<createdAtMs>.ticket.json`: creation time in the file name (SPEC 9.10 bullet 3). */
 export function sessionEndTicketPath(dataDir: string, sessionRef: string, createdAtMs: number): string {
+  if (!isSafeSessionRef(sessionRef)) throw new Error("unsafe session ref");
   return join(dataDir, "sessions", `${sessionRef.replace(":", "-")}.${createdAtMs}.ticket.json`);
 }
 
