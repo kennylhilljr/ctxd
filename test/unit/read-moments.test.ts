@@ -441,3 +441,32 @@ describe("PA-AC-9: an unassigned agent's SessionStart brief", () => {
     expect(text).not.toContain(UNASSIGNED_NOTICE);
   });
 });
+
+describe("regression (#268): a pool reached only through a tag:<tag> member is reachable in hook briefs", () => {
+  it("clientInfoOf carries clients.tags, so a tag-only pool member gets its brief, not SCOPE_FORBIDDEN", () => {
+    // Bug: clientInfoOf built ClientInfo with tags: [], so a client in a pool only via a
+    // `tag:<tag>` member resolved to no pool on every RequestContext path. The SessionStart hook's
+    // unassigned check read tags itself and saw the pool, so assembleBriefParts then threw
+    // SCOPE_FORBIDDEN and the session got "ctxd unavailable".
+    const f = setup();
+    f.db.prepare("UPDATE clients SET tags = ? WHERE client_id = ?").run(JSON.stringify(["dev"]), f.clientId);
+    const poolScopeId = newId();
+    f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'pool-notes', ?)").run(poolScopeId, now());
+    f.db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-dev', 'pool-dev', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_members (pool_id, principal) VALUES ('pool-dev', 'tag:dev')").run();
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-dev', ?, 'write')").run(poolScopeId);
+    f.db
+      .prepare("INSERT INTO persona_tokens (token_hash, client_id, pools, node_id, created_at) VALUES (?, ?, '[\"pool-dev\"]', ?, ?)")
+      .run(newId(), f.clientId, f.nodeId, now());
+
+    writeEntry(
+      { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.clientId, assumedPools: ["pool-dev"] },
+      { scope: "pool-notes", kind: "status", title: "Status", body: "Tag pool access works.", request_id: newId() } as never,
+    );
+
+    const text = sessionStartBrief(baseCtx(f, { scope: "pool-notes", input: { source: "startup" } }))?.text;
+    expect(text).toContain("Tag pool access works.");
+    expect(text).not.toContain("ctxd unavailable");
+    expect(text).not.toContain("unassigned");
+  });
+});

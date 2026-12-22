@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a client in a pool only through a tag gets that pool's access ([#268](https://github.com/kennylhilljr/ctxd/issues/268))
+
+`clientInfoOf` built the access check's client with no tags, so a client that belonged to a pool only through a `tag:<tag>` member (`ctxd pool add-member <pool> tag:<tag>`) got none of that pool's scopes on any request path: briefs, search, `context_get`, handoff and the session working set. The SessionStart hook's unassigned check read the tags itself and saw the pool, so such a client got neither its brief nor the unassigned notice, only "ctxd unavailable". `clientInfoOf` now reads the client's stored tags, and the hook uses it. The write path already read tags and is unchanged.
+
 ### Sync: two processes on one node never stamp the same hlc ([#251](https://github.com/kennylhilljr/ctxd/issues/251))
 
 Every process on a node (`ctxd server`, a CLI command, a hook) builds its own clock, so two of them writing in the same millisecond could give two events the identical hlc, and rebuild and the conflict rules could then break that tie differently from live apply. `nextEventHlc` now reserves each hlc through a per-node high-water row, `node_hlc_clocks`, in one atomic UPSERT: the clock's value when it is ahead, otherwise the row plus one counter step. Every hlc a node allocates is now strictly greater than every one it allocated before, from any process or connection. Schema version 30; a version 29 database gains the table in place on open. [LLD: Data model v3](docs/lld/LLD-data-model-v3.md) 5 and [Test plan v51](docs/test/test-plan-v51.md) RP-AC-1.

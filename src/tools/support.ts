@@ -104,8 +104,15 @@ export function isHiddenProposedSkill(ctx: Pick<RequestContext, "vendor" | "clie
   return row.kind === "skill" && row.status === "proposed" && ctx.vendor !== "human" && row.created_by !== ctx.clientId;
 }
 
+/**
+ * The access ClientInfo for a request. Tags come from `clients.tags`, so a `tag:<tag>` pool member
+ * counts on every RequestContext path (briefs, search, context_get, handoff, the working set).
+ * Read directly rather than via loadClient, which returns null for a revoked client; a client with
+ * no row gets no tags.
+ */
 export function clientInfoOf(ctx: RequestContext): ClientInfo {
-  return { id: ctx.clientId, vendor: ctx.vendor, tags: [] };
+  const row = ctx.db.prepare("SELECT tags FROM clients WHERE client_id = ?").get(ctx.clientId) as { tags: string } | undefined;
+  return { id: ctx.clientId, vendor: ctx.vendor, tags: row ? (JSON.parse(row.tags) as string[]) : [] };
 }
 
 interface ScopeRow {
