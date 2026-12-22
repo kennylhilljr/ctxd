@@ -187,3 +187,30 @@ describe("add-peer changes an existing peer's url (#195)", () => {
     expect(runbook).not.toContain("add-peer <name> <url>` again");
   });
 });
+
+describe("add-peer --token races (#315)", () => {
+  const TOKEN_B = "peer-token-value-0123456789abcdef-0123456789abcdef-0123456789abcdef-bbb";
+  const TOKEN_C = "peer-token-value-0123456789abcdef-0123456789abcdef-0123456789abcdef-ccc";
+
+  it("a second add-peer --token that commits mid-call leaves exactly one secret", () => {
+    const f = fixture();
+    const keychain = fakeKeychain();
+    expect(addPeer(f.db, "node-b", OLD, { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+    expect(keychain.store.size).toBe(1);
+    // A second add-peer --token for the same peer runs and commits from inside this call's keychain
+    // write, after this call has read the peer row but before it commits.
+    let raced = false;
+    const racing = { exec: (args: readonly string[], secret?: string): string => {
+      if (args[0] === "add-generic-password" && !raced) {
+        raced = true;
+        expect(addPeer(f.db, "node-b", OLD, { role: "home", token: TOKEN_B, keychain: keychain.opts }, f.configPath)).toBe(0);
+      }
+      return keychain.opts.exec!(args, secret);
+    } };
+    expect(addPeer(f.db, "node-b", OLD, { role: "home", token: TOKEN_C, keychain: racing }, f.configPath)).toBe(0);
+    expect([...keychain.store.values()]).toEqual([TOKEN_C]);
+    const ref = row(f.db, "node-b").outgoing_token!;
+    expect(ref.startsWith("keychain:")).toBe(true);
+    expect(keychain.store.get("ctxd/" + ref.slice("keychain:".length))).toBe(TOKEN_C);
+  });
+});
