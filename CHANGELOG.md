@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Test: the inbox hub token lives only in the Keychain ([#171](https://github.com/kennylhilljr/ctxd/issues/171))
+
+MI-AC-12 says inbox API tokens and encryption keys live only in the macOS Keychain, and no test checked where the hub token ended up after `set-token` or where `status` and `pull` read it from. New tests show `ctxd inbox set-token` writes the hub token only to the Keychain, with no byte of it in `config.toml`, any file under the data directory or any output; `ctxd inbox status` and `ctxd inbox pull` send it only as the bearer credential, read from the Keychain; and with the Keychain entry removed both fail without a request, so there is no disk fallback. One case runs all three as real CLI subprocesses against the test keychain and a loopback stand-in Worker. The inbox has no encryption keys of its own. [Test plan v42](docs/test/test-plan-v42.md) marks MI-AC-12 Covered.
+
 ### Test: every hook exits 0 while `mobile_inbox` is off ([#170](https://github.com/kennylhilljr/ctxd/issues/170))
 
 MI-AC-11 says every ctxd hook still exits 0 while `mobile_inbox` is off, and no test ran a hook with the flag off. A conformance test now replays every fixture of both clients through the real `ctxd hook` CLI with `mobile_inbox` and `mobile_inbox.publish_briefs` off, on an install whose inbox is otherwise fully configured (cloudflare transport pointed at a loopback stand-in Worker, a hub token in the test keychain, a publish allowlist), and asserts exit 0 and no request to the stand-in. A control shows `ctxd inbox status` reaches the stand-in when the flag is on. [Test plan v39](docs/test/test-plan-v39.md) marks MI-AC-11 Covered.
