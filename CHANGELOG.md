@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Test: `tools/list` is the same with every flag off and on ([#169](https://github.com/kennylhilljr/ctxd/issues/169))
+
+A new test starts the MCP server with every registered feature flag off, then with every flag on, calls `tools/list` over HTTP each time and requires the two response bodies to be byte-for-byte identical (FF-AC-4). The flag lists come from the registry, so a new flag is covered automatically. [Test plan v44](docs/test/test-plan-v44.md) marks FF-AC-4 Covered. No behavior change.
+
 ### Fix: sync holds a replicated event far ahead of this node's clock ([#250](https://github.com/kennylhilljr/ctxd/issues/250))
 
 RP-AC-1's causal order held only for clock skew up to 24 hours: an event stamped further ahead by a peer with a badly wrong clock was stored, a local update after it could sort before it, and `ctxd rebuild` could then disagree with live apply. A pull now holds such an event in `sync_rejections` (reason `hlc_ahead`) instead of storing it, keeps applying the rest of the page and advancing its cursor, and retries it on every later pull until this node's clock is within 24 hours of it; an event for an entry already purged here is stored stripped as before. `ctxd doctor` names each held event with its peer, origin and skew, and a new `future events` warning lists events stored that far ahead before this change. [Replication LLD v13](docs/lld/LLD-replication-v13.md) 7.3, [Operations LLD v7](docs/lld/LLD-operations-v7.md) 12, [Test plan v43](docs/test/test-plan-v43.md) RP-AC-1.
