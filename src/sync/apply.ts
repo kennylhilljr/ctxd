@@ -1,7 +1,33 @@
 import type Database from "better-sqlite3";
 import { applyEvent as materializeEvent, applyReplicatedEvent as materializeReplicatedEvent, type EventForMaterialize } from "../store/materialize.js";
 import { verifyEventSignature } from "../security/event-signatures.js";
-import { isCanonicalHlc } from "../core/hlc.js";
+import { decodeHlc, isCanonicalHlc } from "../core/hlc.js";
+import { MAX_MERGED_HLC_AHEAD_MS } from "../store/hlc.js";
+
+/** Start of the reason a pull records for an event held by the receive-time clock bound (Spec 7.3); `ctxd doctor` reads it back. */
+export const HLC_AHEAD_REASON = "hlc_ahead";
+
+/** The held event's physical time from a recorded `hlc_ahead` reason, or null for any other reason. */
+export function hlcAheadPhysical(reason: string): number | null {
+  const m = /^hlc_ahead physical_ms=(\d+) /.exec(reason);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Refuse, for now, an event whose physical time is more than MAX_MERGED_HLC_AHEAD_MS ahead of this
+ * node's wall clock (Spec 7.3, RP-AC-1; #250). Storing it would put an hlc beyond the allocator's
+ * merge bound into `events`, where a later local write can sort before it and `ctxd rebuild` can
+ * diverge from live apply. The pull records the refusal in `sync_rejections` and retries it on every
+ * later pull, so the event is held, not lost: it applies once the wall clock is within the bound.
+ * Exactly at the bound passes.
+ */
+function assertHlcWithinBound(hlc: string, now: number): void {
+  const physical = decodeHlc(hlc).physical;
+  const skew = physical - now;
+  if (skew > MAX_MERGED_HLC_AHEAD_MS) {
+    throw new Error(`${HLC_AHEAD_REASON} physical_ms=${physical} skew_ms=${skew} limit_ms=${MAX_MERGED_HLC_AHEAD_MS}`);
+  }
+}
 
 /**
  * Apply one incoming replicated event (Spec v8 7.3), idempotently: fast-forward, already-known,
@@ -303,6 +329,10 @@ export function applyEvent(db: Database.Database, event: WireEvent): ApplyResult
   const schemaVersion = event.schemaVersion ?? 1;
   if (event.payloadStripped && event.signature != null && decision !== "purged") throw new Error(`Untrusted purge stripping on event ${event.eventId}`);
   verifyEventSignature(db, { ...event, schemaVersion }, event.payloadStripped !== true);
+  // After the signature check, so only an authentic event is held for the clock (a forged one keeps its own reason).
+  // An event for an entry already purged here is stored stripped instead: a held row could not keep
+  // its item (a payload never outlives a purge), so holding it would drop it.
+  if (decision !== "purged") assertHlcWithinBound(event.hlc, Date.now());
   // 7.6.6 step 3: an event for an already-purged entry is stored with its content already gone,
   // the same shape a local purge rewrites every other stored event to (materialize.ts's purge
   // handler); never the raw payload this event arrived with.

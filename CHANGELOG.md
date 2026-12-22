@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: sync holds a replicated event far ahead of this node's clock ([#250](https://github.com/kennylhilljr/ctxd/issues/250))
+
+RP-AC-1's causal order held only for clock skew up to 24 hours: an event stamped further ahead by a peer with a badly wrong clock was stored, a local update after it could sort before it, and `ctxd rebuild` could then disagree with live apply. A pull now holds such an event in `sync_rejections` (reason `hlc_ahead`) instead of storing it, keeps applying the rest of the page and advancing its cursor, and retries it on every later pull until this node's clock is within 24 hours of it; an event for an entry already purged here is stored stripped as before. `ctxd doctor` names each held event with its peer, origin and skew, and a new `future events` warning lists events stored that far ahead before this change. [Replication LLD v13](docs/lld/LLD-replication-v13.md) 7.3, [Operations LLD v7](docs/lld/LLD-operations-v7.md) 12, [Test plan v43](docs/test/test-plan-v43.md) RP-AC-1.
+
 ### Test: the inbox hub token lives only in the Keychain ([#171](https://github.com/kennylhilljr/ctxd/issues/171))
 
 MI-AC-12 says inbox API tokens and encryption keys live only in the macOS Keychain, and no test checked where the hub token ended up after `set-token` or where `status` and `pull` read it from. New tests show `ctxd inbox set-token` writes the hub token only to the Keychain, with no byte of it in `config.toml`, any file under the data directory or any output; `ctxd inbox status` and `ctxd inbox pull` send it only as the bearer credential, read from the Keychain; and with the Keychain entry removed both fail without a request, so there is no disk fallback. One case runs all three as real CLI subprocesses against the test keychain and a loopback stand-in Worker. The inbox has no encryption keys of its own. [Test plan v42](docs/test/test-plan-v42.md) marks MI-AC-12 Covered.

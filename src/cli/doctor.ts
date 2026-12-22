@@ -30,6 +30,24 @@ import {
 } from "./install-hooks.js";
 import { backupsDir } from "./backup.js";
 import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
+import { HLC_AHEAD_REASON, hlcAheadPhysical } from "../sync/apply.js";
+import { MAX_MERGED_HLC_AHEAD_MS } from "../store/hlc.js";
+import { decodeHlc, encodeHlc, isCanonicalHlc } from "../core/hlc.js";
+
+/** Peer or stored text on one line for terminal output, sanitized like any stored text (TS-9). */
+function oneLine(text: string, max: number): string {
+  return sanitizeCapture(text, max).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
+}
+
+/** At most `max` items, then "and N more". */
+function capped(items: string[], max = 10): string[] {
+  return items.length > max ? [...items.slice(0, max), `and ${items.length - max} more`] : items;
+}
+
+/** "26.5h" for a skew in ms. */
+function hours(ms: number): string {
+  return `${(ms / 3_600_000).toFixed(1)}h`;
+}
 
 export interface DoctorCheck {
   name: string;
@@ -218,12 +236,52 @@ export function checkSyncRejections(db: Database.Database): DoctorCheck {
   ).all() as { peer_node: string; n: number; last: string }[];
   if (peers.length === 0) return { name: "sync rejections", ok: true, detail: "no rejected replicated events" };
   const latestReason = db.prepare("SELECT reason FROM sync_rejections WHERE peer_node = ? ORDER BY last_rejected_at DESC LIMIT 1");
+  const summary = peers
+    .map((p) => `${p.peer_node}: ${p.n} rejected (last ${p.last}; latest reason: ${(latestReason.get(p.peer_node) as { reason: string }).reason})`)
+    .join(", ");
+  const held = heldForClock(db, Date.now());
+  return { name: "sync rejections", ok: false, detail: held.length === 0 ? summary : `${summary}; held for clock skew: ${capped(held).join(", ")}` };
+}
+
+/**
+ * Events a pull holds because their hlc is more than MAX_MERGED_HLC_AHEAD_MS ahead of this node's
+ * wall clock (Spec 7.3, #250), one line each with the delivering peer, origin node and current
+ * skew. Read from the recorded reason, never the stored item, which may be a sealed envelope.
+ */
+function heldForClock(db: Database.Database, now: number): string[] {
+  const rows = db.prepare(
+    "SELECT peer_node, event_id, origin_node, reason FROM sync_rejections WHERE reason LIKE ? AND raw IS NOT NULL ORDER BY peer_node, origin_node, origin_seq, event_id",
+  ).all(`${HLC_AHEAD_REASON} %`) as { peer_node: string; event_id: string; origin_node: string | null; reason: string }[];
+  return rows.flatMap((r) => {
+    const physical = hlcAheadPhysical(r.reason);
+    if (physical === null) return [];
+    const skew = physical - now;
+    const state = skew > MAX_MERGED_HLC_AHEAD_MS ? "still beyond the bound" : "within the bound now, applies on the next pull";
+    return [`${oneLine(r.event_id, 100)} from ${r.peer_node} (origin ${oneLine(r.origin_node ?? "unknown", 100)}, ${hours(skew)} ahead, ${state})`];
+  });
+}
+
+/**
+ * Stored events whose hlc is more than MAX_MERGED_HLC_AHEAD_MS ahead of this node's wall clock
+ * (Spec 7.3, #250): stored before the receive-time bound existed. The allocator skips them, so local
+ * writes continue, but a local update of the same entry can sort before them until the clock catches
+ * up. A warning: nothing to repair, and purge is the only history rewrite.
+ */
+export function checkFutureEvents(db: Database.Database, now = Date.now()): DoctorCheck {
+  // Every canonical hlc beyond the bound sorts at or above this one.
+  const bound = encodeHlc({ physical: now + MAX_MERGED_HLC_AHEAD_MS + 1, counter: 0, node: "" });
+  const rows = (db.prepare("SELECT event_id, origin_node, hlc FROM events WHERE hlc >= ? ORDER BY hlc").all(bound) as {
+    event_id: string;
+    origin_node: string | null;
+    hlc: string;
+  }[]).filter((r) => isCanonicalHlc(r.hlc));
+  if (rows.length === 0) return { name: "future events", ok: true, detail: "no stored event is more than 24h ahead of the wall clock" };
+  const shown = rows.map((r) => `${oneLine(r.event_id, 100)} (origin ${oneLine(r.origin_node ?? "unknown", 100)}, ${hours(decodeHlc(r.hlc).physical - now)} ahead)`);
   return {
-    name: "sync rejections",
+    name: "future events",
     ok: false,
-    detail: peers
-      .map((p) => `${p.peer_node}: ${p.n} rejected (last ${p.last}; latest reason: ${(latestReason.get(p.peer_node) as { reason: string }).reason})`)
-      .join(", "),
+    warning: true,
+    detail: `${rows.length} stored event(s) more than 24h ahead of the wall clock; local writes skip them until the clock catches up: ${capped(shown).join(", ")}`,
   };
 }
 
@@ -262,9 +320,7 @@ export function checkMirrorSkips(db: Database.Database): DoctorCheck {
   const rows = db.prepare("SELECT path, code, reason, last_skipped_at FROM mirror_skips ORDER BY path").all() as { path: string; code: string; reason: string; last_skipped_at: string }[];
   if (rows.length === 0) return { name: "mirror skips", ok: true, detail: "no skipped mirror files" };
   // A file name is user text: sanitized on the way out like the stored reason, on one line (TS-9).
-  const oneLine = (text: string, max: number) => sanitizeCapture(text, max).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ");
-  const shown = rows.slice(0, 10).map((r) => `${oneLine(r.path, 200)}: ${r.code} (${oneLine(r.reason, 500)}; last ${r.last_skipped_at})`);
-  if (rows.length > shown.length) shown.push(`and ${rows.length - shown.length} more`);
+  const shown = capped(rows.map((r) => `${oneLine(r.path, 200)}: ${r.code} (${oneLine(r.reason, 500)}; last ${r.last_skipped_at})`));
   return { name: "mirror skips", ok: false, detail: `${rows.length} file(s) not imported: ${shown.join(", ")}` };
 }
 
@@ -277,6 +333,7 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     await checkPeers(db, opts.fetchImpl, config.sync.stale_hours),
     checkPeerTokensAtRest(db),
     checkSyncRejections(db),
+    checkFutureEvents(db),
     checkPeerBinding(db),
     checkMirrorSkips(db),
     checkFileVault(opts.execFile),
