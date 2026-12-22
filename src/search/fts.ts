@@ -40,6 +40,12 @@ export interface SearchInput {
   limit: number;
   max_tokens: number;
   include_proposed: boolean;
+  /**
+   * Internal callers only (not in the context_search tool schema, which strips unknown keys):
+   * match entries containing any word of `query` rather than all of them. R7's prompt hints use
+   * it, since a whole prompt's words almost never all appear in one entry.
+   */
+  anyWord?: boolean;
 }
 
 export interface SearchResultRow {
@@ -117,12 +123,12 @@ function scopeOfPath(path: string): string {
  * own escape for a quote within a quoted string) makes every word literal, keeping the same
  * implicit-AND-of-terms behavior for an ordinary query.
  */
-function escapeFtsQuery(query: string): string {
+function escapeFtsQuery(query: string, anyWord = false): string {
   return query
     .split(/\s+/)
     .filter(Boolean)
     .map((word) => `"${word.replace(/"/g, '""')}"`)
-    .join(" ");
+    .join(anyWord ? " OR " : " ");
 }
 
 const RRF_K = 60;
@@ -223,7 +229,7 @@ export async function runSearch(
            FROM entries_fts JOIN entries e ON e.rowid = entries_fts.rowid
            WHERE entries_fts MATCH ? AND e.scope_id IN (${placeholders}) ${kindFilter}`,
         )
-        .all(escapeFtsQuery(input.query), ...scopeIds, ...kindArgs) as (EntryRow & { bm25: number })[]);
+        .all(escapeFtsQuery(input.query, input.anyWord), ...scopeIds, ...kindArgs) as (EntryRow & { bm25: number })[]);
 
   const rrf = isListMode ? null : await hybridRelevance(ctx, input.query, rows, loadEmbedderFn);
   const scopeIdSet = new Set(scopeIds);

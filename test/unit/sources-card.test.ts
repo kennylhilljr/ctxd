@@ -238,11 +238,17 @@ describe("hook recording (dispatchWithDb)", () => {
 
   it("records R7 prompt-search hints when hooks.prompt_search and the card are both on", async () => {
     const f = setup();
-    // One word: R7's multi-word query is re-quoted into an AND by runSearch (a bug on main, filed separately).
     const fact = activate(f, write(f, "fact", "SQLite storage", "The store is one local SQLite file."));
     const result = await dispatch(f, "user-prompt-submit", { prompt: "storage" }, true, { "hooks.prompt_search": true });
     expect(result?.text).toContain(fact);
     expect(sources(f)!.refs.map((r) => [r.ref, r.kind])).toEqual([[fact, "fact"]]);
+  });
+
+  it("R7 matches a multi-word prompt when only some of its words are in an entry (regression for #316)", async () => {
+    const f = setup();
+    const fact = activate(f, write(f, "fact", "SQLite storage", "The store is one local SQLite file."));
+    const result = await dispatch(f, "user-prompt-submit", { prompt: "which storage do we use?" }, false, { "hooks.prompt_search": true });
+    expect(result?.text).toBe(`${fact} SQLite storage`);
   });
 
   it("records nothing for R7 hints when the card is off", async () => {

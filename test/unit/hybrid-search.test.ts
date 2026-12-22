@@ -364,3 +364,34 @@ describe("runSearch: hybrid relevance (semantic_search on, cached model corrupt)
     }
   });
 });
+
+describe("runSearch: anyWord (internal, R7 prompt hints; regression for #316)", () => {
+  const base = { scope: "notes", limit: 10, max_tokens: 4000, include_proposed: true };
+
+  it("matches entries containing any word when anyWord is set, and keeps the default AND otherwise", async () => {
+    const f = setup();
+    note(f, "SQLite storage", "The store is one local SQLite file.");
+    const ctx = requestCtx(f, new Map([["semantic_search", false]]));
+
+    const anyResult = await runSearch(ctx, { ...base, query: "which storage do we use", anyWord: true });
+    expect(anyResult.results.map((r) => r.title)).toEqual(["SQLite storage"]);
+
+    const allResult = await runSearch(ctx, { ...base, query: "which storage do we use" });
+    expect(allResult.results).toEqual([]);
+  });
+
+  it("treats OR, AND, NOT and quotes in the words as literal text, not FTS5 operators", async () => {
+    const f = setup();
+    note(f, "SQLite storage", "The store is one local SQLite file.");
+    const ctx = requestCtx(f, new Map([["semantic_search", false]]));
+
+    const result = await runSearch(ctx, { ...base, query: 'NOT storage AND "x OR', anyWord: true });
+    expect(result.results.map((r) => r.title)).toEqual(["SQLite storage"]);
+  });
+
+  it("is not accepted from the context_search tool input", async () => {
+    const { contextSearchInput } = await import("../../src/tools/schemas.js");
+    const parsed = contextSearchInput.parse({ scope: "notes", query: "a b", anyWord: true });
+    expect("anyWord" in parsed).toBe(false);
+  });
+});
