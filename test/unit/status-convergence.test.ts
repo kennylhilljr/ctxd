@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { compareHlc, HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -148,8 +148,8 @@ const scenarioArb: fc.Arbitrary<Scenario> = fc.record({
 });
 
 describe("RP-AC-5: status conflicts converge across nodes with distinct human clients (Spec 7.4, #198)", () => {
-  it("RP-AC-5: both nodes pick the same winner, status_before, status_rev and loser sibling, before and after rebuild", () => {
-    fc.assert(
+  it("RP-AC-5: both nodes pick the same winner, status_before, status_rev and loser sibling, before and after rebuild", async () => {
+    await fc.assert(
       fc.property(scenarioArb, (s) => {
         const { a, b, entryId } = runScenario(s);
         const winner = expectedWinner(s, a, b, entryId);

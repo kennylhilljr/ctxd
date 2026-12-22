@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { KINDS, RELATION_TYPES, SIGNIFICANCES } from "../../src/core/kinds.js";
 import { explainImportance, importance, type ImportanceInput } from "../../src/model/importance.js";
@@ -17,8 +17,8 @@ const arb: fc.Arbitrary<ImportanceInput> = fc.record({
 });
 
 describe("importance (SPEC v6 11.3)", () => {
-  it("keeps every part and the score within 0..1", () => {
-    fc.assert(
+  it("keeps every part and the score within 0..1", async () => {
+    await fc.assert(
       fc.property(arb, (e) => {
         const { score, parts } = importance(e);
         for (const v of [score, ...Object.values(parts)]) {
@@ -29,8 +29,8 @@ describe("importance (SPEC v6 11.3)", () => {
     );
   });
 
-  it("never decreases with more links, more use or a newer update", () => {
-    fc.assert(
+  it("never decreases with more links, more use or a newer update", async () => {
+    await fc.assert(
       fc.property(arb, fc.constantFrom(...RELATION_TYPES), fc.nat(50), (e, extra, bump) => {
         const base = importance(e).score;
         expect(importance({ ...e, inbound: [...e.inbound, extra] }).score).toBeGreaterThanOrEqual(base);

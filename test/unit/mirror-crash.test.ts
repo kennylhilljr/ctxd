@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -124,9 +124,9 @@ describe("mirror import survives a stop at any step (#85, FS-6, Spec 12.1)", () 
     expect(steps).toBeGreaterThan(4); // the import and the export each made several mutations
   });
 
-  it("converges to one entry for any note and any stop point (#85, property)", () => {
+  it("converges to one entry for any note and any stop point (#85, property)", async () => {
     const text = fc.string({ minLength: 1, maxLength: 40 }).map((s) => s.replace(/[\r\n#-]/g, "").trim()).filter((s) => s.length > 0);
-    fc.assert(fc.property(fc.nat({ max: 12 }), text, text, (stopAt, title, body) => {
+    await fc.assert(fc.property(fc.nat({ max: 12 }), text, text, (stopAt, title, body) => {
       const run = importStoppedAt(stopAt, "sample-app/new-note.md", note(title, `${body}\u200b`)); // zero-width space: the sanitizer changes the body
       if (!run.stopped) return;
       expectConverged(run.ctx!, run.mirror, run.source);

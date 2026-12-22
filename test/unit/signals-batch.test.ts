@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../src/core/ids.js";
 import { syncSignalsForScope } from "../../src/journal/sync.js";
@@ -186,7 +186,7 @@ describe("signals refresh once per batch, not once per event (#270)", () => {
         fc.integer({ min: 0, max: 40 }),
         fc.integer({ min: 1, max: 30 }),
         fc.boolean(),
-        fc.infiniteStream(fc.nat()),
+        fc.iterator(fc.nat(), { minLength: Number.POSITIVE_INFINITY }),
         async (entries, extra, pageSize, shuffle, rand) => {
           const hub = node("hub");
           writeHistory(hub, entries, entries + extra);
@@ -200,7 +200,7 @@ describe("signals refresh once per batch, not once per event (#270)", () => {
             // match per-event apply of the same order exactly, deferred retries included.
             const it = rand[Symbol.iterator]();
             for (let i = flat.length - 1; i > 0; i--) {
-              const j = it.next().value % (i + 1);
+              const j = it.next().value! % (i + 1);
               [flat[i], flat[j]] = [flat[j]!, flat[i]!];
             }
           }

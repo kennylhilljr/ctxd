@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   computeDrift,
@@ -56,13 +56,13 @@ describe("overlap test (SPEC 7.5.2)", () => {
     ]);
   });
 
-  it("never misses a real overlap (property test against generated paths)", () => {
+  it("never misses a real overlap (property test against generated paths)", async () => {
     const seg = fc.constantFrom("src", "test", "sync", "hooks", "a.ts", "b.ts", "x");
     const path = fc.array(seg, { minLength: 1, maxLength: 4 }).map((s) => s.join("/"));
     const pattern = fc
       .tuple(fc.array(seg, { minLength: 0, maxLength: 3 }), fc.constantFrom("", "/**", "/*", "/*.ts"))
       .map(([s, tail]) => (s.join("/") + tail).replace(/^\//, "") || "**");
-    fc.assert(
+    await fc.assert(
       fc.property(pattern, pattern, path, (p1, p2, file) => {
         const a = normalizePattern(p1);
         const b = normalizePattern(p2);

@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { KINDS, type Kind } from "../../src/core/kinds.js";
 import { entryPath, isUnder, parsePath, slugify } from "../../src/fsview/paths.js";
@@ -37,9 +37,9 @@ describe("paths (SPEC v6 4.2)", () => {
     ).toBe("ctxd://sample-app/journal/2026/10/18.md#s-7k2pqz");
   });
 
-  it("round-trips every entry path through the parser", () => {
+  it("round-trips every entry path through the parser", async () => {
     const plain = KINDS.filter((k) => !["brief", "skill", "journal"].includes(k)) as Kind[];
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(...plain),
         fc.constantFrom(["project", "notes"], ["me", "_me"], ["profile", "_me.pool-notes"]) as fc.Arbitrary<

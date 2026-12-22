@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addPeer, revokePeer } from "../../src/cli/node.js";
 import { runInit } from "../../src/cli/init.js";
@@ -377,10 +377,10 @@ describe("a SQLite failure during the migration is surfaced, not only logged (#1
 });
 
 describe("migration property: any mix of legacy rows and keychain failures converges", () => {
-  it("one run leaves no raw token: each peer is a reference to its own token or cleared, with no orphan secret (#78, RP-AC-14)", () => {
+  it("one run leaves no raw token: each peer is a reference to its own token or cleared, with no orphan secret (#78, RP-AC-14)", async () => {
     const f = fixture();
     const insert = f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at) VALUES (?, ?, 'http://127.0.0.1:9', 'home', 'h', ?, '2026-01-01T00:00:00Z')");
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.option(fc.stringMatching(/^[A-Za-z0-9_-]{8,64}$/), { nil: null }), { maxLength: 8 }),
         fc.array(fc.boolean(), { maxLength: 8 }),

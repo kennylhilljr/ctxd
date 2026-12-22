@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -454,8 +454,8 @@ describe("hold replication (PA-13)", () => {
     fc.record({ kind: fc.constant("decide" as const), decision: fc.constantFrom("allow" as const, "grant" as const, "pool" as const, "deny" as const), discard: fc.boolean() }),
   );
 
-  it("two home nodes promoting and discarding held entries while partitioned converge once healed", () => {
-    fc.assert(
+  it("two home nodes promoting and discarding held entries while partitioned converge once healed", async () => {
+    await fc.assert(
       fc.property(fc.array(opArb, { minLength: 1, maxLength: 14 }), (ops) => {
         const nodes = twoNodes("home");
         const vectors = new Map<string, Record<string, number>>();

@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync, existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -444,9 +444,9 @@ describe("Markdown export and mirror (Spec v9 section 12.1)", () => {
     expect(f.db.prepare("SELECT entry_id FROM archive_requests").all()).toEqual([{ entry_id: first.id }]);
   });
 
-  it("converges with every colliding entry keeping its own edit, however often it syncs (#95, property)", () => {
+  it("converges with every colliding entry keeping its own edit, however often it syncs (#95, property)", async () => {
     const body = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,38}[A-Za-z0-9]$/);
-    fc.assert(fc.property(fc.boolean(), body, body, fc.integer({ min: 1, max: 3 }), (trackedBefore, a, b, cycles) => {
+    await fc.assert(fc.property(fc.boolean(), body, body, fc.integer({ min: 1, max: 3 }), (trackedBefore, a, b, cycles) => {
       const f = fixture(); const first = createNote(f);
       if (trackedBefore) syncMirror(f.ctx, f.mirror);
       const second = createNote(f); const canonical = collide(f, first.id, second.id);
@@ -628,9 +628,9 @@ describe("Markdown export and mirror (Spec v9 section 12.1)", () => {
     expect(existsSync(join(f.mirror, path))).toBe(false);
   });
 
-  it("converges after an untracked file's entry leaves the mirror, whatever the change and edit (#91, property)", () => {
+  it("converges after an untracked file's entry leaves the mirror, whatever the change and edit (#91, property)", async () => {
     const changes = ["archived", "deleted", "superseded", "quarantined", "purged", "sealed"] as const;
-    fc.assert(fc.property(fc.constantFrom(...changes), fc.boolean(), fc.nat({ max: 2 }), (change, edited, extraCycles) => {
+    await fc.assert(fc.property(fc.constantFrom(...changes), fc.boolean(), fc.nat({ max: 2 }), (change, edited, extraCycles) => {
       const f = fixture(); const file = writtenButUntracked(f);
       if (edited) writeFileSync(file, readFileSync(file, "utf8").replace("Original body", "Edited while stopped"));
       if (change === "purged") purgeEntry(f.ctx, entryRef(f), "test");
@@ -670,8 +670,8 @@ describe("Markdown export and mirror (Spec v9 section 12.1)", () => {
     expect(count(f, "entries")).toBe(1);
   });
 
-  it("converges to the edited body whether or not the file was tracked before the edit (#88, property)", () => {
-    fc.assert(fc.property(fc.boolean(), fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,38}[A-Za-z0-9]$/), (stopped, body) => {
+  it("converges to the edited body whether or not the file was tracked before the edit (#88, property)", async () => {
+    await fc.assert(fc.property(fc.boolean(), fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,38}[A-Za-z0-9]$/), (stopped, body) => {
       const f = fixture(); createNote(f); syncMirror(f.ctx, f.mirror);
       const state = f.db.prepare("SELECT path FROM mirror_files").get() as { path: string };
       if (stopped) f.db.prepare("DELETE FROM mirror_files").run();
@@ -804,8 +804,8 @@ describe("Markdown export and mirror (Spec v9 section 12.1)", () => {
     expect(f.db.prepare("SELECT code FROM mirror_skips").get()).toEqual({ code: "NOT_ALLOWED" });
   });
 
-  it("converges to one entry per file however often the move fails (#83, property)", () => {
-    fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }), (blockedCycles) => {
+  it("converges to one entry per file however often the move fails (#83, property)", async () => {
+    await fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }), (blockedCycles) => {
       const f = fixture();
       mkdirSync(join(f.mirror, "sample-app"), { recursive: true });
       const source = join(f.mirror, "sample-app", "flaky.md");
@@ -1173,8 +1173,8 @@ describe("journal mirror files (#99)", () => {
     expect(existsSync(f.file)).toBe(false);
   });
 
-  it("converges after moving a journal file from its old name, whatever its tracking, edit and stop point (#99, property)", () => {
-    fc.assert(fc.property(fc.constantFrom("tracked", "untracked", "moved-row"), fc.boolean(), fc.boolean(), fc.nat({ max: 2 }), (tracking, edited, oldConflict, extraCycles) => {
+  it("converges after moving a journal file from its old name, whatever its tracking, edit and stop point (#99, property)", async () => {
+    await fc.assert(fc.property(fc.constantFrom("tracked", "untracked", "moved-row"), fc.boolean(), fc.boolean(), fc.nat({ max: 2 }), (tracking, edited, oldConflict, extraCycles) => {
       const f = journalFixture();
       const legacy = toLegacy(f);
       const legacyFile = join(f.mirror, legacy);

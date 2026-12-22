@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -772,8 +772,8 @@ describe("entries.origin (W7)", () => {
     expect(JSON.parse(row.origin as string)).toEqual({ source: "mobile-inbox", captured_at: "2026-10-20T12:00:00.000Z" });
   });
 
-  it("is deterministic across random sequences of creates and updates (property test)", () => {
-    fc.assert(
+  it("is deterministic across random sequences of creates and updates (property test)", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.record({ title: fc.string({ minLength: 1, maxLength: 30 }), body: fc.string({ minLength: 1, maxLength: 50 }) }), {
           minLength: 1,
@@ -809,8 +809,8 @@ describe("entries.origin (W7)", () => {
   // AGENTS.md: "every change to sync or apply comes with property tests for convergence."
   // This interleaves content updates with supersede (status-event) transitions, the path
   // the updated_hlc bug above lived in and the prior property test above never touched.
-  it("is deterministic across random sequences including supersede/status transitions (property test)", () => {
-    fc.assert(
+  it("is deterministic across random sequences including supersede/status transitions (property test)", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({
