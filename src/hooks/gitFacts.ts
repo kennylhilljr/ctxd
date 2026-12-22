@@ -3,14 +3,21 @@
  * and PostToolUse rows): branch, HEAD, changed files and a working-tree fingerprint. Shells out
  * to `git` directly, scoped to a hook's own `cwd`; returns null/empty on any failure (not a git
  * repo, no `git` on PATH, timeout) rather than throwing, since none of these facts may ever break
- * a hook (SPEC 9.1).
+ * a hook (SPEC 9.1). Each call times out after 2 s, or sooner when a hook deadline is set
+ * (src/hooks/deadline.ts, HK-6): the calls are synchronous, so the hook's deadline timer could not
+ * cut them short. With no time left, no git process is started at all.
  */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { boundedTimeoutMs } from "./deadline.js";
+
+const GIT_TIMEOUT_MS = 2000;
 
 function git(cwd: string, args: string[]): string | null {
+  const timeout = boundedTimeoutMs(GIT_TIMEOUT_MS);
+  if (timeout <= 0) return null;
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("git", args, { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return null;
   }
@@ -37,12 +44,15 @@ function statusPorcelain(cwd: string): string | null {
  * timeout, output too large): unknown, never to be read as a clean tree.
  */
 export function gitChangedFiles(cwd: string): string[] | null {
+  const timeout = boundedTimeoutMs(GIT_TIMEOUT_MS);
+  if (timeout <= 0) return null;
   let raw: string;
   try {
     raw = execFileSync("git", ["status", "--porcelain", "-z", "-uall"], {
       cwd,
       encoding: "utf8",
-      timeout: 2000,
+      timeout,
+      killSignal: "SIGKILL",
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
     });

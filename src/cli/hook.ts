@@ -22,6 +22,7 @@ import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent, type HookAdapter } from
 import { isBypassed, resolveScope } from "../hooks/scope.js";
 import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
+import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
 
 export interface HookContext {
   db: Database.Database;
@@ -262,7 +263,29 @@ export async function run(argv: string[]): Promise<number> {
   const adapter = clientName ? ADAPTERS[clientName] : undefined;
   if (!clientName || !adapter) return 0; // misconfigured client: still exit 0
 
-  const rawInput = (await withDeadline(1000, readStdin)) ?? "";
+  // HK-6: an adapter's hookBudgetMs caps the whole call, so the stdin read gets only what is left
+  // of it, less the exit reserve so a stalled stdin still exits inside the cap.
+  // readStdin still runs at 0 ms (withDeadline then resolves undefined at once), so its setEncoding
+  // call, which test/fixtures/hook-timing.mjs times from, always happens.
+  const cap = adapter.limits.hookBudgetMs;
+  if (cap !== undefined) {
+    // Backstop at the cap: unref'd, so it never keeps the process alive; it fires only when some
+    // leftover handle would otherwise hold the process open past the deadline. Pending hook output
+    // gets up to the exit reserve to flush; a reader that never drains does not hold the exit.
+    const backstop = setTimeout(() => {
+      if (process.stdout.writableLength === 0) process.exit(0);
+      process.stdout.once("drain", () => process.exit(0));
+      setTimeout(() => process.exit(0), HOOK_EXIT_RESERVE_MS).unref();
+    }, Math.max(0, cap - (Date.now() - startedAt)));
+    backstop.unref();
+  }
+  const stdinMs = cap === undefined ? 1000 : Math.max(0, cap - (Date.now() - startedAt) - HOOK_EXIT_RESERVE_MS);
+  const stdinRead = await withDeadline(stdinMs, readStdin);
+  const stdinTimedOut = stdinRead === undefined; // readStdin never rejects; undefined means the deadline won
+  const rawInput = stdinRead ?? "";
+  // A stdin that never ends would keep its listener live and hold the process open past the
+  // deadline (HK-6); destroying an already-ended stdin is harmless.
+  process.stdin.destroy();
   let input: Record<string, unknown> = {};
   try {
     input = rawInput ? (JSON.parse(rawInput) as Record<string, unknown>) : {};
@@ -272,8 +295,14 @@ export async function run(argv: string[]): Promise<number> {
 
   const budgetMs = dispatchBudgetMs(event, adapter, Date.now() - startedAt);
 
-  // No budget left: skip dispatch rather than start database and Git work past the deadline.
-  const result = budgetMs <= 0 ? undefined : await withDeadline(budgetMs, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config, Date.now() + budgetMs)));
+  // Bounds the synchronous git calls in dispatch, which withDeadline's timer cannot interrupt
+  // (HK-6, src/hooks/deadline.ts). SQLite lock waits are bounded by the busy timeout in dispatch.
+  if (budgetMs > 0) setHookDeadline(Date.now() + budgetMs);
+
+  // No input (the stdin read timed out, so there is no session id to act on) or no budget left
+  // beyond the exit reserve: skip dispatch rather than start database and Git work that would run
+  // past the deadline.
+  const result = stdinTimedOut || budgetMs <= HOOK_EXIT_RESERVE_MS ? undefined : await withDeadline(budgetMs - HOOK_EXIT_RESERVE_MS, () => Promise.resolve(dispatch(event, adapter, clientName, values, cwd, input, config, Date.now() + budgetMs)));
 
   if (result?.block && adapter.events[event]?.canBlock) {
     process.stdout.write(JSON.stringify({ decision: "block", reason: result.block.reason }));
