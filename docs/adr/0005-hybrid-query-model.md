@@ -38,7 +38,7 @@ Timeline on issue 283: the analysis asked which option should define RP-AC-6 (20
 
 Pending. **Draft, awaiting the owner's approval:** ops wrote the paragraph below at the owner's request. It is not the decision until the owner approves it.
 
-Option A. To serve hybrid search, a node needs the embedding model cached locally, because it embeds each query itself. On a node without the cached model, search falls back to full text.
+Option A. To serve hybrid search, a node needs the embedding model cached locally, because it embeds each query itself. On a node without the cached model, search falls back to full text. We chose it because it keeps one model binding across node roles, matches how the code already works, and adds no tool parameter, peer route or trust path. Options B and C remain open as a separate decision.
 
 ## Consequences
 > **A** · written by `architect`
