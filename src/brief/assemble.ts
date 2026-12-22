@@ -325,7 +325,7 @@ export function assembleBriefParts(
     ];
     tasks.forEach((t) => touchBriefed(t.entry_id));
     if (lines.length) {
-      push(7, ["Open claims / ready tasks:", ...fitLines(lines, cap(base, 10))].join("\n"));
+      push(7, ["Open claims / ready tasks:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`)].join("\n"));
     }
   }
 
