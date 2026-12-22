@@ -44,7 +44,7 @@ Pending.
 Under option A:
 
 - No runtime change. Hybrid search, the full-text fallback and the vector replication from issue 227 keep working as they do now.
-- RP-17 and RP-AC-6 in [Replication v10](../prd/components/PRD-replication-v10.md) state the cached-model requirement, and RP-AC-6 can be verified as written; [Test plan v56](../test/test-plan-v56.md) marks it Covered.
+- RP-17 and RP-AC-6 in [Replication v10](../prd/components/PRD-replication-v10.md) state the cached-model requirement, and RP-AC-6 can be verified as written; [Test plan v57](../test/test-plan-v57.md) marks it Covered.
 - The hub serves hybrid search only if the owner caches the model there; otherwise it serves full text. The owner-written passages in Replication sections 2 and 3, and RQ-3, still describe model-free serving; Replication v10 lists them as RQ-4.
 - On acceptance: set this ADR's Status to Accepted, set ADR 0004's Status to "Accepted; amended by ADR 0005", and align the wording of the `semantic_search.compute` row in the next [Feature flags](../prd/components/PRD-feature-flags-v4.md) PRD version and of LLD: Briefs and search 11.2.1 ("can still serve hybrid search over vectors that arrived through sync") with this ADR.
 - Options B or C can still be added later as a separate decision if model-free hybrid serving becomes worth a tool parameter or a peer route. Neither is ruled out by option A.

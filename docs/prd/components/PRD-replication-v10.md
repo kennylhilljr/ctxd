@@ -18,7 +18,7 @@
 Earlier changes are listed in [v9](PRD-replication-v9.md) and before.
 
 - **Query embedding needs a local model** ([issue 283](https://github.com/kennylhilljr/ctxd/issues/283)). Hybrid search compares the query's vector with stored vectors, so the query must be embedded with the same model that produced them. [ADR 0004](../../adr/0004-embeddings-replicate.md) left out that step. The owner chose option A on issue 283: `semantic_search.compute` controls only whether a node computes entry vectors, and a node still needs the matching model cached locally to embed queries. Without it, search falls back to full text (RP-17). RP-17 and RP-AC-6 now say this; RP-AC-6 previously asked for hybrid search with no embedding model. [ADR 0005](../../adr/0005-hybrid-query-model.md) records the options and awaits the owner's Decision text. Owner sections that still describe model-free serving are listed as RQ-4.
-- **Links.** The header points to Spec v12, LLD replication v14, LLD data model v3, LLD briefs and search v2 and test plan v56.
+- **Links.** The header points to Spec v12, LLD replication v14, LLD data model v3, LLD briefs and search v2 and test plan v57.
 
 ## Changes in v9
 
