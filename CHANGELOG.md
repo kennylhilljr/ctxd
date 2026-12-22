@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a Codex hook exits within its 1 s cap with a stalled stdin or a hanging git ([#279](https://github.com/kennylhilljr/ctxd/issues/279))
+
+HK-6 caps a Codex hook at 1 second. A stdin that never ended kept `ctxd hook` running indefinitely, and a slow `git` ran up to 2 seconds per call because synchronous work cannot be cut short by the hook's deadline timer. The stdin read now gets only what is left of the cap (less a 150 ms exit reserve) and stdin is closed afterwards; a timed-out read skips dispatch. Git calls time out at the time left before the hook deadline and are killed with SIGKILL, and an unref'd backstop exits at the cap. New conformance tests drive the real CLI with a stalled stdin and a hanging git; [Test plan v49](docs/test/test-plan-v49.md) maps them under HK-AC-3.
+
 ### Fix: `context_brief` stays within its character budget in a crowded scope ([#258](https://github.com/kennylhilljr/ctxd/issues/258))
 
 BS-AC-1 says a normal brief includes the latest handoff and open claims within the normal budget, and SPEC 11.1 gives a plain `context_brief` call a budget of 3,000 characters for micro, 9,500 for normal and 28,500 for full. Each section kept to its own soft cap, but the caps add up to the whole budget before headings, `(more: ...)` hints, notices and open signals, and nothing checked the total, so a crowded scope could go over. `context_brief` now drops whole sections from the lowest priority up until notices plus body fit, the same rule the SessionStart hook cap uses (the two share `src/brief/budget.ts`); the header, notices and open signals are never dropped, and entries in a dropped section are not counted as briefed. [Test plan v48](docs/test/test-plan-v48.md) lists the new BS-AC-1 tests.

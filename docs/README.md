@@ -37,7 +37,7 @@ flowchart TB
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v12](spec/SPEC-v12.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
 | L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v8](contracts/cli-reference-v8.md) | A, human review at Gate 3 | `component-designer` |
-| L4 Test plan | `test/test-plan-vN.md` | [Test plan v48](test/test-plan-v48.md) | A | `test-architect` |
+| L4 Test plan | `test/test-plan-vN.md` | [Test plan v49](test/test-plan-v49.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
 
