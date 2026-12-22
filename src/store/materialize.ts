@@ -822,6 +822,9 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // `purge_fingerprint`, so reinsertion-blocking only covers whichever fingerprint's HLC won.
     const alreadyPurged = before?.purged_at != null;
     if (alreadyPurged && isStaleByHlc(e.hlc, before.updated_hlc)) return;
+    // Content conflict losers point at events this purge strips, and a rebuild clears and cannot
+    // re-derive them (Spec 7.4.3), so the winning purge drops them on every path alike (#322).
+    db.prepare("DELETE FROM entry_siblings WHERE entry_id = ? AND part = 'content' AND reason IN ('lww', 'conflict')").run(e.entryId);
     // UPSERT, not a plain UPDATE (SPEC v7 7.6.6): a rebuild replays the create event neutered to
     // {"purged": true} (the guard at the top of this function), so the row may not exist yet when
     // this purge event itself is replayed. scope_id/kind come from the purge event's own payload

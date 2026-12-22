@@ -299,7 +299,9 @@ export function resolveEntry(ctx: WriteContext, ref: string): { ref: string; sta
   const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
   // The content conflict losers this approval saw, the only ones it settles: a conflict that
   // arrives later, or concurrently, keeps the entry conflicted (Spec 7.4, #322).
-  const payload: Record<string, unknown> = row.status === "conflicted" ? { resolves_siblings: contentConflictSiblingIds(db, row.entry_id) } : {};
+  // Always written, empty when the entry was only proposed: a resolve without the field is read
+  // as one written before #322 and settles every older loser, including ones this approver never saw.
+  const payload: Record<string, unknown> = { resolves_siblings: row.status === "conflicted" ? contentConflictSiblingIds(db, row.entry_id) : [] };
 
   db.transaction(() => {
     db.prepare(

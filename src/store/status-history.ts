@@ -236,8 +236,13 @@ export function contentConflictSiblingIds(db: Database.Database, entryId: string
   ).map((r) => r.event_id);
 }
 
-/** Statuses the `conflicted` overlay never replaces: an entry already conflicted, or retired from reads. */
-const OVERLAY_EXEMPT = new Set(["conflicted", "deleted", "archived", "superseded"]);
+/**
+ * Statuses the `conflicted` overlay never replaces: an entry already conflicted, retired from
+ * reads, or held by a cleanup state whose own writers key off it (quarantine hides the entry and
+ * batch release and revert look for `quarantined`; unflag looks for `flagged`). The conflict shows
+ * again once that state is lifted, because the overlay is re-derived after every status event.
+ */
+const OVERLAY_EXEMPT = new Set(["conflicted", "deleted", "archived", "superseded", "quarantined", "flagged"]);
 
 /**
  * Re-derives the `conflicted` overlay for one entry (Spec 7.4, #322). A content conflict on a

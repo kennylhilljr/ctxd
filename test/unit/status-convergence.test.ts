@@ -17,6 +17,9 @@ import { appendSideEvent, seqAllocator } from "../../src/store/write.js";
 import { applyEvent as materialize } from "../../src/store/materialize.js";
 import { nextEventHlc } from "../../src/store/hlc.js";
 import { contentConflictSiblingIds, openFlagIds } from "../../src/store/status-history.js";
+import { resolveEntry } from "../../src/store/review.js";
+import { unflagEntry } from "../../src/store/flag.js";
+import { purgeEntry } from "../../src/store/purge.js";
 
 /**
  * RP-AC-5, Spec 7.4 "Status (all kinds)": a human-client event wins, otherwise the later HLC.
@@ -246,7 +249,7 @@ function writeOp(n: Node, clientId: string, entryId: string, op: StatusOp, field
       break;
     case "resolve":
       // As `ctxd review --approve` writes it: the content conflict losers it saw (#322).
-      [payload, prev] = [row.status === "conflicted" ? { resolves_siblings: contentConflictSiblingIds(n.db, entryId) } : {}, null];
+      [payload, prev] = [{ resolves_siblings: row.status === "conflicted" ? contentConflictSiblingIds(n.db, entryId) : [] }, null];
       break;
     case "delete":
       part = "content";
@@ -574,8 +577,9 @@ describe("RP-AC-5: content conflicts on an edit chain and the conflicted overlay
   it("RP-AC-5: a status event concurrent with a content conflict leaves the same status in both delivery orders", () => {
     for (const syncAFirst of [true, false]) {
       // A edits; B edits and then flags. On main, A applied the flag after the conflict (flagged) and B the conflict after the flag (conflicted).
+      // The overlay leaves a flagged status part alone, so unflag still finds it; both nodes show flagged.
       const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: ["edit"], opsB: ["edit", "flag"], humanA: false, humanB: false, aFirst: true, syncAFirst, duplicate: false });
-      for (const n of [a, b]) expect(statusOf(n, entryId)).toMatchObject({ status: "conflicted", status_before: "active" });
+      for (const n of [a, b]) expect(statusOf(n, entryId)).toMatchObject({ status: "flagged", status_before: "active" });
       expect(fullState(b, entryId)).toBe(fullState(a, entryId));
     }
   });
@@ -597,6 +601,67 @@ describe("RP-AC-5: content conflicts on an edit chain and the conflicted overlay
     pull(b, a, vectors);
     for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
     expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  /** A content conflict on a task, synced both ways: both nodes show `conflicted`. */
+  function conflicted(): { a: Node; b: Node; entryId: string; vectors: Map<string, Record<string, number>> } {
+    const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: ["edit"], opsB: ["edit"], humanA: false, humanB: false, aFirst: true, syncAFirst: true, duplicate: false });
+    const vectors = new Map<string, Record<string, number>>();
+    pull(a, b, vectors);
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    return { a, b, entryId, vectors };
+  }
+
+  it("RP-AC-5: a quarantine on a conflicted entry stays quarantined on both nodes, and unquarantine shows the conflict again", () => {
+    const { a, b, entryId, vectors } = conflicted();
+    writeOp(a, a.humanId, entryId, "quarantine");
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("quarantined");
+    writeOp(b, b.humanId, entryId, "unquarantine");
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  it("RP-AC-5: a flagged conflicted entry shows flagged and can be unflagged, which shows the conflict again", () => {
+    const { a, b, entryId, vectors } = conflicted();
+    writeOp(a, a.humanId, entryId, "flag");
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("flagged");
+    unflagEntry(ctx(a, a.humanId), entryId);
+    pull(a, b, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  it("RP-AC-5: approving a proposed entry writes an empty resolves_siblings, so a concurrent conflict stays conflicted", () => {
+    const { a, b, entryId } = runOps({ kind: "task", pre: "none", opsA: [], opsB: [], humanA: false, humanB: false, aFirst: true, syncAFirst: true, duplicate: false });
+    const vectors = new Map<string, Record<string, number>>();
+    writeOp(a, a.agentId, entryId, "edit");
+    nextMillisecond();
+    writeOp(b, b.agentId, entryId, "edit");
+    // The approver on A sees a proposed entry, not B's concurrent edit.
+    a.db.prepare("UPDATE entries SET status = 'proposed' WHERE entry_id = ?").run(entryId);
+    nextMillisecond();
+    resolveEntry(ctx(a, a.humanId), entryId);
+    const payload = JSON.parse((a.db.prepare("SELECT payload FROM events WHERE entry_id = ? AND op = 'resolve'").get(entryId) as { payload: string }).payload);
+    expect(payload.resolves_siblings).toEqual([]);
+    pull(a, b, vectors);
+    pull(b, a, vectors);
+    for (const n of [a, b]) expect(statusOf(n, entryId).status).toBe("conflicted");
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+  });
+
+  it("RP-AC-5: a purge drops the entry's content conflict siblings, so a rebuilt node matches one that was not rebuilt", () => {
+    const { a, b, entryId, vectors } = conflicted();
+    purgeEntry(ctx(a, a.humanId), entryId, "sample reason");
+    pull(a, b, vectors);
+    expect(contentConflictSiblingIds(a.db, entryId)).toEqual([]);
+    expect(fullState(b, entryId)).toBe(fullState(a, entryId));
+    const before = fullState(a, entryId);
+    rebuild(a.db);
+    expect(fullState(a, entryId)).toBe(before);
   });
 
   it("RP-AC-5: a resolve written before resolves_siblings settles the losers older than it, so a rebuild keeps an approved entry active", () => {
