@@ -135,8 +135,9 @@ describe.each(sealedProviders)("signing pin across sealed and main databases (#1
     const f = fixture(provider);
     const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).toString("base64");
     f.db.prepare("INSERT INTO node_keys (node_id, public_key, first_seen_at, first_signed_seq) VALUES (?, ?, ?, 1)").run(f.nodeId, other, new Date().toISOString());
-    // Since #289 the pool is reconciled when it opens and again for the routed request, so the copied main
-    // pin is checked against the key file and refused before the write path's own "Public key changed" check.
+    // Since #289 unlock() copies the main pin into the sealed database (it holds none, so nothing to check),
+    // and the routed request's own reconcile then checks that pin against the key file and refuses it,
+    // before the write path's "Public key changed" check is reached.
     expect(() => f.write("private-a", on())).toThrow(/disagree on this node's signing key/);
     expect(f.store.isUnlocked(f.poolId)).toBe(false);
     f.store.close();
