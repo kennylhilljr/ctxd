@@ -275,9 +275,9 @@ describe("runSearch: hybrid search over vectors synced from a computing node (Sp
     return { computing, serving, synonymMatch };
   }
 
-  // Partial coverage of RP-AC-6: the serving node has semantic_search.compute off, but still uses a
-  // cached model to embed the query. The criterion's "no embedding model" clause is tracked separately.
-  it("RP-AC-6 (partial): a node with semantic_search.compute off serves a vector-only match from vectors it never computed", async () => {
+  // RP-AC-6 (Replication v10, #283): the serving node has semantic_search.compute off and embeds only
+  // the query, with a cached model; the next test covers the clause for a node with no cached model.
+  it("RP-AC-6: a node with semantic_search.compute off and a cached model serves a vector-only match from vectors it never computed", async () => {
     const { computing, serving, synonymMatch } = await syncedPair();
 
     // Every vector the serving node holds came from the computing node's embedding events.
@@ -308,7 +308,7 @@ describe("runSearch: hybrid search over vectors synced from a computing node (Sp
     expect(ftsOnly.results).toEqual([]);
   });
 
-  it("falls back to full text, without loading a model, on a node holding synced vectors but no cached model", async () => {
+  it("RP-AC-6 (no cached model): falls back to full text, without loading a model, on a node holding synced vectors but no cached model", async () => {
     const { serving } = await syncedPair();
     const flags = new Map([
       ["semantic_search", true],

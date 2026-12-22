@@ -16,7 +16,7 @@ import { embedPendingEntries } from "../../src/embed/compute.js";
 import { EMBEDDING_DIM, type Embedder } from "../../src/embed/model.js";
 
 /**
- * Replicated embedding events (Spec 11.2.1, RP-16, RP-17; the synced-vector half of RP-AC-6,
+ * Replicated embedding events (Spec 11.2.1, RP-16, RP-17; the synced-vector part of RP-AC-6,
  * #227): a node that never computes a vector still materializes the ones a computing peer sends,
  * whatever order the events arrive in, and a vector for a superseded revision never replaces a
  * current one.
@@ -123,7 +123,7 @@ function siblingCount(db: Database.Database): number {
 }
 
 describe("sync: replicated embedding events (Spec 11.2.1, RP-16, RP-17, #227)", () => {
-  it("RP-AC-6 (partial, synced vectors): a non-computing node materializes a computing peer's vectors", async () => {
+  it("RP-AC-6 (synced vectors): a non-computing node materializes a computing peer's vectors", async () => {
     const scopeId = newId();
     const writer = makeNode(scopeId);
     const computing = makeNode(scopeId);
