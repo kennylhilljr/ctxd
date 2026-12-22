@@ -36,7 +36,9 @@ Timeline on issue 283: the analysis asked which option should define RP-AC-6 (20
 ## Decision
 > **H** · the owner writes it · Gate 2
 
-Pending.
+Pending. **Draft, awaiting the owner's approval:** ops wrote the paragraph below at the owner's request. It is not the decision until the owner approves it.
+
+Option A. To serve hybrid search, a node needs the embedding model cached locally, because it embeds each query itself. On a node without the cached model, search falls back to full text.
 
 ## Consequences
 > **A** · written by `architect`
