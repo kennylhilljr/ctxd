@@ -5,8 +5,8 @@
 | **Status** | Draft v7 |
 | **Date** | 2026-12-21 |
 | **Supersedes** | [v6](PRD-hooks-v6.md) |
-| **Parent** | [ctxd PRD v9](../PRD-v9.md) |
-| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Replication](PRD-replication-v10.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v4.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
+| **Parent** | [ctxd PRD v10](../PRD-v10.md) |
+| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Replication](PRD-replication-v10.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v5.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
 | **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 3.3, 8.1, 8.3, 8.4 and 9; detail in [LLD: Hooks](../../lld/LLD-hooks-v6.md), [LLD: MCP server](../../lld/LLD-mcp-server-v4.md) |
 | **Acceptance tests** | [Test plan v57](../../test/test-plan-v57.md), HK section |
 | **Parent requirements elaborated** | FR-7, FR-8, FR-9, FR-27, FR-50, FR-51; NFR-3, NFR-9, NFR-10 |
@@ -21,7 +21,7 @@ Earlier changes are listed in [v6](PRD-hooks-v6.md) and before. These correction
 - **R3 comes from SessionStart `compact` on both clients** (HK-2). Section 4 said Codex R3 came from PostCompact. Codex ignores a PostCompact hook's plain stdout, so PostCompact cannot add model context; after compaction Codex fires SessionStart with `source: "compact"`, as Claude Code does. ctxd installs no PostCompact hook. Section 7's Codex table now maps PreCompact to W2 only.
 - **Codex hook timeouts** (HK-14). Section 7 said Codex runs hooks with about 1 second by default, at most 3 seconds, and runs `async` hooks synchronously. That holds only for SessionEnd. Codex defaults every other command hook to 600 seconds, and skips an `async` hook outside SessionEnd. The 3 seconds is ctxd's own budget, set on every Codex hook.
 - **HQ-1 and HQ-2 resolved**, by Spec v11 section 16 items 1 and 2.
-- **Links.** The header points to PRD v9, Spec v12, hooks LLD v6, MCP server LLD v4 and test plan v57; sibling links point to current versions.
+- **Links.** The header points to PRD v10, Spec v12, hooks LLD v6, MCP server LLD v4 and test plan v57; sibling links point to current versions.
 
 ## 1. Purpose
 
