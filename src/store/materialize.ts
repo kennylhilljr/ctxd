@@ -389,6 +389,14 @@ export interface ApplyEventOptions {
    * its throwaway database has no signals to keep.
    */
   skipSignals?: boolean;
+  /**
+   * Collect the scope instead of refreshing it now (#270): `syncSignalsForScope` recomputes a whole
+   * scope from current state, so refreshing once after a batch gives the same rows as refreshing
+   * after every event in it. The caller owns the set, uses it for one database only, and must
+   * refresh every collected scope before the transaction that applied the events commits.
+   * Ignored when `skipSignals` is set.
+   */
+  signalScopes?: Set<string>;
 }
 
 /** Event parts that can change a scope's signals: entries' status/significance, relations, flags and purge. Claim, embedding and acl events cannot. */
@@ -398,7 +406,9 @@ function affectsSignals(e: EventForMaterialize): boolean {
 
 /** Spec 11.4: "the `signals` table is materialized during apply, so every node derives the same rows from the same events." */
 function refreshSignals(db: Database.Database, e: EventForMaterialize, opts: ApplyEventOptions): void {
-  if (!opts.skipSignals && affectsSignals(e)) syncSignalsForScope(db, e.scopeId);
+  if (opts.skipSignals || !affectsSignals(e)) return;
+  if (opts.signalScopes) opts.signalScopes.add(e.scopeId);
+  else syncSignalsForScope(db, e.scopeId);
 }
 
 /**

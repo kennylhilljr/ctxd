@@ -8,7 +8,7 @@
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
 | **Implements** | [PRD v9](../prd/PRD-v9.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v11](SPEC-v11.md) |
-| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v51](../test/test-plan-v51.md) |
+| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v52](../test/test-plan-v52.md) |
 
 ## Changes in v12
 
@@ -32,7 +32,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v4.md) (3.3 scope resolution and bypass) |
 | 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v3.md) |
 | 6, 6.1 | Write path, sanitization pipeline | [LLD: Write path](../lld/LLD-write-path-v1.md) |
-| 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v13.md) |
+| 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v14.md) |
 | 7.5 | Claims and write intent | [LLD: Claims](../lld/LLD-claims-v2.md) |
 | 7.6 | Cleanup operations: flag, quarantine, revert, rollback, purge, tidy | [LLD: Context hygiene](../lld/LLD-context-hygiene-v2.md) |
 | 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v4.md) |
@@ -43,7 +43,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v2.md) |
 | 12 | Operations, mirror and import, native skill sync | [LLD: Operations](../lld/LLD-operations-v7.md); procedures in [runbooks](../runbooks/) |
 | 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v8.md) |
-| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v51.md) |
+| 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v52.md) |
 | 15, 16 | Repository layout, open issues | This document |
 | 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v3.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v2.md) |
 
@@ -53,21 +53,21 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 
 | Component PRD | Spec sections | LLD and contracts |
 |---|---|---|
-| [Feature flags](../prd/components/PRD-feature-flags-v4.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v3.md), [LLD: Replication](../lld/LLD-replication-v13.md) |
+| [Feature flags](../prd/components/PRD-feature-flags-v4.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v3.md), [LLD: Replication](../lld/LLD-replication-v14.md) |
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v3.md), [LLD: MCP server](../lld/LLD-mcp-server-v4.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v3.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v2.md) |
 | [Hooks and agent lifecycle](../prd/components/PRD-hooks-v6.md) | 3.3 (scope resolution), 8.1, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v4.md), [LLD: MCP server](../lld/LLD-mcp-server-v4.md) (8.1) |
 | [Claims and write intent](../prd/components/PRD-claims-v4.md) | 4 (`leases`, `claim_overlaps`, `sessions`), 7.4, 7.5, 8.2 (`context_claim`) | [LLD: Claims](../lld/LLD-claims-v2.md) |
-| [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v3.md), [LLD: Operations](../lld/LLD-operations-v7.md), [LLD: Replication](../lld/LLD-replication-v13.md) |
-| [Replication and offline work](../prd/components/PRD-replication-v9.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v13.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
+| [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v3.md), [LLD: Operations](../lld/LLD-operations-v7.md), [LLD: Replication](../lld/LLD-replication-v14.md) |
+| [Replication and offline work](../prd/components/PRD-replication-v9.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v14.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
 | [Briefs and search](../prd/components/PRD-briefs-search-v5.md) | 8.2 (`context_brief`, `context_search`, `context_get`), 8.5, 11 | [LLD: Briefs and search](../lld/LLD-briefs-search-v2.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Operations](../lld/LLD-operations-v7.md) |
 | [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Operations](../lld/LLD-operations-v7.md) |
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v2.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
 | [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v3.md), [Contract: CLI reference](../contracts/cli-reference-v8.md) |
 
-Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v51.md).
+Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v52.md).
 
 Items marked **(verify)** depend on third-party behavior that must be confirmed against current client documentation during implementation. Section 16 records the ones confirmed so far; a **(verify)** note left in an LLD whose fact section 16 resolves is superseded by that resolution until the LLD's next version.
 
@@ -144,7 +144,7 @@ Every write, from MCP, a hook or the CLI, goes through one function: authenticat
 
 Pull-based, per-origin event replication over the sync listener, exposed to the tailnet only; per-part apply with conflict policies by part and kind; convergence is a tested property. Detail:
 
-- 7.1 to 7.4 and 7.7 (protocol, policy filter, apply, conflict policies, signed events): [LLD: Replication](../lld/LLD-replication-v13.md)
+- 7.1 to 7.4 and 7.7 (protocol, policy filter, apply, conflict policies, signed events): [LLD: Replication](../lld/LLD-replication-v14.md)
 - 7.5 (claims and write intent): [LLD: Claims](../lld/LLD-claims-v2.md)
 - 7.6 (flag, quarantine, revert, release, rollback, purge, review-by and tidy): [LLD: Context hygiene](../lld/LLD-context-hygiene-v2.md)
 
@@ -216,7 +216,7 @@ Detail: [Contract: CLI reference](../contracts/cli-reference-v8.md).
 | Purge | Content gone from entries, events, FTS and vectors; late-arriving events for a purged entry are stripped on receipt; fingerprint blocks reinsertion; sync cursors unaffected; a rebuild after a purge reconstructs the same stub row from the purge event's own payload, in any replay order (property test over random event sequences including a purge) | vitest, fast-check (sync properties include purges) |
 | Paths | Slug rules table (Unicode, punctuation, empty titles, length cut); path format and parse round trip for every kind (property test); `..` and unknown folders rejected; unreadable scopes resolve to `NOT_FOUND`, never `SCOPE_FORBIDDEN`; collisions resolve to a listing | vitest, fast-check |
 | Skills | SKILL.md validation (name rule, name equals title, description length, extra keys kept); proposed skills invisible to other agents in search, get, lookup, listings, catalogs and sync; review rules naming `skill` or `preference` refused; name clash picks the earliest and lists the rest; sync never overwrites a folder it did not write or a locally edited file, strips `allowed-tools`, and removes flagged skills | vitest |
-| Journal and signals | Significance only on journal; immutability; signals open and close per 11.4, identically on every node after random delivery order; proposed `resolved` links do not close; cross-scope `resolved` links never close a signal; digest idempotent per week and written only by the digest node | vitest, fast-check |
+| Journal and signals | Significance only on journal; immutability; signals open and close per 11.4, identically on every node after random delivery order; proposed `resolved` links do not close; cross-scope `resolved` links never close a signal; digest idempotent per week and written only by the digest node; a pull or write refreshes each touched scope once, with the same rows as per-event apply (#270) | vitest, fast-check, `npm run bench:signals` |
 | Importance | Each part bounded to 0..1; monotonic in links, recency and use; table weights; `--why` output matches the score | vitest, fast-check |
 | Aliases and errors | Every alias maps to a valid enum value; canonical values map to themselves; free text untouched; `coerced` reported; every error code has a hint and a retryable flag | vitest |
 | Mirror | Edit applies with matching rev; stale rev writes a conflict file; deletions become archive requests; own writes do not loop; sealed pools never written | vitest |
@@ -227,7 +227,7 @@ Detail: [Contract: CLI reference](../contracts/cli-reference-v8.md).
 | Search quality | Fixed benchmark: hybrid stays within 0.03 of its recorded MRR, nDCG and recall baseline and beats keyword-only on paraphrase queries (W6) | vitest, `npm run bench:search` |
 | End to end | Two real servers on different ports; Claude Code and Codex smoke scripts (manual, per release) | scripts |
 
-Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v51.md).
+Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v52.md).
 
 ## 15. Repository layout
 

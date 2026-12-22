@@ -9,6 +9,7 @@ import { verifySigningCutoff, type SigningCutoff } from "../security/event-signa
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { decryptSealed, encryptSealed, type CiphertextEnvelope } from "../sealed/crypto.js";
 import type { SealedPoolStore } from "../sealed/store.js";
+import { syncSignalsForScope } from "../journal/sync.js";
 
 /** POST /v1/pull's request and response bodies (Spec v8 7.1). */
 export interface PullRequest {
@@ -130,6 +131,14 @@ export function isEnvironmentalFailure(err: unknown): boolean {
  * idempotently and persisting `through` into `sync_state` after every page (not just at the
  * end), so a crash mid-pull resumes from the last completed page rather than from scratch.
  *
+ * Each page's main-database work (adopting the signing cutoff, applying its events, refreshing
+ * signals, storing `through`) is one transaction, and so is the opening retry pass (#270). Events
+ * collect the scopes whose signals they change, and each collected scope is recomputed once before
+ * the commit, instead of once per event: a full-scope recompute per event made a large pull cost
+ * events times entries. A failure in that refresh rolls the page back, watermark included. No
+ * transaction is held across a fetch. Sealed items apply in their pool's own database and keep
+ * refreshing per event there.
+ *
  * An event that fails to apply (bad signature, a peer-binding refusal, a validation in
  * `applyEvent`, a sealed envelope that won't decrypt) is recorded in `sync_rejections` with its
  * reason and the item as received, and the pull moves on, so one bad event cannot stall
@@ -168,11 +177,11 @@ export async function pullFromPeer(
     else if (result.outcome === "deferred") tally.deferred++;
   };
   /** Apply one item; on a refusal, record it and return false. Environmental failures propagate. */
-  const attempt = (incoming: IncomingItem): boolean => {
+  const attempt = (incoming: IncomingItem, signalScopes: Set<string>): boolean => {
     let event: WireEvent | undefined;
     try {
       event = decodeIncoming(incoming, sealedKeys);
-      count(applyDecoded(db, peer.name, binding, incoming, event, sealedStore));
+      count(applyDecoded(db, peer.name, binding, incoming, event, signalScopes, sealedStore));
       // A purge applied inside a sealed pool can't reach this table in the main database itself.
       if (event.op === "purge") db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(event.entryId);
       return true;
@@ -185,19 +194,28 @@ export async function pullFromPeer(
   };
 
   /** Retry these recorded rejections of this peer, deleting each row whose item now applies; returns how many applied. */
-  const retry = (rows: { event_id: string; raw: string }[]): number => {
+  const retry = (rows: { event_id: string; raw: string }[], signalScopes: Set<string>): number => {
     let healed = 0;
     for (const row of rows) {
-      if (attempt(JSON.parse(row.raw) as IncomingItem)) {
+      if (attempt(JSON.parse(row.raw) as IncomingItem, signalScopes)) {
         db.prepare("DELETE FROM sync_rejections WHERE peer_node = ? AND event_id = ?").run(peer.name, row.event_id);
         healed++;
       }
     }
     return healed;
   };
-  retry(db.prepare(
+  /** Run one batch of main-database work in a transaction, refreshing each scope it collected once before the commit (#270). */
+  const inBatch = (work: (signalScopes: Set<string>) => void): void => {
+    db.transaction(() => {
+      const signalScopes = new Set<string>();
+      work(signalScopes);
+      for (const scopeId of signalScopes) syncSignalsForScope(db, scopeId);
+    })();
+  };
+
+  inBatch((signalScopes) => retry(db.prepare(
     "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL ORDER BY origin_node, origin_seq, event_id",
-  ).all(peer.name) as { event_id: string; raw: string }[]);
+  ).all(peer.name) as { event_id: string; raw: string }[], signalScopes));
 
   /**
    * Adopt the bound peer's signed signature cutoff (#113) for this pull: its own unsigned events
@@ -206,7 +224,7 @@ export async function pullFromPeer(
    * refused by an earlier pull, or by an earlier version, heals now. Each was already counted as
    * rejected this pull by the retry above, so the ones that apply come back out of the tally.
    */
-  const adoptSigningCutoff = (signing: unknown): void => {
+  const adoptSigningCutoff = (signing: unknown, signalScopes: Set<string>): void => {
     if (binding.signedCutoff !== null) return;
     const cutoff = adoptedCutoff(db, binding, signing);
     if (cutoff === null) return;
@@ -215,7 +233,7 @@ export async function pullFromPeer(
       "SELECT event_id, raw FROM sync_rejections WHERE peer_node = ? AND raw IS NOT NULL AND origin_node = ? AND origin_seq < ? ORDER BY origin_seq, event_id",
     ).all(peer.name, binding.nodeId, cutoff) as { event_id: string; raw: string }[];
     const rejected = tally.rejected;
-    tally.rejected = rejected - retry(rows);
+    tally.rejected = rejected - retry(rows, signalScopes);
   };
 
   let more = true;
@@ -229,9 +247,11 @@ export async function pullFromPeer(
     if (!res.ok) throw new Error(`pull from ${peer.name} failed: HTTP ${res.status}`);
     const body = (await res.json()) as PullResponse;
 
-    adoptSigningCutoff(body.signing);
-    for (const incoming of body.events) attempt(incoming);
-    storeThrough(db, peer.name, body.through);
+    inBatch((signalScopes) => {
+      adoptSigningCutoff(body.signing, signalScopes);
+      for (const incoming of body.events) attempt(incoming, signalScopes);
+      storeThrough(db, peer.name, body.through);
+    });
     Object.assign(vector, body.through);
     lastThrough = body.through;
     more = body.more;
@@ -260,17 +280,22 @@ function applyDecoded(
   binding: PeerBinding,
   incoming: IncomingItem,
   event: WireEvent,
+  signalScopes: Set<string>,
   sealedStore?: SealedPoolStore,
 ): ApplyResult {
   // The binding is checked against the main database's pinned keys; a sealed pool's database gets a
   // fresh copy of node_keys each time it is opened (SealedPoolStore.withPool), so it verifies alike.
-  const apply = (target: Database.Database) => {
-    assertPeerMayDeliver(db, peerName, binding, event, target);
-    return applyEvent(target, event);
-  };
-  if (!isSealedItem(incoming)) return apply(db);
+  const check = (target: Database.Database) => assertPeerMayDeliver(db, peerName, binding, event, target);
+  if (!isSealedItem(incoming)) {
+    check(db);
+    return applyEvent(db, event, { signalScopes });
+  }
   if (!sealedStore) throw new Error(`sealed event ${incoming.event_id} has no attached-store router`);
-  return sealedStore.withPool(incoming.pool_id, apply);
+  // A pool's database commits on its own, outside the page's main-database batch, so its events refresh per event.
+  return sealedStore.withPool(incoming.pool_id, (target) => {
+    check(target);
+    return applyEvent(target, event);
+  });
 }
 
 /** Main databases whose pre-#227 pending embeddings this process already retried; a sealed pool retries its own on unlock (SealedPoolStore.unlock). */
