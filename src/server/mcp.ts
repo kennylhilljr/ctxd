@@ -20,6 +20,7 @@ import { nowIso } from "../core/time.js";
 import { resolveBearerAuth } from "./auth.js";
 import type { RequestContext } from "./context.js";
 import type { SealedPoolStore } from "../sealed/store.js";
+import type { AccessLevel } from "../core/kinds.js";
 import { accessLevel, atLeast } from "../access/level.js";
 import { loadAccessSnapshot, loadClient, loadScopeByName } from "../store/snapshot.js";
 import { parseRef } from "../model/refs.js";
@@ -215,7 +216,7 @@ async function handleToolCall(ctx: RequestContext, toolName: string, rawArgs: Re
       const scope = loadScopeByName(ctx.db, routedScope);
       if (scope) {
         const client = loadClient(ctx.db, ctx.clientId);
-        const required = toolName === "context_brief" || toolName === "context_search" || toolName === "context_get" || toolName === "context_flag" ? "read" : "write";
+        const required = requiredLevelFor(toolName, validated);
         if (!client || !atLeast(accessLevel(client, scope, loadAccessSnapshot(ctx.db), Date.now(), ctx.assumedPools), required)) {
           // Denied before dispatch, so the handler (which records its own denials) never runs: record it here (PA-AC-1).
           if (AUDITED_DENIALS.has(toolName)) recordAccessDenied(ctx.db, ctx.clientId, scope.id, toolName);
@@ -235,6 +236,25 @@ async function handleToolCall(ctx: RequestContext, toolName: string, rawArgs: Re
   const truncated = Boolean((result as { truncated?: boolean } | undefined)?.truncated);
   recordMetrics(ctx, toolName, scopeId, text, truncated);
   return { content: [{ type: "text", text }] };
+}
+
+/**
+ * The level the sealed-store pre-dispatch check requires: the same threshold the tool's handler
+ * applies (context_claim: list at read, claim and release at propose; src/store/claim.ts). Every
+ * other tool needs write.
+ */
+function requiredLevelFor(toolName: string, input: Record<string, unknown>): AccessLevel {
+  switch (toolName) {
+    case "context_brief":
+    case "context_search":
+    case "context_get":
+    case "context_flag":
+      return "read";
+    case "context_claim":
+      return input.action === "list" ? "read" : "propose";
+    default:
+      return "write";
+  }
 }
 
 /** Tools whose access denials are recorded as rejections (PA-AC-1); context_write records its own. */

@@ -122,4 +122,10 @@ describe("test plan traceability", () => {
     const line = sections.split("\n").find((l) => l.startsWith("| FS-AC-1 |"));
     expect(line).toContain("on an empty _me lists the five canonical folders");
   });
+
+  it("cites the sealed-store claim pre-check test under PA-AC-1 (#272)", () => {
+    const line = sections.split("\n").find((l) => l.startsWith("| PA-AC-1 |"));
+    expect(line).toMatch(/\(\.\.\/\.\.\/test\/unit\/mcp-claim-precheck\.test\.ts#L\d+\)/);
+    expect(read("test/unit/mcp-claim-precheck.test.ts")).toMatch(/\bPA-AC-1\b/);
+  });
 });
