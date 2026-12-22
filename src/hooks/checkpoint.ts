@@ -3,7 +3,7 @@
  * the hooks (src/hooks/writeMoments.ts), read by claim release to derive `changed_files` from
  * the latest checkpoint (SPEC 7.5.4).
  */
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readStateFile } from "./stateFile.js";
 
 export interface Checkpoint {
@@ -15,9 +15,24 @@ export interface Checkpoint {
   lastAssistantMessageExcerpt: string | null;
 }
 
-/** `<dataDir>/sessions/<client>-<session id><suffix>`, the hook state file naming (SPEC 9.8). */
+/**
+ * The shared rule for any hook session id or session ref used in a file name under
+ * `<dataDir>/sessions`: non-empty, no path separator or NUL, no leading dot. The client's session
+ * id is untrusted hook input.
+ */
+export function isSafeSessionRef(value: string): boolean {
+  return value.length > 0 && !/[/\\\0]/.test(value) && !value.startsWith(".");
+}
+
+/**
+ * `<dataDir>/sessions/<client>-<session id><suffix>`, the hook state file naming (SPEC 9.8).
+ * Throws on a session ref that could name a path outside the sessions directory.
+ */
 export function sessionStatePath(dataDir: string, sessionRef: string, suffix: string): string {
-  return join(dataDir, "sessions", `${sessionRef.replace(":", "-")}${suffix}`);
+  if (!isSafeSessionRef(sessionRef)) throw new Error("unsafe session ref");
+  const path = join(dataDir, "sessions", `${sessionRef.replace(":", "-")}${suffix}`);
+  if (dirname(resolve(path)) !== resolve(dataDir, "sessions")) throw new Error("unsafe session ref");
+  return path;
 }
 
 export function checkpointPath(dataDir: string, sessionRef: string): string {
@@ -31,7 +46,7 @@ export function checkpointPath(dataDir: string, sessionRef: string): string {
  * one with `changedFiles: null` (git status failed when it was written).
  */
 export function readCheckpoint(dataDir: string, sessionRef: string): (Checkpoint & { changedFiles: string[] }) | undefined {
-  if (!sessionRef || /[/\\\0]/.test(sessionRef) || sessionRef.startsWith(".")) return undefined;
+  if (!isSafeSessionRef(sessionRef)) return undefined;
   try {
     const value = readStateFile<Partial<Checkpoint>>(checkpointPath(dataDir, sessionRef));
     if (!value || typeof value.at !== "string" || !Array.isArray(value.changedFiles)) return undefined;

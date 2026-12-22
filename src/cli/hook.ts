@@ -18,6 +18,7 @@ import { resolveConfigPath, resolveDataDir } from "./common.js";
 import { loadConfig, type CtxdConfig } from "../config/config.js";
 import { isFlagOn, resolveFlags } from "../config/flags.js";
 import { openDatabase } from "../store/db.js";
+import { isSafeSessionRef } from "../hooks/checkpoint.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent, type HookAdapter } from "../hooks/adapters.js";
 import { isBypassed, resolveScope } from "../hooks/scope.js";
 import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
@@ -121,6 +122,9 @@ export async function dispatchWithDb(
 
   const sessionId = String(input[adapter.fields.sessionId] ?? "");
   if (!sessionId) return undefined;
+  // The session id comes from hook stdin and ends up in file names under <dataDir>/sessions, so an
+  // id that could leave that directory is dropped here, before the session upsert and any handler.
+  if (!isSafeSessionRef(sessionId)) return undefined;
   const sessionRef = `${clientName}:${sessionId}`;
   const cwd = String(input[adapter.fields.cwd] ?? processCwd);
 

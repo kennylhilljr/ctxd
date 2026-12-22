@@ -14,6 +14,7 @@ import { findRefs, formatRef } from "../model/refs.js";
 import type { HookContext } from "../cli/hook.js";
 import { closeSync, fsyncSync, openSync, renameSync, writeSync } from "node:fs";
 import { readStateFile, withLock } from "./stateFile.js";
+import { isSafeSessionRef } from "./checkpoint.js";
 
 /** Oldest references are dropped past this many, so the file stays small however long the session runs. */
 export const MAX_RECORDED_REFS = 200;
@@ -32,11 +33,11 @@ export interface SourcesState {
 
 /**
  * The session's sources file, or undefined when the session reference could escape
- * `<data>/sessions` (a path separator, NUL, or a leading dot, the same rule as `readCheckpoint`).
+ * `<data>/sessions` (a path separator, NUL or a leading dot; see `isSafeSessionRef`).
  * The client's session id is untrusted hook input.
  */
 export function sourcesFilePath(dataDir: string, sessionRef: string): string | undefined {
-  if (!sessionRef || /[/\\\0]/.test(sessionRef) || sessionRef.startsWith(".")) return undefined;
+  if (!isSafeSessionRef(sessionRef)) return undefined;
   const dir = resolve(dataDir, "sessions");
   const path = resolve(dir, `${sessionRef.replace(":", "-")}.sources.json`);
   return dirname(path) === dir ? path : undefined;
