@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../src/core/ids.js";
 import { syncSignalsForScope } from "../../src/journal/sync.js";
