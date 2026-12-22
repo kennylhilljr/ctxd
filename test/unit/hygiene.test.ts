@@ -13,6 +13,10 @@ import { handleClaim, type ClaimInput } from "../../src/store/claim.js";
 import { openQuarantine, releaseBatch, revertBatch, showBatch } from "../../src/store/hygiene.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
+import { buildReviewReport } from "../../src/store/review.js";
+import { applyEvent as applySynced, type WireEvent } from "../../src/sync/apply.js";
+import { encodeHlc } from "../../src/core/hlc.js";
+import { makeRev, revVersion } from "../../src/core/ids.js";
 
 function freshDb(): Database.Database {
   const path = join(mkdtempSync(join(tmpdir(), "ctxd-hygiene-")), "ctxd.db");
@@ -355,5 +359,103 @@ describe("ctxd rebuild replays quarantine/revert/release events (AGENTS.md: sync
       ),
       { numRuns: 25 },
     );
+  });
+});
+
+/**
+ * #253 (RP-AC-5, HY-AC for quarantine/release/revert): a quarantine that loses a concurrent status
+ * conflict keeps its batch-level effects on the node that opened it. Only the entry's status
+ * follows the winner; batch_members (local bookkeeping, ADR 0002) and the claim suspend event stay,
+ * the loser shows up in review as auto-resolved, and release/revert still finish the batch.
+ */
+describe("a quarantine that loses a status conflict (#253)", () => {
+  /** A human on another node archives the entry concurrently with the quarantine (same parent), with a later HLC; human precedence ties, so the later HLC wins. */
+  function remoteHumanArchive(f: Fixture, entryId: string, parentRev: string): WireEvent {
+    const eventId = newId();
+    const scopeId = (f.db.prepare("SELECT scope_id FROM entries WHERE entry_id = ?").get(entryId) as { scope_id: string }).scope_id;
+    return {
+      eventId,
+      originNode: newId(),
+      originSeq: 1,
+      hlc: encodeHlc({ physical: f.time.current + 60_000, counter: 0, node: newId() }),
+      scopeId,
+      entryId,
+      op: "status",
+      part: "status",
+      parentRevs: [parentRev],
+      rev: makeRev(revVersion(parentRev) + 1, eventId),
+      clientId: newId(),
+      sessionRef: null,
+      requestId: null,
+      requestHash: null,
+      payload: { status: "archived", closes_flags: [], author: "human" },
+      prev: { status: "active" },
+    };
+  }
+
+  function statusRev(f: Fixture, entryId: string): string {
+    return (f.db.prepare("SELECT status_rev FROM entries WHERE entry_id = ?").get(entryId) as { status_rev: string }).status_rev;
+  }
+
+  function suspendedAt(f: Fixture, taskId: string): string | null {
+    return (f.db.prepare("SELECT suspended_at FROM leases WHERE task_id = ?").get(taskId) as { suspended_at: string | null }).suspended_at;
+  }
+
+  it("RP-AC-5: keeps its batch member and claim suspension, lists the loser as auto-resolved, and release still resumes the claim", () => {
+    const f = setup();
+    const claimed = handleClaim(ctxFor(f, f.agentAId), claim({ scope: f.scopeName, action: "claim", title: "Task A", paths: ["src/a.ts"] })) as { lease: { task_id: string } };
+    const note = writeNote(f, f.agentAId, "v1");
+    const parent = statusRev(f, note.id);
+    const q = openQuarantine(ctxFor(f, f.humanId), { client: "agent-a" });
+    const quarantineEvent = f.db.prepare("SELECT event_id FROM events WHERE entry_id = ? AND op = 'quarantine'").get(note.id) as { event_id: string };
+
+    applySynced(f.db, remoteHumanArchive(f, note.id, parent));
+
+    expect(entryRow(f, note.id).status).toBe("archived");
+    expect(f.db.prepare("SELECT reason FROM entry_siblings WHERE entry_id = ? AND event_id = ?").get(note.id, quarantineEvent.event_id)).toEqual({ reason: "lww" });
+    expect(f.db.prepare("SELECT outcome FROM batch_members WHERE batch_id = ? AND entry_id = ?").get(q.batch_id, note.id)).toEqual({ outcome: null });
+    expect(suspendedAt(f, claimed.lease.task_id)).not.toBeNull();
+    expect(buildReviewReport(f.db).auto_resolved.length).toBeGreaterThan(0);
+
+    const released = releaseBatch(ctxFor(f, f.humanId), q.batch_id);
+    expect(released.state).toBe("released");
+    expect(suspendedAt(f, claimed.lease.task_id)).toBeNull();
+    expect(entryRow(f, note.id).status).toBe("archived"); // nothing to unquarantine: the entry follows the winner
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE entry_id = ? AND op = 'unquarantine'").get(note.id)).toEqual({ n: 0 });
+
+    const state = JSON.stringify([entryRow(f, note.id), f.db.prepare("SELECT suspended_at FROM leases").all()]);
+    rebuild(f.db);
+    expect(JSON.stringify([entryRow(f, note.id), f.db.prepare("SELECT suspended_at FROM leases").all()])).toBe(state);
+  });
+
+  it("RP-AC-5: revert still finishes the batch and releases the suspended claim after the loss", () => {
+    const f = setup();
+    const claimed = handleClaim(ctxFor(f, f.agentAId), claim({ scope: f.scopeName, action: "claim", title: "Task A", paths: ["src/a.ts"] })) as { lease: { task_id: string } };
+    const note = writeNote(f, f.agentAId, "v1");
+    const parent = statusRev(f, note.id);
+    const q = openQuarantine(ctxFor(f, f.humanId), { client: "agent-a" });
+    applySynced(f.db, remoteHumanArchive(f, note.id, parent));
+
+    const reverted = revertBatch(ctxFor(f, f.humanId), q.batch_id);
+    expect(reverted.members).toContainEqual({ entry_id: note.id, outcome: "reverted" });
+    expect(reverted.members.every((m) => m.outcome !== null)).toBe(true);
+    expect((f.db.prepare("SELECT state FROM leases WHERE task_id = ?").get(claimed.lease.task_id) as { state: string }).state).not.toBe("active");
+  });
+
+  it("RP-AC-5: in a batch with several members, claims resume once, when every member has a local outcome, whatever won each status conflict", () => {
+    const f = setup();
+    const claimed = handleClaim(ctxFor(f, f.agentAId), claim({ scope: f.scopeName, action: "claim", title: "Task A", paths: ["src/a.ts"] })) as { lease: { task_id: string } };
+    const lost = writeNote(f, f.agentAId, "v1");
+    const kept = writeNote(f, f.agentAId, "v2");
+    const parent = statusRev(f, lost.id);
+    const q = openQuarantine(ctxFor(f, f.humanId), { client: "agent-a" });
+    applySynced(f.db, remoteHumanArchive(f, lost.id, parent));
+
+    releaseBatch(ctxFor(f, f.humanId), q.batch_id, lost.id);
+    expect(suspendedAt(f, claimed.lease.task_id)).not.toBeNull(); // other members still open
+    releaseBatch(ctxFor(f, f.humanId), q.batch_id);
+    expect(suspendedAt(f, claimed.lease.task_id)).toBeNull();
+    expect(entryRow(f, kept.id).status).toBe("active");
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE entry_id = ? AND op = 'resume'").get(claimed.lease.task_id)).toEqual({ n: 1 });
   });
 });

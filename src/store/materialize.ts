@@ -10,6 +10,7 @@ import { EMBEDDING_DIM, FULL_MODEL_ID } from "../embed/model.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
 import { syncSignalsForScope } from "../journal/sync.js";
+import { recomputeFlagClosures, revChain, statusDelta, statusStateAt } from "./status-history.js";
 
 /**
  * Turns one already-appended event into its effect on `entries` and `relations` (SPEC v6
@@ -192,8 +193,51 @@ function applyStatusEvent(db: Database.Database, e: Pick<EventForMaterialize, "e
     e.hlc,
     e.entryId,
   );
-  // "...supersede, archive and purge also close open flags with that action as the resolution" (SPEC 7.6.1).
-  if (p.status === "superseded" || p.status === "archived") closeOpenFlags(db, e.entryId, p.status === "superseded" ? "supersede" : "archive");
+  // "...supersede, archive and purge also close open flags with that action as the resolution"
+  // (SPEC 7.6.1): derived after every apply by `recomputeFlagClosures` (status-history.ts), not here.
+}
+
+/**
+ * Ops that move status_rev, so Spec 7.4's status rule decides between two concurrent ones (#253).
+ * `delete` is a content-part event (7.6.3's revert tombstone) but changes only the status part, and
+ * its writer records the status_rev it read as its parent.
+ */
+function movesStatusRev(e: Pick<EventForMaterialize, "op" | "part">): boolean {
+  if (e.part === "content") return e.op === "delete";
+  return e.part === "status" && (e.op === "status" || e.op === "flag" || e.op === "unflag" || e.op === "resolve" || e.op === "quarantine" || e.op === "unquarantine");
+}
+
+/** A flag row is keyed by its flag event, so a replay or a second delivery path adds it once (SPEC 7.6.1). */
+function insertFlagRow(db: Database.Database, e: EventForMaterialize): void {
+  const p = e.payload as { flag_id: string; problem: string; reason: string };
+  db.prepare("INSERT OR IGNORE INTO flags (flag_id, entry_id, problem, reason, flagged_by, flagged_hlc, resolved) VALUES (?, ?, ?, ?, ?, ?, NULL)").run(
+    p.flag_id,
+    e.entryId,
+    p.problem,
+    p.reason,
+    e.clientId,
+    e.hlc,
+  );
+}
+
+/**
+ * A conflict winner's whole status part (Spec 7.4 decides per part, not per field; #253): the
+ * winner applied as a delta over the state at its own causal parent, never over a provisional
+ * winner it never saw. So a review_after-only event that wins carries its parent's status, and an
+ * unflag or unquarantine that wins restores the status_before its own history recorded. Falls back
+ * to the current-row handler only when this node cannot replay the parent chain.
+ */
+function applyStatusWinner(db: Database.Database, e: ReplicatedEvent, skipFts: boolean): void {
+  const parent = e.parentRevs.length === 1 ? statusStateAt(db, e.entryId, e.parentRevs[0]!) : undefined;
+  const state = parent && statusDelta(parent, e);
+  if (!state) {
+    applyEventCore(db, e, skipFts);
+    return;
+  }
+  db.prepare(
+    "UPDATE entries SET status = ?, status_before = ?, review_after = ?, approved_by = ?, approved_hlc = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?",
+  ).run(state.status, state.status_before, state.review_after, state.approved_by, state.approved_hlc, e.rev, e.hlc, e.entryId);
+  if (e.op === "flag") insertFlagRow(db, e);
 }
 
 /**
@@ -202,14 +246,50 @@ function applyStatusEvent(db: Database.Database, e: Pick<EventForMaterialize, "e
  * `clients` table: clients do not replicate, so a local lookup would make each node favor only its own human and
  * the nodes would never converge (#198). An event without the field (written before schema 29) is not human.
  */
-function applyStatusConflict(db: Database.Database, e: ReplicatedEvent, currentStatusRev: string): void {
-  const local = eventHoldingRev(db, e.entryId, currentStatusRev);
-  if (!local) return; // defensive: the rev this entry claims to hold has no recorded event; nothing safe to compare against
-  const incomingHuman = isHumanAuthored(e.payload);
-  const localHuman = isHumanAuthored(JSON.parse(local.payload));
-  const incomingWins = incomingHuman !== localHuman ? incomingHuman : compareHlc(e.hlc, local.hlc) > 0;
+function applyStatusConflict(db: Database.Database, e: ReplicatedEvent, currentStatusRev: string, skipFts: boolean): void {
+  if (e.op === "flag") {
+    // A flag row is additive whether or not the flag wins the status part (#253): losing decides
+    // only the entry's status, and an open `unsafe` flag keeps excluding the entry from search.
+    insertFlagRow(db, e);
+    // A flag written on an entry that was already flagged never moved status_rev on its own node
+    // (SPEC 7.6.1), so it has no status change to contend with.
+    const parent = e.parentRevs.length === 1 ? statusStateAt(db, e.entryId, e.parentRevs[0]!) : undefined;
+    if (parent?.status === "flagged") return;
+  }
+  const localChain = revChain(db, e.entryId, currentStatusRev);
+  const head = localChain[0];
+  if (!head) return; // defensive: the rev this entry claims to hold has no recorded event; nothing safe to compare against
 
-  resolveConflict(db, "status", e.entryId, "lww", incomingWins, currentStatusRev, local, e, () => applyStatusEvent(db, e));
+  // Fork choice (#253): the two branches are compared at their fork point, by the first event each
+  // took after it, so a fork is decided the same way whichever branch's events a node applied first
+  // and however many events either branch has since added. When the incoming branch wins, every
+  // local event after the fork is displaced and kept as a sibling, so both nodes keep the same
+  // losers. Without a common ancestor on record, the incoming event is compared with the head.
+  const incomingChain = e.parentRevs.length === 1 ? revChain(db, e.entryId, e.parentRevs[0]!) : [];
+  const incomingRevs = new Set(incomingChain.map((x) => x.rev));
+  const forkIdx = localChain.findIndex((x) => incomingRevs.has(x.rev));
+  let displaced: { rev: string; event_id: string }[] = [head];
+  let localSide: { hlc: string; payload: string } = head;
+  let incomingSide: { hlc: string; payload: Record<string, unknown> } = e;
+  if (forkIdx > 0) {
+    displaced = localChain.slice(0, forkIdx);
+    localSide = localChain[forkIdx - 1]!;
+    const forkRev = localChain[forkIdx]!.rev;
+    const j = incomingChain.findIndex((x) => x.rev === forkRev);
+    if (j > 0) incomingSide = { hlc: incomingChain[j - 1]!.hlc, payload: JSON.parse(incomingChain[j - 1]!.payload) as Record<string, unknown> };
+  }
+  const incomingHuman = isHumanAuthored(incomingSide.payload);
+  const localHuman = isHumanAuthored(JSON.parse(localSide.payload));
+  const incomingWins = incomingHuman !== localHuman ? incomingHuman : compareHlc(incomingSide.hlc, localSide.hlc) > 0;
+
+  // A losing quarantine keeps its batch-level records (batch_members, the claim suspend event):
+  // only the entry's status follows the winner, and the loser is kept as a sibling (#253).
+  if (incomingWins) {
+    for (const ev of displaced) recordSibling(db, e.entryId, "status", ev.rev, ev.event_id, "lww");
+    applyStatusWinner(db, e, skipFts);
+  } else {
+    recordSibling(db, e.entryId, "status", e.rev, e.eventId, "lww");
+  }
 }
 
 /**
@@ -231,12 +311,10 @@ function applyContentConflict(db: Database.Database, e: ReplicatedEvent, current
   const lww = LWW_CONTENT_KINDS.has(entry.kind);
   const reason = lww ? "lww" : "conflict";
 
+  // The winning edit's flag closures (SPEC 7.6.1) are derived after apply, from the winning
+  // content chain, by `recomputeFlagClosures`; a losing edit closes nothing.
   resolveConflict(db, "content", e.entryId, reason, incomingWins, currentContentRev, local, e, () => {
     mergeAndUpdateContent(db, e.entryId, entry, e.payload, e.rev, e.clientId, e.hlc, skipFts);
-    // "Edit... also close[s] open flags with that action as the resolution" (SPEC 7.6.1) applies
-    // here exactly as it does to an ordinary content update: the winning side's content did just
-    // change, whether or not this particular change also moved status to 'conflicted' below.
-    closeOpenFlags(db, e.entryId, "edit");
   });
 
   if (!lww) {
@@ -422,13 +500,20 @@ function refreshSignals(db: Database.Database, e: EventForMaterialize, opts: App
 export function applyEvent(db: Database.Database, e: EventForMaterialize, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
   applyEventCore(db, e, opts.skipFts ?? false);
+  deriveFlagClosures(db, e);
   refreshSignals(db, e, opts);
+}
+
+/** After any content or status event: flags open and close as the winning history says (SPEC 7.6.1, #253). Purge closes its flags itself. */
+function deriveFlagClosures(db: Database.Database, e: EventForMaterialize): void {
+  if (e.part === "content" || e.part === "status") recomputeFlagClosures(db, e.entryId);
 }
 
 /** Apply a possibly-concurrent event (Spec 7.3, 7.4): checks `parentRevs` against the current head for content/status/claim parts and resolves a genuine conflict before falling through to the same core every other event goes through. */
 export function applyReplicatedEvent(db: Database.Database, e: ReplicatedEvent, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
   applyReplicatedEventInner(db, e, opts.skipFts ?? false);
+  deriveFlagClosures(db, e);
   refreshSignals(db, e, opts);
 }
 
@@ -440,10 +525,14 @@ function applyReplicatedEventInner(db: Database.Database, e: ReplicatedEvent, sk
       applyContentConflict(db, e, current, skipFts);
       return;
     }
-  } else if (e.part === "status" && e.op === "status") {
+  } else if (movesStatusRev(e)) {
+    // Every op that moves status_rev gets the same check (#253). Only a status/status event with no
+    // stated parent is treated as concurrent, as before; the other ops gained the check here, and
+    // one of theirs without a parent predates recorded parents, so it applies as it always did.
     const current = currentRevFor(db, e.entryId, "status");
-    if (current !== undefined && !(e.parentRevs.length === 1 && e.parentRevs[0] === current)) {
-      applyStatusConflict(db, e, current);
+    const checked = e.op === "status" || e.parentRevs.length > 0;
+    if (checked && current !== undefined && !(e.parentRevs.length === 1 && e.parentRevs[0] === current)) {
+      applyStatusConflict(db, e, current, skipFts);
       return;
     }
   } else if (e.part === "claim" && e.op === "claim") {
@@ -554,8 +643,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       | undefined;
     if (!current) throw new Error(`materialize: update for missing entry ${e.entryId}`);
     mergeAndUpdateContent(db, e.entryId, current, e.payload, e.rev, e.clientId, e.hlc, skipFts);
-    // "Edit... also close[s] open flags with that action as the resolution" (SPEC 7.6.1).
-    closeOpenFlags(db, e.entryId, "edit");
+    // "Edit... also close[s] open flags with that action as the resolution" (SPEC 7.6.1): derived
+    // after apply by `recomputeFlagClosures`, from the flags this edit observed.
     return;
   }
 
@@ -579,15 +668,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
   }
 
   if (e.part === "status" && e.op === "flag") {
-    const p = e.payload as { flag_id: string; problem: string; reason: string };
-    db.prepare("INSERT INTO flags (flag_id, entry_id, problem, reason, flagged_by, flagged_hlc, resolved) VALUES (?, ?, ?, ?, ?, ?, NULL)").run(
-      p.flag_id,
-      e.entryId,
-      p.problem,
-      p.reason,
-      e.clientId,
-      e.hlc,
-    );
+    insertFlagRow(db, e);
     // "An entry already flagged gets an additional flag row; its status is unchanged" (SPEC 7.6.1):
     // only the first open flag moves status to 'flagged', preserving the original status_before.
     const current = db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(e.entryId) as { status: string };
@@ -632,7 +713,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       e.hlc,
       e.entryId,
     );
-    closeOpenFlags(db, e.entryId, "unflagged");
+    // Closes the flags this unflag observed: derived after apply by `recomputeFlagClosures`.
     return;
   }
 

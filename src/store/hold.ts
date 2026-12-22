@@ -29,6 +29,7 @@ import { requireHuman } from "./hygiene.js";
 import { requestHash } from "./idempotency.js";
 import { loadClientName, loadScopeById, loadScopeByName } from "./snapshot.js";
 import { applyEvent } from "./materialize.js";
+import { openFlagIds } from "./status-history.js";
 import { appendSideEvent, defaultReviewAfter, seqAllocator, type EventSpec, type WriteContext } from "./write.js";
 import { nextEventHlc } from "./hlc.js";
 
@@ -231,7 +232,8 @@ function setHeldStatus(ctx: WriteContext, allocSeq: () => number, held: HeldRow,
     part: "status",
     rev,
     parentRevs: [held.status_rev],
-    payload: { status },
+    // Archive closes the flags it saw open (SPEC 7.6.1, #253).
+    payload: status === "archived" ? { status, closes_flags: openFlagIds(ctx.db, held.entry_id) } : { status },
     prev: { status: held.status },
     eventId,
     hlc: nextEventHlc(ctx.db, ctx.clock),

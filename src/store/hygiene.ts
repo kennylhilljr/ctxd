@@ -8,6 +8,7 @@ import { timeWindow } from "../journal/time.js";
 import { canonicalJson } from "./idempotency.js";
 import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent, recordSibling } from "./materialize.js";
+import { openFlagIds } from "./status-history.js";
 import { loadClient, loadScopeByName } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
@@ -574,7 +575,8 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
           part: "content",
           rev,
           parentRevs: [current.content_rev],
-          payload: priorFields,
+          // A restoring edit closes the flags it saw open, like any edit (SPEC 7.6.1, #253).
+          payload: { ...priorFields, closes_flags: openFlagIds(db, member.entry_id) },
           prev: null,
           eventId,
           hlc,

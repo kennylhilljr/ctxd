@@ -8,6 +8,7 @@ import { parseRef } from "../model/refs.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent } from "./materialize.js";
+import { openFlagIds } from "./status-history.js";
 import { loadAccessSnapshot, loadClient, loadScopeById } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
@@ -134,12 +135,14 @@ export function unflagEntry(ctx: WriteContext, ref: string): UnflagResult {
   const nextOriginSeq = allocateOriginSeq(db, ctx.nodeId);
 
   db.transaction(() => {
+    // The flags this unflag saw open: once it is the final winner it closes these, never a concurrent flag (#253).
+    const payload = { closes_flags: openFlagIds(db, row.entry_id) };
     db.prepare(
       `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
        VALUES (?, ?, ?, ?, ?, ?, 'unflag', 'status', ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?)`,
-    ).run(eventId, ctx.nodeId, nextOriginSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "unflag", "status", {}), nowIso());
+    ).run(eventId, ctx.nodeId, nextOriginSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "unflag", "status", payload), nowIso());
     signStoredEvent(db, eventId, ctx.flags);
-    applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "unflag", part: "status", rev, clientId: ctx.clientId, hlc, payload: {}, prev: null });
+    applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "unflag", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev: null });
   })();
 
   const updated = db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(row.entry_id) as { status: string };

@@ -21,6 +21,7 @@ import { canonicalJson } from "./idempotency.js";
 import { authoredPayloadJson } from "./event-author.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { applyEvent } from "./materialize.js";
+import { openFlagIds } from "./status-history.js";
 import { loadClient } from "./snapshot.js";
 import { unflagEntry } from "./flag.js";
 import { entryColumns, entryImportance, hlcToMs, type EntryRow } from "../tools/support.js";
@@ -191,7 +192,9 @@ export function setEntryStatus(ctx: WriteContext, ref: string, newStatus: string
   const eventId = newId();
   const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
-  const payload = { status: newStatus };
+  // Archive and supersede close the flags they saw open (SPEC 7.6.1, #253).
+  const closes = newStatus === "archived" || newStatus === "superseded";
+  const payload = closes ? { status: newStatus, closes_flags: openFlagIds(db, row.entry_id) } : { status: newStatus };
   const prev = { status: row.status };
   const nextSeq = allocateOriginSeq(db, ctx.nodeId);
   db.transaction(() => {
