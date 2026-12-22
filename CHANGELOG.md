@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: secret and revision-conflict rejection rows record their detail ([#280](https://github.com/kennylhilljr/ctxd/issues/280))
+
+The write path LLD section 6 says a refused write's `rejections` row records the error code and the detector names or revision numbers. `reject()` stored the error's hint, which neither error sets, so `detail` was empty for every REDACTED_SECRET and REV_CONFLICT row. A REDACTED_SECRET row now records `detectors: <names>` (names only, never matched text) and a REV_CONFLICT row records `current_rev: <rev>`, on the direct path and on the held path. [Test plan v50](docs/test/test-plan-v50.md) KM-AC-4, TS-AC-1, TS-AC-2.
+
 ### Fix: a Codex hook exits within its 1 s cap with a stalled stdin or a hanging git ([#279](https://github.com/kennylhilljr/ctxd/issues/279))
 
 HK-6 caps a Codex hook at 1 second. A stdin that never ended kept `ctxd hook` running indefinitely, and a slow `git` ran up to 2 seconds per call because synchronous work cannot be cut short by the hook's deadline timer. The stdin read now gets only what is left of the cap (less a 150 ms exit reserve) and stdin is closed afterwards; a timed-out read skips dispatch. Git calls time out at the time left before the hook deadline and are killed with SIGKILL, and an unref'd backstop exits at the cap. New conformance tests drive the real CLI with a stalled stdin and a hanging git; [Test plan v49](docs/test/test-plan-v49.md) maps them under HK-AC-3.
