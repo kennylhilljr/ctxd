@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
@@ -327,5 +327,37 @@ describe("runSearch: hybrid search over vectors synced from a computing node (Sp
     fakeModelCache(serving.dataDir);
     const result = await runSearch(requestCtx(serving, SEMANTIC_SEARCH_ON), { scope: "notes", query: "ship", limit: 10, max_tokens: 4000, include_proposed: true }, fakeLoader);
     expect(result.results.map((r) => r.title)).not.toContain("Release runbook");
+  });
+});
+
+describe("runSearch: hybrid relevance (semantic_search on, cached model corrupt)", () => {
+  // One test on purpose: the warning is logged once per process, and no other test here reaches the failure path.
+  it("RP-17 (#321): falls back to full text when the cached model fails to load or embed, and warns once", async () => {
+    const f = setup();
+    fakeModelCache(f.dataDir);
+    const a = note(f, "Deploy guide", "How to deploy a new version of sample-app.");
+    embedNote(f, a, "Deploy guide", "How to deploy a new version of sample-app.");
+    const input = { scope: "notes", query: "deploy", limit: 10, max_tokens: 4000, include_proposed: true };
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const throwingLoader = async (): Promise<Embedder | null> => {
+        throw new Error("Protobuf parsing failed");
+      };
+      const loadFailed = await runSearch(requestCtx(f, SEMANTIC_SEARCH_ON), input, throwingLoader);
+      expect(loadFailed.results.map((r) => r.title)).toEqual(["Deploy guide"]);
+
+      const brokenEmbedLoader = async (): Promise<Embedder | null> => ({
+        embed: async () => {
+          throw new Error("onnx run failed");
+        },
+      });
+      const embedFailed = await runSearch(requestCtx(f, SEMANTIC_SEARCH_ON), input, brokenEmbedLoader);
+      expect(embedFailed.results.map((r) => r.title)).toEqual(["Deploy guide"]);
+
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(String(errSpy.mock.calls[0]?.[0])).toContain("full-text");
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

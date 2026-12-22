@@ -127,6 +127,8 @@ function escapeFtsQuery(query: string): string {
 
 const RRF_K = 60;
 const RRF_VEC_CANDIDATES = 200;
+/** Set once the cached model has failed to load or embed, so the full-text fallback warns once per process. */
+let embedderFailureLogged = false;
 
 /** Best-match-first rank (1-based) of each row with a bm25 value; rows with none (vector-only matches) are absent. */
 function ftsRanks(rows: readonly (EntryRow & { bm25?: number })[]): Map<string, number> {
@@ -137,8 +139,9 @@ function ftsRanks(rows: readonly (EntryRow & { bm25?: number })[]): Map<string, 
 /**
  * Hybrid relevance (SPEC v8 11.2's M5 note): FTS and vector results each ranked independently,
  * combined by reciprocal rank fusion rather than a weighted blend of raw scores, since bm25 and
- * cosine distance are incomparable scales. Returns null when semantic_search is off or the
- * model is not cached, so the caller falls back to the exact pre-M5 bm25-normalized relevance,
+ * cosine distance are incomparable scales. Returns null when semantic_search is off, the model
+ * is not cached, or the cached model fails to load or embed the query (RP-17: full-text fallback,
+ * never an error), so the caller falls back to the exact pre-M5 bm25-normalized relevance,
  * unchanged ("exactly as it does with semantic_search off"). May append vector-only matches (no
  * FTS keyword overlap -- the whole point of semantic search) to `rows`; the caller re-filters by
  * scope and kind, since the vec0 index behind vecSearch has no scope or kind awareness.
@@ -150,10 +153,22 @@ async function hybridRelevance(
   loadEmbedderFn: typeof loadEmbedder = loadEmbedder,
 ): Promise<Map<string, number> | null> {
   if (!isFlagOn(ctx.flags, "semantic_search") || !ctx.dataDir || !isModelCached(ctx.dataDir)) return null;
-  const embedder = await loadEmbedderFn(ctx.dataDir);
-  if (!embedder) return null;
-
-  const queryVector = await embedder.embed(query);
+  let queryVector: number[];
+  try {
+    const embedder = await loadEmbedderFn(ctx.dataDir);
+    if (!embedder) return null;
+    queryVector = await embedder.embed(query);
+  } catch (err) {
+    // RP-17: a corrupt or truncated cached model degrades to full text, never an error. stderr
+    // only: stdout carries the MCP stdio protocol.
+    if (!embedderFailureLogged) {
+      embedderFailureLogged = true;
+      console.error(
+        `ctxd search: the cached embedding model failed to load or embed the query (${err instanceof Error ? err.message : String(err)}); falling back to full-text search. Run "ctxd model fetch" to repair the cache.`,
+      );
+    }
+    return null;
+  }
   const vecMatches = vecSearch(ctx.db, queryVector, RRF_VEC_CANDIDATES, FULL_MODEL_ID);
   const vecRankByEntry = new Map(vecMatches.map((m) => [m.entryId, m.rank]));
 
