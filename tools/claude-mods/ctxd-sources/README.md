@@ -6,7 +6,7 @@ A Claude Code mod that prints the sources-used card (HK-20): one line under each
 ctxd · 6 entries · 2 decisions · 1 handoff · 1 status
 ```
 
-ctxd's own hooks record the references; this mod only asks `ctxd sources-card` for the turn's line at `turn.complete` and prints it under the answer. It never blocks or changes a tool call, a prompt or an answer. Details: [LLD: Hooks v2](../../../docs/lld/LLD-hooks-v2.md) section 9.11.
+ctxd's own hooks record the references; this mod only asks `ctxd sources-card` for the turn's line at `turn.complete` and prints it under the answer. It never blocks or changes a tool call, a prompt or an answer. Details: [LLD: Hooks v6](../../../docs/lld/LLD-hooks-v6.md) section 9.11.
 
 ## What counts
 

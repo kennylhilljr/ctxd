@@ -1,5 +1,5 @@
 /**
- * `ctxd sources-card --session <id> [--client claude-code] [--since <ms>]` (HK-20, LLD: Hooks v2
+ * `ctxd sources-card --session <id> [--client claude-code] [--since <ms>]` (HK-20, LLD: Hooks v6
  * section 9.11): one line naming the ctxd entries injected or read in a session since a time, for
  * example `ctxd · 6 entries · 2 decisions · 1 handoff`. The `ctxd-sources` Claude Code mod runs it
  * from `turn.complete` with the turn's start time and prints the line under the answer. Reads only

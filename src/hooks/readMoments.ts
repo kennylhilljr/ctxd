@@ -164,7 +164,8 @@ export async function promptSearchHandler(ctx: HookContext): Promise<HookResult>
   try {
     const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 200, include_proposed: false });
     if (result.results.length === 0) return undefined;
-    if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, result.results.map((r) => r.ref)));
+    // lockWaitMs 0, as at SessionStart: the hint is on the prompt's critical path, the card is not.
+    if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, result.results.map((r) => r.ref)), Date.now(), 0);
     return { text: result.results.map((r) => `${r.ref} ${r.title}`).join("\n") };
   } catch {
     return undefined;

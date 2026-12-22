@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 /**
- * ctxd-sources: the sources-used card (ctxd HK-20, LLD: Hooks v2 section 9.11). Under each answer
+ * ctxd-sources: the sources-used card (ctxd HK-20, LLD: Hooks v6 section 9.11). Under each answer
  * in the main conversation it prints one line naming the ctxd entries that were injected or read
  * during that turn, for example `ctxd · 6 entries · 2 decisions · 1 handoff`. ctxd's own hooks
  * record the references (behind the `hooks.sources_card` flag, off by default); this mod only asks

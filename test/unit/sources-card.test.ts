@@ -26,7 +26,7 @@ import {
 } from "../../src/hooks/sourcesCard.js";
 import { runSourcesCardCommand } from "../../src/cli/sources-card.js";
 
-/** Sources-used card (HK-20, LLD: Hooks v2 9.11): per-turn reference recording behind `hooks.sources_card`, and `ctxd sources-card`. */
+/** Sources-used card (HK-20, LLD: Hooks v6 9.11): per-turn reference recording behind `hooks.sources_card`, and `ctxd sources-card`. */
 
 const ULID_A = "01JAAAAAAAAAAAAAAAAAAAAAAA";
 const ULID_B = "01JBBBBBBBBBBBBBBBBBBBBBBB";

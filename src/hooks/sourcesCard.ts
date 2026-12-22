@@ -1,5 +1,5 @@
 /**
- * Sources-used card (HK-20, LLD: Hooks v2 section 9.11), behind `hooks.sources_card` (off by
+ * Sources-used card (HK-20, LLD: Hooks v6 section 9.11), behind `hooks.sources_card` (off by
  * default). The hook layer records each ctxd reference it injects (the SessionStart brief, R7
  * prompt hints) or sees read (a ctxd MCP tool result reaching PostToolUse) in a small per-session
  * state file next to the nudge state (9.8): `<data>/sessions/<client>-<session>.sources.json`.
@@ -148,7 +148,6 @@ const CTXD_MCP_TOOL = /^mcp__ctxd__/;
 export async function recordToolSources(ctx: HookContext): Promise<void> {
   try {
     const toolName = ctx.adapter.fields.toolName ? ctx.input[ctx.adapter.fields.toolName] : undefined;
-    if (typeof toolName !== "string" || !CTXD_MCP_TOOL.test(toolName)) return;
     if (typeof toolName !== "string" || !CTXD_MCP_TOOL.test(toolName)) return;
     const response = ctx.adapter.fields.toolResponse ? ctx.input[ctx.adapter.fields.toolResponse] : undefined;
     const refs = refsInToolResponse(response);
