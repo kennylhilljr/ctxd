@@ -23,6 +23,7 @@ const filesWithExamples = [
   "docs/lld/LLD-write-path-v1.md",
   "docs/lld/LLD-briefs-search-v1.md",
   "docs/lld/LLD-briefs-search-v2.md",
+  "docs/lld/LLD-briefs-search-v3.md",
   "docs/contracts/mcp-tools-v1.md",
   "docs/lld/LLD-hooks-v1.md",
   "docs/lld/LLD-hooks-v2.md",

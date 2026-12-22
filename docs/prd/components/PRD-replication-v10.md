@@ -6,10 +6,10 @@
 | **Date** | 2026-12-22 |
 | **Supersedes** | [v9](PRD-replication-v9.md) |
 | **Parent** | [ctxd PRD v8](../PRD-v8.md) |
-| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v4.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
-| **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2, 11.2.1, 12 and 13 (`node`); detail in [LLD: Replication](../../lld/LLD-replication-v14.md), [LLD: Data model](../../lld/LLD-data-model-v3.md), [LLD: Briefs and search](../../lld/LLD-briefs-search-v2.md) |
+| **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Hooks and agent lifecycle](PRD-hooks-v6.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v5.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
+| **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 4, 5, 7.1 to 7.4, 7.7, 11.2, 11.2.1, 12 and 13 (`node`); detail in [LLD: Replication](../../lld/LLD-replication-v14.md), [LLD: Data model](../../lld/LLD-data-model-v3.md), [LLD: Briefs and search](../../lld/LLD-briefs-search-v3.md) |
 | **Acceptance tests** | [Test plan v57](../../test/test-plan-v57.md), RP section |
-| **ADRs** | [0001 Local-first replicated store](../../adr/0001-local-first-replicated-store.md), [0002 Event log sync](../../adr/0002-event-log-sync.md), [0004 Embeddings replicate](../../adr/0004-embeddings-replicate.md), [0005 Hybrid query model](../../adr/0005-hybrid-query-model.md) (Proposed) |
+| **ADRs** | [0001 Local-first replicated store](../../adr/0001-local-first-replicated-store.md), [0002 Event log sync](../../adr/0002-event-log-sync.md), [0004 Embeddings replicate](../../adr/0004-embeddings-replicate.md), [0005 Hybrid query model](../../adr/0005-hybrid-query-model.md) |
 | **Parent requirements elaborated** | FR-13, FR-14, FR-15, FR-17 (cross-machine); FR-20 (embeddings replicate); FR-21 (signed events, key pairing); FR-35 (peer tokens); NFR-1, NFR-2, NFR-5, NFR-6, NFR-7 |
 | **Adapted from** | [OpenWork](https://github.com/different-ai/openwork) remote-sessions journal (input fingerprints for retried requests); [DataHub](https://github.com/datahub-project/datahub) per-aspect versioning |
 
@@ -17,8 +17,8 @@
 
 Earlier changes are listed in [v9](PRD-replication-v9.md) and before.
 
-- **Query embedding needs a local model** ([issue 283](https://github.com/kennylhilljr/ctxd/issues/283)). Hybrid search compares the query's vector with stored vectors, so the query must be embedded with the same model that produced them. [ADR 0004](../../adr/0004-embeddings-replicate.md) left out that step. The owner chose option A on issue 283: `semantic_search.compute` controls only whether a node computes entry vectors, and a node still needs the matching model cached locally to embed queries. Without it, search falls back to full text (RP-17). RP-17 and RP-AC-6 now say this; RP-AC-6 previously asked for hybrid search with no embedding model. [ADR 0005](../../adr/0005-hybrid-query-model.md) records the options and awaits the owner's Decision text. Owner sections that still describe model-free serving are listed as RQ-4.
-- **Links.** The header points to Spec v12, LLD replication v14, LLD data model v3, LLD briefs and search v2 and test plan v57.
+- **Query embedding needs a local model** ([issue 283](https://github.com/kennylhilljr/ctxd/issues/283)). Hybrid search compares the query's vector with stored vectors, so the query must be embedded with the same model that produced them. [ADR 0004](../../adr/0004-embeddings-replicate.md) left out that step. The owner chose option A on issue 283: `semantic_search.compute` controls only whether a node computes entry vectors, and a node still needs the matching model cached locally to embed queries. Without it, search falls back to full text (RP-17). RP-17 and RP-AC-6 now say this; RP-AC-6 previously asked for hybrid search with no embedding model. [ADR 0005](../../adr/0005-hybrid-query-model.md) records the options and the owner's decision. Owner sections that still describe model-free serving are listed as RQ-4.
+- **Links.** The header points to Spec v12, LLD replication v14, LLD data model v3, LLD briefs and search v3 and test plan v57.
 
 ## Changes in v9
 

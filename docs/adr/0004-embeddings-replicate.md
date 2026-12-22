@@ -1,6 +1,6 @@
 # ADR 0004: Embedding vectors replicate as event data; a weak or temporary hub need not compute them
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0005](0005-hybrid-query-model.md)
 - **Date:** 2026-10-19
 - **Amends:** [ADR 0002](0002-event-log-sync.md)'s "State is derived... vectors are materialized locally and can be rebuilt," for embedding vectors only. FTS5 search indexes are unaffected: they stay purely derived, never replicated, exactly as ADR 0002 already decided.
 
