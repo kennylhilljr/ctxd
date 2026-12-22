@@ -270,4 +270,59 @@ describe("runInboxPull", () => {
     expect(second.applied).toBe(1); // writeEntry's own idempotency replay still counts as "applied", not an error
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries").get()).toEqual({ n: 1 }); // but only one entry ever exists
   });
+
+  // MI-AC-4 (MI-5): an inbox entry containing a secret is redacted before storage, not rejected.
+  // The owner ruled "redact" in #147. Fixtures are built by concatenation so no literal secret sits in the repo.
+  it("MI-AC-4: stores a capture containing a secret as proposed, with the secret masked and the rest kept", async () => {
+    const f = setup();
+    const transport = new FakeInboxTransport();
+    const ghToken = "ghp" + "_" + "A".repeat(36);
+    const awsKey = "AKIA" + "B".repeat(16);
+    transport.seed(
+      "evt-1",
+      capture({
+        title: `Rotate ${awsKey} today`,
+        body: `Keep this part. The token is ${ghToken} and this part stays too.`,
+        tags: ["errand", `api_key=${"c".repeat(12)}`],
+        clientRef: `msg ${ghToken}`,
+      }),
+    );
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 1, held: 0, rejected: 0, errored: 0 });
+    expect(await transport.status()).toEqual({ pending: 0 }); // acked, not left to retry forever
+
+    const row = f.db.prepare("SELECT status, title, body, summary, tags, origin FROM entries WHERE scope_id = ?").get(f.allowedScopeId) as {
+      status: string;
+      title: string;
+      body: string;
+      summary: string;
+      tags: string;
+      origin: string;
+    };
+    expect(row.status).toBe("proposed");
+    expect(row.title).toBe("Rotate [REDACTED] today");
+    expect(row.body).toBe("Keep this part. The token is [REDACTED] and this part stays too.");
+    expect(JSON.parse(row.tags)).toEqual(["errand", "[REDACTED]"]);
+    expect(JSON.parse(row.origin).client_ref).toBe("msg [REDACTED]");
+
+    const stored = JSON.stringify(f.db.prepare("SELECT * FROM entries").all()) + JSON.stringify(f.db.prepare("SELECT payload FROM events").all());
+    for (const secret of [ghToken, awsKey, "c".repeat(12), "A".repeat(20), "B".repeat(16)]) expect(stored).not.toContain(secret);
+    // No REDACTED_SECRET rejection: the capture was kept, not dropped.
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM rejections").get()).toEqual({ n: 0 });
+  });
+
+  it("MI-AC-4: masks a secret that one redaction pass would leave detectable, instead of rejecting the capture", async () => {
+    const f = setup();
+    const transport = new FakeInboxTransport();
+    // Bearer-token redaction first leaves `my_token = [REDACTED]`, which the generic assignment detector matches.
+    transport.seed("evt-1", capture({ body: `Note: my_token = Bearer ${"d".repeat(24)} end` }));
+
+    const outcome = await runInboxPull(f.db, f.nodeId, f.clientId, transport, FLAGS_ON);
+    expect(outcome).toEqual({ fetched: 1, applied: 1, held: 0, rejected: 0, errored: 0 });
+    const row = f.db.prepare("SELECT body FROM entries WHERE scope_id = ?").get(f.allowedScopeId) as { body: string };
+    expect(row.body).not.toContain("d".repeat(24));
+    expect(row.body.startsWith("Note: ")).toBe(true);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM rejections").get()).toEqual({ n: 0 });
+  });
 });
