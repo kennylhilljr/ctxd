@@ -37,7 +37,7 @@ flowchart TB
 | L3 System HLD | `spec/SPEC-vN.md` | [Spec v12](spec/SPEC-v12.md) | C | `architect`, decided at Gate 2 |
 | L4 LLDs | `lld/LLD-<component>-vN.md` | Table below | A | `component-designer`, `security-reviewer`, `sre` |
 | L4 Contracts | `contracts/<surface>-vN.md` | [MCP tools v1](contracts/mcp-tools-v1.md), [CLI reference v8](contracts/cli-reference-v8.md) | A, human review at Gate 3 | `component-designer` |
-| L4 Test plan | `test/test-plan-vN.md` | [Test plan v54](test/test-plan-v54.md) | A | `test-architect` |
+| L4 Test plan | `test/test-plan-vN.md` | [Test plan v55](test/test-plan-v55.md) | A | `test-architect` |
 | L5 Plans | `build/M<n>-{kickoff,plan}-vN.md` | Per milestone in [build/](build/) | A | `planner` |
 | L6 Evidence | `build/M<n>-handoff-vN.md`, `src/`, `test/` | Per milestone in [build/](build/) | A | `implementer`, checked by `verifier` |
 
@@ -70,7 +70,7 @@ Beside the stack:
 | Skills | [v3](prd/components/PRD-skills-v3.md) | SK-1 to SK-8 | SK-AC-n | [Operations v7](lld/LLD-operations-v7.md) 12.2 |
 | Memory and journal | [v2](prd/components/PRD-memory-journal-v2.md) | MJ-1 to MJ-10 | MJ-AC-n | [Briefs and search v2](lld/LLD-briefs-search-v2.md) |
 | Feature flags | [v4](prd/components/PRD-feature-flags-v4.md) | FF-1 to FF-8 | FF-AC-n | [Configuration v3](lld/LLD-configuration-v3.md), [Replication v14](lld/LLD-replication-v14.md) 7.7 |
-| Mobile inbox (M7) | [v2](prd/components/PRD-mobile-inbox-v2.md) | MI-1 to MI-12 | MI-AC-n | [Mobile inbox v3](lld/LLD-mobile-inbox-v3.md) |
+| Mobile inbox (M7) | [v2](prd/components/PRD-mobile-inbox-v2.md) | MI-1 to MI-12 | MI-AC-n | [Mobile inbox v4](lld/LLD-mobile-inbox-v4.md) |
 | Operations (cross-cutting) | Parent PRD NFRs | NFR-n | | [Operations v7](lld/LLD-operations-v7.md) |
 
 ## Conventions
