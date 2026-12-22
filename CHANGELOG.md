@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: the sealed-store pre-check uses the context_claim access levels ([#272](https://github.com/kennylhilljr/ctxd/issues/272))
+
+With a sealed store configured, the MCP server checked access before dispatch and required write for every tool except brief, search, get and flag. The claim handler and the spec allow `list` at read and `claim` or `release` at propose, so a read or propose persona was refused `SCOPE_FORBIDDEN` (and, since PA-AC-1, left a rejection row) only when a sealed store was configured. The pre-check now takes its level from the tool and, for context_claim, from the action. A new test checks every level against list, claim and release with and without a sealed store. [Test plan v46](docs/test/test-plan-v46.md) adds it to the PA-AC-1 row.
+
 ### Fix: `ctxd tree` and `ctxd ls` show _me's five folders when empty ([#264](https://github.com/kennylhilljr/ctxd/issues/264))
 
 FS-AC-1 asks `ctxd tree ctxd://_me -L 2` for the preference, convention, lesson, skill and journal folders. context_get built a scope's children only from the kinds that had entries, so a fresh `_me` listed none. The `_me` scope now always lists those five, with `0 <kind> entries` for an empty one, followed by any other kinds it holds. Project scopes are unchanged. [Test plan v45](docs/test/test-plan-v45.md) adds the tests to FS-AC-1.
