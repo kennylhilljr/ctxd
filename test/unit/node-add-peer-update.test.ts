@@ -183,7 +183,7 @@ describe("add-peer changes an existing peer's url (#195)", () => {
 
   it("the hub migration runbook uses the url update", () => {
     const runbook = readFileSync(join(process.cwd(), "deploy", "tailscale.md"), "utf8");
-    expect(runbook).toContain("ctxd node add-peer <recorded name> <new url> --role <this node's role>");
+    expect(runbook).toContain("ctxd node add-peer <recorded-hub-name> <new-hub-url> --role <hub-role>");
     expect(runbook).not.toContain("add-peer <name> <url>` again");
   });
 });

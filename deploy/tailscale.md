@@ -33,14 +33,16 @@ source of truth for them.
 
 Follow the [hub migration runbook](../docs/runbooks/hub-migration-v1.md). It covers stopping the old
 hub, copying the data directory and the config directory (which holds `tokens/`), `ctxd node adopt`
-(which renames the copied node and keeps its node ID and signing key, so peers still recognize it),
+(which renames the copied node and keeps its node ID; the signing key file sits in the data directory
+and travels with the copy, so peers still recognize it),
 moving the `tailscale serve` configuration above, verification and rollback. Run the hub checklist
 above on the new machine before you accept the move.
 
 The tokens the hub presents when it pulls from peers live only in the old Mac's Keychain, so the
 copy does not carry them. Until they are supplied again, the new hub cannot pull from its peers
 (peers can still pull from it). Supply them before the runbook's verification step: for each peer,
-copy `tokens/peer-<old-hub-name>.token` from the peer and run, on the new hub,
+copy `tokens/peer-<old-hub-name>.token` from the peer (the file is named after the name that peer
+records for the hub) and run, on the new hub,
 `ctxd node add-peer <peer-name> <peer-url> --role <peer-role> --token <copied token>`. That updates
 the hub's existing entry for the peer.
 
