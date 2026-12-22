@@ -635,3 +635,69 @@ describe("brief browse hints (LLD Briefs and search)", () => {
     expect(s).not.toContain("(more:");
   });
 });
+
+// SPEC 11.1 "every entry included increments read_stats.briefed" (BS-AC-1, issue #318): a line cut
+// by a section's budget is not included, so its entry is not briefed; an open signal shown is.
+describe("brief read_stats.briefed counts only delivered lines (BS-AC-1, SPEC 11.1, #318)", () => {
+  const briefedOf = (f: Fixture, id: string): number =>
+    (f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(id) as { briefed: number } | undefined)?.briefed ?? 0;
+  const add = (f: Fixture, fields: Record<string, unknown>): { id: string; ref: string } => {
+    const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", body: "x", request_id: newId(), ...fields } as never);
+    if ("held" in created) throw new Error("unexpected hold");
+    return created;
+  };
+
+  it("counts only the conventions whose lines fit the section cap, and the open signal shown (BS-AC-1, #318)", () => {
+    const f = setup();
+    // Ten 300-character conventions; the normal section cap (950 characters) holds three.
+    const conventions = Array.from({ length: 10 }, (_, i) => add(f, { kind: "convention", title: `Convention ${i}`, summary: `Convention ${i} `.padEnd(300, "c") }));
+    const signal = add(f, { kind: "journal", significance: "blocker", title: "Blocked", summary: "Waiting on the fixture" });
+
+    const parts = assembleBriefParts(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" });
+    const section = parts.sections.find((s) => s.priority === 8);
+    const shownLines = section?.text.split("\n").filter((l) => l.startsWith("- ")) ?? [];
+    expect(shownLines.length).toBeGreaterThan(0);
+    expect(shownLines.length).toBeLessThan(conventions.length);
+    expect(section?.text).toContain("(more: ctxd://notes/conventions/)");
+    expect(section?.entryIds).toHaveLength(shownLines.length);
+    expect(parts.sections.find((s) => s.priority === 3)?.entryIds).toEqual([signal.id]);
+
+    const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    expect(briefedOf(f, signal.id)).toBe(1);
+    let delivered = 0;
+    for (const [i, c] of conventions.entries()) {
+      const shown = brief.includes(`- Convention ${i} c`);
+      if (shown) delivered++;
+      expect(briefedOf(f, c.id), `Convention ${i}`).toBe(shown ? 1 : 0);
+    }
+    expect(delivered).toBe(shownLines.length);
+  });
+
+  it("counts only the ready tasks and decisions whose lines fit, after the claim lines (BS-AC-1, #318)", () => {
+    const f = setup();
+    handleClaim(writeCtx(f, f.humanId), { scope: "notes", action: "claim", title: "Claim A", paths: ["src/a/*.ts"], ttl_minutes: 60 });
+    const tasks = Array.from({ length: 5 }, (_, i) => add(f, { kind: "task", title: `Task ${i}`, summary: `Task ${i} `.padEnd(300, "t") }));
+    const decisions = Array.from({ length: 5 }, (_, i) => add(f, { kind: "decision", title: `Decision ${i}`, summary: "d".repeat(300) }));
+
+    const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    const taskShown = tasks.map((_, i) => brief.includes(`- Task ${i} t`));
+    expect(taskShown.filter(Boolean).length).toBeGreaterThan(0);
+    expect(taskShown.filter(Boolean).length).toBeLessThan(tasks.length);
+    tasks.forEach((t, i) => expect(briefedOf(f, t.id), `Task ${i}`).toBe(taskShown[i] ? 1 : 0));
+    const decisionShown = decisions.map((_, i) => brief.includes(`- Decision ${i}: d`));
+    expect(decisionShown.filter(Boolean).length).toBeLessThan(decisions.length);
+    decisions.forEach((d, i) => expect(briefedOf(f, d.id), `Decision ${i}`).toBe(decisionShown[i] ? 1 : 0));
+  });
+
+  it("counts only the skills listed in the catalog, not those cut by its budget (BS-AC-1, #318)", () => {
+    const f = setup();
+    const skills = Array.from({ length: 8 }, (_, i) =>
+      add(f, { kind: "skill", title: `skill-${i}`, body: `---\nname: skill-${i}\ndescription: ${"Rotate the sample-app widgets ".repeat(4)}\n---\nSteps here.` }),
+    );
+    const { brief } = assembleBrief(requestCtx(f, f.humanId, "human"), { scope: "notes", size: "normal" }) as { brief: string };
+    const shown = skills.map((_, i) => brief.includes(`- skill-${i}:`));
+    expect(shown.filter(Boolean).length).toBeGreaterThan(0);
+    expect(shown.filter(Boolean).length).toBeLessThan(skills.length);
+    skills.forEach((s, i) => expect(briefedOf(f, s.id), `skill-${i}`).toBe(shown[i] ? 1 : 0));
+  });
+});

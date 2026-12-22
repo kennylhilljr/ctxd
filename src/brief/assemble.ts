@@ -59,12 +59,16 @@ function ageDays(atMs: number, nowMs: number): string {
   return d < 1 ? "<1d" : `${d}d`;
 }
 
-/** Cut a list of lines to a character budget; appends a "(more: ...)" hint when any are left out. */
-function fitLines(lines: readonly string[], maxChars: number, moreHint?: string): string[] {
+/**
+ * Cut a list of lines to a character budget; appends a "(more: ...)" hint when any are left out.
+ * `shown` is how many of the input lines were kept (always a prefix), so a section can count only
+ * the entries behind those lines as briefed (SPEC 11.1).
+ */
+function fitLines(lines: readonly string[], maxChars: number, moreHint?: string): { lines: string[]; shown: number } {
   const { text, omitted } = buildCatalog(lines, maxChars);
   const kept = text ? text.split("\n") : [];
   if (omitted > 0 && moreHint) kept.push(`(more: ${moreHint})`);
-  return kept;
+  return { lines: kept, shown: lines.length - omitted };
 }
 
 /** Sort entries so ones past review_after sort last, each marked; otherwise by importance desc, or by recency desc when the importance flag is off (SPEC v6 ranking). */
@@ -88,9 +92,9 @@ export interface BriefSection {
   entryIds: string[];
 }
 
-/** Bump read_stats.briefed for every entry in the sections actually delivered (SPEC 11.1). */
+/** Bump read_stats.briefed once for every entry in the sections actually delivered (SPEC 11.1), even if two sections show it. */
 export function recordBriefed(db: Database.Database, sections: readonly BriefSection[]): void {
-  for (const s of sections) for (const id of s.entryIds) bumpBriefed(db, id);
+  for (const id of new Set(sections.flatMap((s) => s.entryIds))) bumpBriefed(db, id);
 }
 
 /**
@@ -224,12 +228,14 @@ export function assembleBriefParts(
     summary: string;
   }[];
   if (openSignals.length) {
-    const shown = openSignals.slice(0, 5).map((s) => {
+    const shownSignals = openSignals.slice(0, 5);
+    const shown = shownSignals.map((s) => {
       const label = s.source === "flag" ? "FLAGGED" : (s.significance ?? s.source).toUpperCase();
       const ref = formatRef(scopeNameById.get(s.scope_id) ?? s.scope_id, s.entry_id);
       return `${label} (${ageDays(hlcToMs(s.opened_hlc), now)}): ${s.summary}, ${ref}`;
     });
     const rest = openSignals.length - shown.length;
+    shownSignals.forEach((s) => touchBriefed(s.entry_id));
     push(3, ["Open signals:", ...shown, ...(rest > 0 ? [`(+${rest} more)`] : [])].join("\n"));
   }
 
@@ -243,8 +249,9 @@ export function assembleBriefParts(
       .all(named.row.scope_id) as EntryRow[];
     if (rows.length) {
       const lines = rows.map((r) => `- ${r.summary}${r.status === "proposed" ? " (proposed)" : ""}`);
-      rows.forEach((r) => touchBriefed(r.entry_id));
-      push(4, ["Latest status:", ...fitLines(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`)].join("\n"));
+      const fit = fitLines(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`);
+      rows.slice(0, fit.shown).forEach((r) => touchBriefed(r.entry_id));
+      push(4, ["Latest status:", ...fit.lines].join("\n"));
     }
   }
 
@@ -323,9 +330,11 @@ export function assembleBriefParts(
       ...claims.map(claimLine),
       ...tasks.map((t) => (micro ? `- ${t.title}` : `- ${t.summary}`)),
     ];
-    tasks.forEach((t) => touchBriefed(t.entry_id));
     if (lines.length) {
-      push(7, ["Open claims / ready tasks:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`)].join("\n"));
+      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`);
+      // Task lines follow the claim lines; only the tasks whose lines survived the cut count.
+      tasks.slice(0, Math.max(0, fit.shown - claims.length)).forEach((t) => touchBriefed(t.entry_id));
+      push(7, ["Open claims / ready tasks:", ...fit.lines].join("\n"));
     }
   }
 
@@ -337,8 +346,9 @@ export function assembleBriefParts(
     const ranked = byImportanceReviewLast(db, rows, now, importanceOn);
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
-      ranked.forEach(({ row }) => touchBriefed(row.entry_id));
-      push(8, ["Active conventions:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`)].join("\n"));
+      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`);
+      ranked.slice(0, fit.shown).forEach(({ row }) => touchBriefed(row.entry_id));
+      push(8, ["Active conventions:", ...fit.lines].join("\n"));
     }
   }
 
@@ -354,8 +364,9 @@ export function assembleBriefParts(
     const picked = rows.slice(0, 5);
     if (picked.length) {
       const lines = picked.map((r) => `- ${r.title}: ${r.summary}`);
-      picked.forEach((r) => touchBriefed(r.entry_id));
-      push(9, ["Recent decisions:", ...fitLines(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`)].join("\n"));
+      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`);
+      picked.slice(0, fit.shown).forEach((r) => touchBriefed(r.entry_id));
+      push(9, ["Recent decisions:", ...fit.lines].join("\n"));
     }
   }
 
@@ -372,8 +383,9 @@ export function assembleBriefParts(
     const ranked = byImportanceReviewLast(db, rows, now, importanceOn);
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
-      ranked.forEach(({ row }) => touchBriefed(row.entry_id));
-      push(10, ["From your preferences:", ...fitLines(lines, cap(base, micro ? 10 : 5))].join("\n"));
+      const fit = fitLines(lines, cap(base, micro ? 10 : 5));
+      ranked.slice(0, fit.shown).forEach(({ row }) => touchBriefed(row.entry_id));
+      push(10, ["From your preferences:", ...fit.lines].join("\n"));
     }
   }
 
@@ -399,9 +411,10 @@ export function assembleBriefParts(
       })
       .filter((l): l is string => l !== null);
     if (lines.length) {
-      const { text } = buildCatalog(lines, cap(base, 5));
+      const { text, omitted } = buildCatalog(lines, cap(base, 5));
       if (text) {
-        listed.forEach(touchBriefed);
+        // `listed` lines up with `lines`; skills cut by the budget are not briefed.
+        listed.slice(0, lines.length - omitted).forEach(touchBriefed);
         push(11, ["Skills:", text].join("\n"));
       }
     }
