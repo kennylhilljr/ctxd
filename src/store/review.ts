@@ -32,6 +32,7 @@ import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { listAccessRequests, type AccessRequestView } from "./hold.js";
 import { nextEventHlc } from "./hlc.js";
+import { contentConflictSiblingIds } from "./status-history.js";
 
 export interface ReviewRule {
   kind: string;
@@ -296,14 +297,17 @@ export function resolveEntry(ctx: WriteContext, ref: string): { ref: string; sta
   const eventId = newId();
   const hlc = nextEventHlc(ctx.db, ctx.clock);
   const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
+  // The content conflict losers this approval saw, the only ones it settles: a conflict that
+  // arrives later, or concurrently, keeps the entry conflicted (Spec 7.4, #322).
+  const payload: Record<string, unknown> = row.status === "conflicted" ? { resolves_siblings: contentConflictSiblingIds(db, row.entry_id) } : {};
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
        VALUES (?, ?, ?, ?, ?, ?, 'resolve', 'status', ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?)`,
-    ).run(eventId, ctx.nodeId, nextOriginSeq(db, ctx.nodeId), hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "resolve", "status", {}), nowIso());
+    ).run(eventId, ctx.nodeId, nextOriginSeq(db, ctx.nodeId), hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "resolve", "status", payload), nowIso());
     signStoredEvent(db, eventId, ctx.flags);
-    applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "resolve", part: "status", rev, clientId: ctx.clientId, hlc, payload: {}, prev: null });
+    applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "resolve", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev: null });
   })();
 
   const updated = db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(row.entry_id) as { status: string };

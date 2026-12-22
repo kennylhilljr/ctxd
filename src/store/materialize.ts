@@ -10,7 +10,7 @@ import { EMBEDDING_DIM, FULL_MODEL_ID } from "../embed/model.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
 import { syncSignalsForScope } from "../journal/sync.js";
-import { recomputeFlagClosures, revChain, statusDelta, statusStateAt } from "./status-history.js";
+import { contentStateAt, mergeContent, recomputeConflictedOverlay, recomputeFlagClosures, revChain, statusDelta, statusStateAt, type ChainEvent, type ContentState } from "./status-history.js";
 
 /**
  * Turns one already-appended event into its effect on `entries` and `relations` (SPEC v6
@@ -95,14 +95,6 @@ function isStaleByHlc(incomingHlc: string, referenceHlc: string): boolean {
   return compareHlc(incomingHlc, referenceHlc) <= 0;
 }
 
-/** The event that currently holds `rev` for this entry, whatever part it was recorded under (ranks share a rev value with their creating event: Spec v6 4, status_rev/content_rev/relations_rev all start equal to the create event's own rev). */
-function eventHoldingRev(db: Database.Database, entryId: string, rev: string): { event_id: string; hlc: string; payload: string } | undefined {
-  // An embedding event carries its content's rev (Spec 11.2.1) but never holds it.
-  return db.prepare("SELECT event_id, hlc, payload FROM events WHERE entry_id = ? AND rev = ? AND part != 'embedding'").get(entryId, rev) as
-    | { event_id: string; hlc: string; payload: string }
-    | undefined;
-}
-
 /** `INSERT OR IGNORE`: the same conflict can be detected more than once via different relay paths (or, for `revert-conflict`, a revert retried after a crash), with no new information the second time. */
 export function recordSibling(db: Database.Database, entryId: string, part: string, rev: string, eventId: string, reason: string): void {
   db.prepare("INSERT OR IGNORE INTO entry_siblings (entry_id, part, rev, event_id, reason) VALUES (?, ?, ?, ?, ?)").run(entryId, part, rev, eventId, reason);
@@ -128,23 +120,19 @@ function resolveConflict(
   }
 }
 
+/** Writes one content update merged over `base` (the current row on a fast-forward; the winner's own parent state on a conflict, #322). `current` is the row being replaced, for the FTS index. */
 function mergeAndUpdateContent(
   db: Database.Database,
   entryId: string,
-  current: { title: string; summary: string; body: string; tags: string },
+  current: ContentState,
   payload: Record<string, unknown>,
   rev: string,
   clientId: string,
   hlc: string,
   skipFts: boolean,
+  base: ContentState = current,
 ): void {
-  const p = payload as { title?: string; body?: string; summary?: string; tags?: string[] };
-  const merged = {
-    title: p.title ?? current.title,
-    summary: p.summary ?? current.summary,
-    body: p.body ?? current.body,
-    tags: p.tags !== undefined ? JSON.stringify(p.tags) : current.tags,
-  };
+  const merged = mergeContent(base, payload);
   db.prepare(
     "UPDATE entries SET title = ?, summary = ?, body = ?, tags = ?, content_rev = ?, content_version = ?, updated_by = ?, updated_hlc = ? WHERE entry_id = ?",
   ).run(merged.title, merged.summary, merged.body, merged.tags, rev, revVersion(rev), clientId, hlc, entryId);
@@ -240,6 +228,37 @@ function applyStatusWinner(db: Database.Database, e: ReplicatedEvent, skipFts: b
   if (e.op === "flag") insertFlagRow(db, e);
 }
 
+interface Fork {
+  /** The local events after the fork, newest first: the losers when the incoming branch wins. */
+  displaced: ChainEvent[];
+  /** The first event the local branch took after the fork. */
+  localSide: { hlc: string; payload: string };
+  /** The first event the incoming branch took after the fork. */
+  incomingSide: { hlc: string; payload: Record<string, unknown> };
+}
+
+/**
+ * Fork choice (#253, #322): the two branches of one part are compared at their fork point, by the
+ * first event each took after it, so a fork is decided the same way whichever branch's events a
+ * node applied first and however many events either branch has since added. When the incoming
+ * branch wins, every local event after the fork is displaced and kept as a sibling, so both nodes
+ * keep the same losers. Without a common ancestor on record, the incoming event is compared with
+ * the head. Undefined when `currentRev` has no recorded event here.
+ */
+function forkChoice(db: Database.Database, e: ReplicatedEvent, currentRev: string): Fork | undefined {
+  const localChain = revChain(db, e.entryId, currentRev);
+  const head = localChain[0];
+  if (!head) return undefined;
+  const incomingChain = e.parentRevs.length === 1 ? revChain(db, e.entryId, e.parentRevs[0]!) : [];
+  const incomingRevs = new Set(incomingChain.map((x) => x.rev));
+  const forkIdx = localChain.findIndex((x) => incomingRevs.has(x.rev));
+  if (forkIdx <= 0) return { displaced: [head], localSide: head, incomingSide: e };
+  const forkRev = localChain[forkIdx]!.rev;
+  const j = incomingChain.findIndex((x) => x.rev === forkRev);
+  const incomingSide = j > 0 ? { hlc: incomingChain[j - 1]!.hlc, payload: JSON.parse(incomingChain[j - 1]!.payload) as Record<string, unknown> } : e;
+  return { displaced: localChain.slice(0, forkIdx), localSide: localChain[forkIdx - 1]!, incomingSide };
+}
+
 /**
  * Spec 7.4: "Status (all kinds)": a human-client event wins; otherwise the later HLC wins. The loser is kept as a sibling.
  * "Human" is read only from each event's own `author` field (src/store/event-author.ts), never from this node's
@@ -256,28 +275,9 @@ function applyStatusConflict(db: Database.Database, e: ReplicatedEvent, currentS
     const parent = e.parentRevs.length === 1 ? statusStateAt(db, e.entryId, e.parentRevs[0]!) : undefined;
     if (parent?.status === "flagged") return;
   }
-  const localChain = revChain(db, e.entryId, currentStatusRev);
-  const head = localChain[0];
-  if (!head) return; // defensive: the rev this entry claims to hold has no recorded event; nothing safe to compare against
-
-  // Fork choice (#253): the two branches are compared at their fork point, by the first event each
-  // took after it, so a fork is decided the same way whichever branch's events a node applied first
-  // and however many events either branch has since added. When the incoming branch wins, every
-  // local event after the fork is displaced and kept as a sibling, so both nodes keep the same
-  // losers. Without a common ancestor on record, the incoming event is compared with the head.
-  const incomingChain = e.parentRevs.length === 1 ? revChain(db, e.entryId, e.parentRevs[0]!) : [];
-  const incomingRevs = new Set(incomingChain.map((x) => x.rev));
-  const forkIdx = localChain.findIndex((x) => incomingRevs.has(x.rev));
-  let displaced: { rev: string; event_id: string }[] = [head];
-  let localSide: { hlc: string; payload: string } = head;
-  let incomingSide: { hlc: string; payload: Record<string, unknown> } = e;
-  if (forkIdx > 0) {
-    displaced = localChain.slice(0, forkIdx);
-    localSide = localChain[forkIdx - 1]!;
-    const forkRev = localChain[forkIdx]!.rev;
-    const j = incomingChain.findIndex((x) => x.rev === forkRev);
-    if (j > 0) incomingSide = { hlc: incomingChain[j - 1]!.hlc, payload: JSON.parse(incomingChain[j - 1]!.payload) as Record<string, unknown> };
-  }
+  const fork = forkChoice(db, e, currentStatusRev);
+  if (!fork) return; // defensive: the rev this entry claims to hold has no recorded event; nothing safe to compare against
+  const { displaced, localSide, incomingSide } = fork;
   const incomingHuman = isHumanAuthored(incomingSide.payload);
   const localHuman = isHumanAuthored(JSON.parse(localSide.payload));
   const incomingWins = incomingHuman !== localHuman ? incomingHuman : compareHlc(incomingSide.hlc, localSide.hlc) > 0;
@@ -294,31 +294,32 @@ function applyStatusConflict(db: Database.Database, e: ReplicatedEvent, currentS
 
 /**
  * Spec 7.4: "Content of status, brief" is last-writer-wins (reason `lww`, surfaced in
- * `ctxd review` as auto-resolved); every other mutable kind moves the entry to `conflicted`
- * (reason `conflict`), with both revisions kept and the head at the higher HLC so reads still
- * work. Clearing a `conflicted` status, once a human reconciles the content by hand, reuses the
- * existing `ctxd review --approve` path (src/store/review.ts): that was already built for
- * `proposed`/`conflicted` before sync existed, and does not need its own mechanism here.
+ * `ctxd review` as auto-resolved); every other mutable kind is conflicted (reason `conflict`),
+ * with both revisions kept and the head at the higher HLC so reads still work. The branches are
+ * compared by fork choice, like the status part (#322): the first content event each took after
+ * the common ancestor decides, by HLC, and when the incoming branch wins every displaced local
+ * edit is kept as a sibling, so every node records the same losers for an edit chain. The winner
+ * is merged over its own parent's content. The `conflicted` status is not written here: it is
+ * derived from these siblings after apply (`recomputeConflictedOverlay`), so it does not race
+ * status events. A human clears it with `ctxd review --approve` (src/store/review.ts), whose
+ * `resolve` records the siblings it saw.
  */
 function applyContentConflict(db: Database.Database, e: ReplicatedEvent, currentContentRev: string, skipFts: boolean): void {
   const entry = db.prepare("SELECT kind, title, summary, body, tags FROM entries WHERE entry_id = ?").get(e.entryId) as
     | { kind: Kind; title: string; summary: string; body: string; tags: string }
     | undefined;
-  const local = eventHoldingRev(db, e.entryId, currentContentRev);
-  if (!entry || !local) return;
-
-  const incomingWins = compareHlc(e.hlc, local.hlc) > 0;
-  const lww = LWW_CONTENT_KINDS.has(entry.kind);
-  const reason = lww ? "lww" : "conflict";
+  const fork = entry && forkChoice(db, e, currentContentRev);
+  if (!entry || !fork) return;
+  const reason = LWW_CONTENT_KINDS.has(entry.kind) ? "lww" : "conflict";
 
   // The winning edit's flag closures (SPEC 7.6.1) are derived after apply, from the winning
   // content chain, by `recomputeFlagClosures`; a losing edit closes nothing.
-  resolveConflict(db, "content", e.entryId, reason, incomingWins, currentContentRev, local, e, () => {
-    mergeAndUpdateContent(db, e.entryId, entry, e.payload, e.rev, e.clientId, e.hlc, skipFts);
-  });
-
-  if (!lww) {
-    db.prepare("UPDATE entries SET status = 'conflicted' WHERE entry_id = ? AND status NOT IN ('conflicted', 'deleted', 'archived', 'superseded')").run(e.entryId);
+  if (compareHlc(fork.incomingSide.hlc, fork.localSide.hlc) > 0) {
+    for (const ev of fork.displaced) recordSibling(db, e.entryId, "content", ev.rev, ev.event_id, reason);
+    const parent = e.parentRevs.length === 1 ? contentStateAt(db, e.entryId, e.parentRevs[0]!) : undefined;
+    mergeAndUpdateContent(db, e.entryId, entry, e.payload, e.rev, e.clientId, e.hlc, skipFts, parent ?? entry);
+  } else {
+    recordSibling(db, e.entryId, "content", e.rev, e.eventId, reason);
   }
 }
 
@@ -500,20 +501,26 @@ function refreshSignals(db: Database.Database, e: EventForMaterialize, opts: App
 export function applyEvent(db: Database.Database, e: EventForMaterialize, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
   applyEventCore(db, e, opts.skipFts ?? false);
-  deriveFlagClosures(db, e);
+  deriveFromHistory(db, e);
   refreshSignals(db, e, opts);
 }
 
-/** After any content or status event: flags open and close as the winning history says (SPEC 7.6.1, #253). Purge closes its flags itself. */
-function deriveFlagClosures(db: Database.Database, e: EventForMaterialize): void {
-  if (e.part === "content" || e.part === "status") recomputeFlagClosures(db, e.entryId);
+/**
+ * After any content or status event: flags open and close as the winning history says (SPEC
+ * 7.6.1, #253), and the `conflicted` overlay follows the content siblings and the winning status
+ * history (Spec 7.4, #322). Purge closes its flags itself.
+ */
+function deriveFromHistory(db: Database.Database, e: EventForMaterialize): void {
+  if (e.part !== "content" && e.part !== "status") return;
+  recomputeFlagClosures(db, e.entryId);
+  recomputeConflictedOverlay(db, e.entryId);
 }
 
 /** Apply a possibly-concurrent event (Spec 7.3, 7.4): checks `parentRevs` against the current head for content/status/claim parts and resolves a genuine conflict before falling through to the same core every other event goes through. */
 export function applyReplicatedEvent(db: Database.Database, e: ReplicatedEvent, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
   applyReplicatedEventInner(db, e, opts.skipFts ?? false);
-  deriveFlagClosures(db, e);
+  deriveFromHistory(db, e);
   refreshSignals(db, e, opts);
 }
 
@@ -671,10 +678,13 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     insertFlagRow(db, e);
     // "An entry already flagged gets an additional flag row; its status is unchanged" (SPEC 7.6.1):
     // only the first open flag moves status to 'flagged', preserving the original status_before.
-    const current = db.prepare("SELECT status FROM entries WHERE entry_id = ?").get(e.entryId) as { status: string };
-    if (current.status !== "flagged") {
+    // Decided on the status part, not on the derived `conflicted` overlay (#322): a node that shows
+    // the overlay and one that does not yet must agree on whether this flag moves status_rev.
+    const row = db.prepare("SELECT status, status_rev FROM entries WHERE entry_id = ?").get(e.entryId) as { status: string; status_rev: string };
+    const status = row.status === "conflicted" ? (statusStateAt(db, e.entryId, row.status_rev)?.status ?? row.status) : row.status;
+    if (status !== "flagged") {
       db.prepare("UPDATE entries SET status = 'flagged', status_before = ?, status_rev = ?, updated_hlc = ? WHERE entry_id = ?").run(
-        current.status,
+        status,
         e.rev,
         e.hlc,
         e.entryId,
