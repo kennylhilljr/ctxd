@@ -124,6 +124,52 @@ describe("outgoing peer tokens are kept out of the database", () => {
     expect(keychain.store.size).toBe(0);
   });
 
+  it("revoke deletes the secret of a token add-peer --token committed concurrently, leaving no orphan in the keychain (#246, regression)", () => {
+    const f = fixture();
+    const keychain = fakeKeychain();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(addPeer(f.db, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: TOKEN, keychain: keychain.opts }, f.configPath)).toBe(0);
+
+    const other = openDatabase(f.dbPath);
+    try {
+      // A locked write fails at once instead of waiting out the busy timeout.
+      other.pragma("busy_timeout = 0");
+      let fired = false;
+      let concurrent: number | "threw" | undefined;
+      // Fires once, right after revokePeer has read the peer row: another process runs add-peer --token then.
+      const realPrepare = f.db.prepare.bind(f.db);
+      f.db.prepare = ((sql: string) => {
+        const stmt = realPrepare(sql);
+        if (!fired && /^\s*SELECT\b/i.test(sql) && sql.includes("outgoing_token")) {
+          const realGet = stmt.get.bind(stmt);
+          stmt.get = ((...params: unknown[]) => {
+            const row = realGet(...params);
+            if (!fired) {
+              fired = true;
+              try {
+                concurrent = addPeer(other, "node-b", "http://127.0.0.1:9", { role: "home", insecureUnbound: true, token: "concurrent-token-value", keychain: keychain.opts }, f.configPath);
+              } catch {
+                concurrent = "threw";
+              }
+            }
+            return row;
+          }) as typeof stmt.get;
+        }
+        return stmt;
+      }) as typeof f.db.prepare;
+
+      expect(revokePeer(f.db, "node-b", keychain.opts)).toBe(0);
+      expect(fired).toBe(true);
+      expect(concurrent).toBe("threw");
+    } finally {
+      other.close();
+    }
+    expect(storedToken(f.db, "node-b")).toBeNull();
+    expect((f.db.prepare("SELECT revoked_at FROM peers WHERE name = ?").get("node-b") as { revoked_at: string | null }).revoked_at).not.toBeNull();
+    expect(keychain.store.size).toBe(0);
+  });
+
   it("a reference whose keychain secret is gone resolves to null, not to the reference itself (RP-AC-16)", () => {
     expect(readPeerOutgoingToken("keychain:peer-outgoing/missing", fakeKeychain().opts)).toBeNull();
     expect(readPeerOutgoingToken(null, fakeKeychain().opts)).toBeNull();

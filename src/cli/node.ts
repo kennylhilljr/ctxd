@@ -235,18 +235,26 @@ function storeInKeychain(name: string, write: () => void): boolean {
 }
 
 export function revokePeer(db: Database.Database, name: string, keychain: KeychainOptions = {}): number {
-  const peer = db.prepare("SELECT peer_id, revoked_at, outgoing_token FROM peers WHERE name = ?").get(name) as { peer_id: string; revoked_at: string | null; outgoing_token: string | null } | undefined;
-  if (!peer) {
+  // Read and clear run in one IMMEDIATE transaction, which takes the write lock before the read: a
+  // concurrent add-peer --token cannot commit a new reference in between, so the secret deleted
+  // below is the one the cleared row pointed to and none is orphaned (#246).
+  const outcome = db.transaction((): { status: "missing" | "revoked" } | { status: "ok"; token: string | null } => {
+    const peer = db.prepare("SELECT peer_id, revoked_at, outgoing_token FROM peers WHERE name = ?").get(name) as { peer_id: string; revoked_at: string | null; outgoing_token: string | null } | undefined;
+    if (!peer) return { status: "missing" };
+    if (peer.revoked_at) return { status: "revoked" };
+    db.prepare("UPDATE peers SET revoked_at = ?, outgoing_token = NULL WHERE peer_id = ?").run(nowIso(), peer.peer_id);
+    return { status: "ok", token: peer.outgoing_token };
+  }).immediate();
+  if (outcome.status === "missing") {
     console.error(`ctxd node: peer "${name}" not found.`);
     return 1;
   }
-  if (peer.revoked_at) {
+  if (outcome.status === "revoked") {
     console.error(`ctxd node: peer "${name}" is already revoked.`);
     return 1;
   }
   // Revocation commits first; deleting the now-unreferenced secret afterwards is best effort.
-  db.prepare("UPDATE peers SET revoked_at = ?, outgoing_token = NULL WHERE peer_id = ?").run(nowIso(), peer.peer_id);
-  deletePeerOutgoingToken(peer.outgoing_token, keychain);
+  deletePeerOutgoingToken(outcome.token, keychain);
   console.log(`ctxd node: peer revoked: ${name}`);
   return 0;
 }
