@@ -173,21 +173,27 @@ interface Server {
 /** Every server this file started; afterAll stops any still running, whatever step failed. */
 const started = new Set<ChildProcess>();
 
-/** Signals the server's whole process group (tsx and the node process it runs), so nothing is orphaned. */
-function signalGroup(proc: ChildProcess, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-proc.pid!, signal);
-  } catch {
-    // The group is already gone.
+/**
+ * Force-stops a server: the node process tsx started (found by parent pid), then tsx itself. The
+ * server stays in the runner's process group, so a Ctrl-C or a CI job kill still reaches it.
+ */
+function killTree(proc: ChildProcess): void {
+  const children = spawnSync("pgrep", ["-P", String(proc.pid)], { encoding: "utf8" }).stdout ?? "";
+  for (const pid of children.split("\n").filter(Boolean)) {
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {
+      // Already gone.
+    }
   }
+  proc.kill("SIGKILL");
 }
 
-/** Starts `ctxd server` in its own process group and resolves once it prints its MCP listening line. */
+/** Starts `ctxd server` and resolves once it prints its MCP listening line. */
 async function startServer(node: Node): Promise<Server> {
   const proc = spawn(TSX, [CLI, "server", "--config", node.configPath, "--data-dir", node.dataDir], {
     cwd: REPO_ROOT,
     env: { ...process.env, ...BASE_ENV },
-    detached: true,
   });
   started.add(proc);
   let output = "";
@@ -204,21 +210,19 @@ async function startServer(node: Node): Promise<Server> {
   return { proc, output: () => output };
 }
 
-/** SIGTERM to the server's process group, then SIGKILL if it has not exited in time; resolves once it is gone. */
+/** SIGTERM (tsx relays it to the server, which frees its ports), then SIGKILL if it has not exited in time; resolves once it is gone. */
 async function stopServer(server: Server | undefined): Promise<void> {
   if (!server) return;
   const { proc } = server;
   if (proc.exitCode === null && proc.signalCode === null) {
     const exited = new Promise((resolve) => proc.once("exit", resolve));
-    signalGroup(proc, "SIGTERM");
+    proc.kill("SIGTERM");
     const timedOut = await Promise.race([exited.then(() => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(true), SERVER_STOP_MS))]);
     if (timedOut) {
-      signalGroup(proc, "SIGKILL");
+      killTree(proc);
       await exited;
     }
   }
-  // tsx may exit before its child; make sure the rest of the group is gone too.
-  signalGroup(proc, "SIGKILL");
   started.delete(proc);
 }
 
