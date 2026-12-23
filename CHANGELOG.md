@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Review: run unflag, edit, supersede and archive on a flagged entry ([#294](https://github.com/kennylhilljr/ctxd/issues/294))
+
+`ctxd review` now resolves a flagged entry without leaving the review, human only: `--unflag <ref>`, `--edit <ref>` with `--title`, `--body` or `--body-file` (updates the entry, then runs the existing human unflag to restore its status, as decided in #284), `--supersede <ref> --title <text>` and `--archive <ref> --yes`. Purge stays `ctxd purge`. Contract: [CLI reference v9](docs/contracts/cli-reference-v9.md); CH-3 in [Test plan v62](docs/test/test-plan-v62.md).
+
 ### Test: tests that start servers take free ports ([#350](https://github.com/kennylhilljr/ctxd/issues/350))
 
 `test/conformance/sync.test.ts` and nine unit tests started listeners on fixed loopback ports, so two full suites on one host could collide or answer each other's probes. `startServer` and `startSyncServer` now report the port they bound (`port`), and in-process tests listen on port 0 and read it back. `sync.test.ts` takes its ports from `freePorts` and stops its server through `ProcessTracker` (test/conformance/processes.ts), and the launcher tests in `mcp.test.ts` pick an unused port the same way instead of guessing a random one. A new test fails on a test file that sets a port constant or variable to a number, or starts a listener on a literal port.
