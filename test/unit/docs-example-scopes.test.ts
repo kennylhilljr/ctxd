@@ -31,6 +31,7 @@ const filesWithExamples = [
   "docs/lld/LLD-hooks-v4.md",
   "docs/lld/LLD-hooks-v5.md",
   "docs/lld/LLD-hooks-v6.md",
+  "docs/lld/LLD-hooks-v7.md",
   "docs/lld/LLD-configuration-v1.md",
   "docs/lld/LLD-configuration-v2.md",
   "docs/lld/LLD-configuration-v3.md",

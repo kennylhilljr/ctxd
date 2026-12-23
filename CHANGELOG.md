@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: hooks check bypass against `CLAUDE_PROJECT_DIR` first, as the `ctxd mcp` launcher does ([#345](https://github.com/kennylhilljr/ctxd/issues/345))
+
+The hook CLI checked `hooks.bypass_patterns` against its process working directory only, while Spec 8.4 step 1 takes `CLAUDE_PROJECT_DIR` when the client sets it and the launcher reads it that way, so when the two differed a session's hooks and tools could disagree on whether it was bypassed. Hooks now check the same session directory (`sessionDir`, `src/access/persona.ts`): a `CLAUDE_PROJECT_DIR` that matches a pattern bypasses every hook, and a working directory that matches no longer bypasses when `CLAUDE_PROJECT_DIR` is set and does not match. `CTXD_BYPASS` is unchanged, and the hook's own scope still follows its working directory. Design: [LLD: Hooks v7](docs/lld/LLD-hooks-v7.md) 3.3.
+
 ### Fix: `ctxd mcp` serves no tools in a bypassed directory ([#342](https://github.com/kennylhilljr/ctxd/issues/342))
 
 Spec 8.4 step 2 says a launcher started in a bypassed directory (`hooks.bypass_patterns` or `CTXD_BYPASS`) serves no tools and exits cleanly, but `ctxd mcp` never checked bypass: it resolved a persona and proxied every request. The launcher now takes the session directory from `CLAUDE_PROJECT_DIR`, else its working directory (step 1), and checks bypass before it opens the store, reads a token or starts the server. A bypassed launcher answers on its own: `initialize` with no capabilities, `tools/list` with an empty list, `ping`, and -32601 for any other request. It exits 0 when the client closes stdin. Exiting at once would make clients report a failed MCP server.
