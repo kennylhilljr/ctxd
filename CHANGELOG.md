@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a purged task no longer keeps its lease on nodes that did not rebuild ([#354](https://github.com/kennylhilljr/ctxd/issues/354))
+
+A purge left a claimed task's `leases` row, its claim siblings and its `claim_overlaps` pairs in place, while `ctxd rebuild` clears leases and cannot recreate them from the claim events the purge stripped, and a node that first synced after the purge never had them (Spec 7.3, RP-AC-5). The winning purge now deletes all three, on the live path and in replay alike. There is no schema change; tasks purged by an older version are repaired by `ctxd rebuild`. Design: [LLD: Context hygiene v5](docs/lld/LLD-context-hygiene-v5.md) 7.6.6, [LLD: Replication v18](docs/lld/LLD-replication-v18.md) 7.4.2; tests: [Test plan v64](docs/test/test-plan-v64.md) RP-AC-5.
+
 ### Fix: a rebuild after a purge no longer loses flag rows and status siblings that other nodes kept ([#340](https://github.com/kennylhilljr/ctxd/issues/340))
 
 A purge closed an entry's flags and left its status `lww` siblings and some columns such as `status_before`, `review_after` and `skill_name` in place, while `ctxd rebuild` clears those rows and cannot recreate them from the events the purge stripped, so a rebuilt node differed from one that was not (Spec 7.3, RP-AC-5). The winning purge now deletes the entry's flag rows and its status and content conflict siblings and resets the whole stub row, on the live path and in replay alike. There is no schema change; entries purged by an older version are repaired by `ctxd rebuild`. Design: [LLD: Context hygiene v4](docs/lld/LLD-context-hygiene-v4.md) 7.6.6, [LLD: Replication v17](docs/lld/LLD-replication-v17.md) 7.4.2; tests: [Test plan v63](docs/test/test-plan-v63.md) RP-AC-5.
