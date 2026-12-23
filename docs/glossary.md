@@ -19,14 +19,14 @@
 | HLC | Hybrid logical clock that orders events across nodes | [LLD: Data model](lld/LLD-data-model-v3.md) 5 |
 | Hook | A client lifecycle event that runs `ctxd hook <event>` | [LLD: Hooks](lld/LLD-hooks-v6.md) 9 |
 | Journal | Short, immutable records of what happened, each with a significance | [Memory and journal](prd/components/PRD-memory-journal-v2.md) |
-| Node | One machine running `ctxd server` with its own replica, role `home` or `roaming` | [LLD: Replication](lld/LLD-replication-v16.md) 7 |
+| Node | One machine running `ctxd server` with its own replica, role `home` or `roaming` | [LLD: Replication](lld/LLD-replication-v17.md) 7 |
 | Open signal | A blocker, incident, blocking task or open flag, pinned in briefs until resolved | [LLD: Briefs and search](lld/LLD-briefs-search-v3.md) 11.4 |
 | Part | One independently versioned piece of an entry: content, status, relations, claim, meta or embedding | [LLD: Data model](lld/LLD-data-model-v3.md) 4 |
 | Path | A stable `ctxd://<scope>/<folder>/<file>` address for every entry and folder | [LLD: Data model](lld/LLD-data-model-v3.md) 4.2 |
 | Persona pool | A named set of scope grants shared by the agents assigned to it | [Persona pools and access](prd/components/PRD-pools-access-v4.md) |
 | Persona token | A token that fixes which pools a session may use | [LLD: MCP server](lld/LLD-mcp-server-v5.md) 8.4 |
-| Purge | The one operation that erases content and rewrites stored events, everywhere | [LLD: Context hygiene](lld/LLD-context-hygiene-v3.md) 7.6.6 |
-| Quarantine | Hiding one source's changes over a time window as a batch, for revert or release | [LLD: Context hygiene](lld/LLD-context-hygiene-v3.md) 7.6.2 |
+| Purge | The one operation that erases content and rewrites stored events, everywhere | [LLD: Context hygiene](lld/LLD-context-hygiene-v4.md) 7.6.6 |
+| Quarantine | Hiding one source's changes over a time window as a batch, for revert or release | [LLD: Context hygiene](lld/LLD-context-hygiene-v4.md) 7.6.2 |
 | Scope | A project or area of life; every entry belongs to exactly one | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
 | Sealed pool | A pool stored in a separate encrypted file whose key needs Touch ID | [LLD: Security and access](lld/LLD-security-access-v4.md) 10.6 |
 | Skill | A `SKILL.md` procedure shared with every agent after the owner approves it | [Skills](prd/components/PRD-skills-v3.md) |
@@ -37,7 +37,7 @@
 | Term | Definition | Specified in |
 |---|---|---|
 | A, C, H | Section ownership tags: agent-generated, co-authored (agent drafts, owner decides), human-authored | [SDD standard](standards/spec-driven-development-v1.md) |
-| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v62.md) |
+| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v63.md) |
 | ADR | Architecture decision record: numbered once, superseded rather than versioned | [ADR template](templates/adr-template.md) |
 | Constitution | The rules every agent and document obey; in this repository, `AGENTS.md` | [AGENTS.md](../AGENTS.md) |
 | Contract | The external surface of a component (MCP tools, CLI); changes need owner approval | [contracts/](contracts/) |

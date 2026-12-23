@@ -66,7 +66,8 @@ export function replayEventLog(db: Database.Database, { keepPending = false }: R
   // Clearing them first drops losers recorded under an older policy (#198: before schema 29 each
   // node favored its own human client; #322: before fork choice a node compared a content event
   // with the tip, not the fork). Other siblings (claim races, hygiene's `revert-conflict`) are
-  // left alone.
+  // left alone. A purged entry's flags and siblings are not re-derived, because the winning purge
+  // deletes them live and in replay alike (#340).
   db.exec("DELETE FROM entry_siblings WHERE (part = 'status' AND reason = 'lww') OR (part = 'content' AND reason IN ('lww', 'conflict'))");
   // Embeddings are re-derived from their events too (Spec 11.2.1), so a vector this node lost or
   // never applied comes back, and one for superseded content does not. The index is created first

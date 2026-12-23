@@ -4,6 +4,9 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a rebuild after a purge no longer loses flag rows and status siblings that other nodes kept ([#340](https://github.com/kennylhilljr/ctxd/issues/340))
+
+A purge closed an entry's flags and left its status `lww` siblings and some columns such as `status_before`, `review_after` and `skill_name` in place, while `ctxd rebuild` clears those rows and cannot recreate them from the events the purge stripped, so a rebuilt node differed from one that was not (Spec 7.3, RP-AC-5). The winning purge now deletes the entry's flag rows and its status and content conflict siblings and resets the whole stub row, on the live path and in replay alike. There is no schema change; entries purged by an older version are repaired by `ctxd rebuild`. Design: [LLD: Context hygiene v4](docs/lld/LLD-context-hygiene-v4.md) 7.6.6, [LLD: Replication v17](docs/lld/LLD-replication-v17.md) 7.4.2; tests: [Test plan v63](docs/test/test-plan-v63.md) RP-AC-5.
 ### Review: run unflag, edit, supersede and archive on a flagged entry ([#294](https://github.com/kennylhilljr/ctxd/issues/294))
 
 `ctxd review` now resolves a flagged entry without leaving the review, human only: `--unflag <ref>`, `--edit <ref>` with `--title`, `--body` or `--body-file` (updates the entry, then runs the existing human unflag to restore its status, as decided in #284), `--supersede <ref> --title <text>` and `--archive <ref> --yes`. Purge stays `ctxd purge`. Contract: [CLI reference v9](docs/contracts/cli-reference-v9.md); CH-3 in [Test plan v62](docs/test/test-plan-v62.md).
