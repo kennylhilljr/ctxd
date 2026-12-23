@@ -6,8 +6,8 @@
  * hybrid modes, and scores each against the fixture's labeled relevant sets with MRR@10, nDCG@10
  * and recall@10.
  *
- * Hybrid mode never calls the real model: a marker file at the pinned model's expected weight
- * path satisfies `isModelCached` (it only checks existence and non-zero size, the same trick
+ * Hybrid mode never calls the real model: marker files at the pinned model's expected file
+ * paths satisfy `isModelCached` (it only checks existence and non-zero size, the same trick
  * `test/unit/doctor.test.ts`'s checkSemanticSearch tests already use), and `runSearch`'s injected
  * `loadEmbedderFn` returns each query's precomputed vector instead of running real inference.
  * Corpus vectors go straight into `embeddings`/`embeddings_vec0`, exactly as a synced vector from
@@ -17,7 +17,7 @@
  */
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type Database from "better-sqlite3";
 import { HlcClock } from "../core/hlc.js";
 import { newId } from "../core/ids.js";
@@ -26,7 +26,7 @@ import { writeEntry, type WriteContext } from "../store/write.js";
 import { runSearch } from "../search/fts.js";
 import { upsertVecIndex } from "../embed/vec.js";
 import { FULL_MODEL_ID } from "../embed/compute.js";
-import { EMBEDDING_DIM, MODEL_ID, MODEL_REVISION, modelCacheDir, type Embedder } from "../embed/model.js";
+import { EMBEDDING_DIM, modelFiles, type Embedder } from "../embed/model.js";
 import { parseRef } from "../model/refs.js";
 import type { RequestContext } from "../server/context.js";
 
@@ -118,12 +118,13 @@ export function buildBenchDb(fixtures: BenchFixtures): BenchDb {
   return { db, ctx, fixtureToReal, realToFixture };
 }
 
-/** A dataDir whose pinned-model weight file exists (any non-empty file: isModelCached only checks size), so hybridRelevance's isModelCached guard passes without a real model. */
+/** A dataDir whose pinned-model files all exist (any non-empty files: isModelCached only checks presence and size), so hybridRelevance's isModelCached guard passes without a real model. */
 export function fakeCachedModelDataDir(): string {
   const dataDir = mkdtempSync(join(tmpdir(), "ctxd-search-bench-model-marker-"));
-  const weightDir = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx");
-  mkdirSync(weightDir, { recursive: true });
-  writeFileSync(join(weightDir, "model_quantized.onnx"), "marker");
+  for (const file of modelFiles(dataDir)) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "marker");
+  }
   return dataDir;
 }
 

@@ -9,17 +9,17 @@ import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import type { RequestContext } from "../../src/server/context.js";
 import { runSearch } from "../../src/search/fts.js";
-import { EMBEDDING_DIM, MODEL_ID, MODEL_REVISION, modelCacheDir, type Embedder } from "../../src/embed/model.js";
+import { EMBEDDING_DIM, modelCacheDir, modelFiles, type Embedder } from "../../src/embed/model.js";
 import { upsertVecIndex } from "../../src/embed/vec.js";
 import { embedPendingEntries, FULL_MODEL_ID } from "../../src/embed/compute.js";
 import { servePull } from "../../src/sync/pull.js";
 import { applyEvent } from "../../src/sync/apply.js";
 
-/** Places a dummy weight file at the path isModelCached checks, so hybridRelevance's gate passes before the injected fakeLoader takes over. */
+/** Places dummy model files at the paths isModelCached checks, so hybridRelevance's gate passes before the injected fakeLoader takes over. */
 function fakeModelCache(dataDir: string): void {
-  const file = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx", "model_quantized.onnx");
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, "not a real model, just a presence marker");
+  const files = modelFiles(dataDir);
+  for (const file of files) mkdirSync(join(file, ".."), { recursive: true });
+  for (const file of files) writeFileSync(file, "not a real model, just a presence marker");
 }
 
 /**

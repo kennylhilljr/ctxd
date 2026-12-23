@@ -181,10 +181,11 @@ export function checkFileVault(execFile: typeof execFileSync = execFileSync): Do
 
 /**
  * Semantic search (SPEC v8 11.2): informational when off; flags the gap when on but the model is not
- * cached, since search still runs but silently as keyword-only. A cached weight file is not proof the
+ * cached, since search still runs but silently as keyword-only. Cached model files are not proof the
  * model works (#338): a truncated or corrupt file passes `isModelCached`, and search then falls back to
- * full text (#321). So when the file is present, doctor loads the model and embeds a short probe, and
- * warns with the repair when that fails. `loadEmbedderFn` is injectable for tests.
+ * full text (#321). So when every file is present, doctor loads the model from the cache only (never the
+ * network, #352) and embeds a short probe, and warns with the repair when that fails. A partial cache
+ * counts as not cached. `loadEmbedderFn` is injectable for tests.
  */
 export async function checkSemanticSearch(
   config: CtxdConfig,

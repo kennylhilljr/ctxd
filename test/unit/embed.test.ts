@@ -7,7 +7,7 @@ import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
-import { EMBEDDING_DIM, MODEL_ID, MODEL_REVISION, isModelCached, modelCacheDir, type Embedder } from "../../src/embed/model.js";
+import { EMBEDDING_DIM, isModelCached, modelFiles, type Embedder } from "../../src/embed/model.js";
 import { upsertVecIndex, removeFromVecIndex, vecSearch } from "../../src/embed/vec.js";
 import { embedPendingEntries, ensureEmbedClient, FULL_MODEL_ID } from "../../src/embed/compute.js";
 
@@ -54,11 +54,11 @@ function note(f: Fixture, title: string, body: string): { id: string } {
   return result;
 }
 
-/** Places a dummy (non-model) weight file at exactly the path model.ts's isModelCached checks, so tests can exercise the "model is cached" branch without the real model. */
+/** Places dummy (non-model) files at exactly the paths model.ts's isModelCached checks, so tests can exercise the "model is cached" branch without the real model. */
 function fakeModelCache(dataDir: string): void {
-  const file = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx", "model_quantized.onnx");
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, "not a real model, just a presence marker");
+  const files = modelFiles(dataDir);
+  for (const file of files) mkdirSync(join(file, ".."), { recursive: true });
+  for (const file of files) writeFileSync(file, "not a real model, just a presence marker");
 }
 
 /** A unit vector with a single 1 at `dim`, for deterministic, easy-to-reason-about distances. */
@@ -74,7 +74,7 @@ describe("model.ts: cache detection", () => {
     expect(isModelCached(dataDir)).toBe(false);
   });
 
-  it("is cached once the weight file is present", () => {
+  it("is cached once every model file is present", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "ctxd-embed-datadir-"));
     fakeModelCache(dataDir);
     expect(isModelCached(dataDir)).toBe(true);
