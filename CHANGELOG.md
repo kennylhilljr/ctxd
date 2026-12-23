@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: R7 prompt hints match a multi-word prompt ([#316](https://github.com/kennylhilljr/ctxd/issues/316))
+
+R7 built an FTS5 query of quoted words joined by `OR`, and `runSearch` quoted every token again, so the query became an AND of every prompt word plus the literal word `OR`. Only a one-word prompt could match. R7 now passes the plain words with an internal `anyWord` option, and `runSearch` quotes each word and joins them with `OR`. `context_search` keeps its AND-of-words behavior; its tool schema does not accept `anyWord`.
+
 ### Fix: `ctxd doctor` warns when the cached embedding model fails to load ([#338](https://github.com/kennylhilljr/ctxd/issues/338))
 
 The semantic search check only tested that the model's weight file exists and is non-empty, so a truncated or corrupt model was reported as "hybrid search is active" while search fell back to full text (#321). When the weight file is present, doctor now loads the model and embeds a short probe string. If loading or embedding fails, or the vector has the wrong dimension, the check is a WARN that names the error and the repair: delete the model cache directory, then run `ctxd model fetch`. `ctxd model fetch` prints the same repair hint when it finds the model already cached. A missing model is still reported as before.

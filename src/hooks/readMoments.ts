@@ -148,21 +148,24 @@ export function subagentStartBrief(ctx: HookContext): HookResult {
   }
 }
 
-/** A raw prompt turned into a safe FTS5 query: word tokens OR'd together, capped so a long prompt stays cheap. */
-function ftsQueryFromPrompt(prompt: string): string | null {
+/**
+ * A raw prompt's word tokens, space-separated and capped so a long prompt stays cheap. runSearch
+ * quotes each word itself; R7 passes `anyWord` so they are OR'd. Pre-quoting and joining with
+ * " OR " here was re-quoted by runSearch into an AND of every word plus a literal "OR" (#316).
+ */
+function promptWords(prompt: string): string | null {
   const words = prompt.match(/[\p{L}\p{N}_]+/gu)?.slice(0, 8) ?? [];
-  if (words.length === 0) return null;
-  return words.map((w) => `"${w.replace(/"/g, '""')}"`).join(" OR ");
+  return words.length === 0 ? null : words.join(" ");
 }
 
 /** R7: up to 3 matching entry titles as a search hint on each prompt (PRD-hooks-v5 section 7.2), gated by `hooks.prompt_search`. Skips silently (its own stated fallback) on anything short of a match. */
 export async function promptSearchHandler(ctx: HookContext): Promise<HookResult> {
   if (!ctx.scope) return undefined;
   const promptField = ctx.adapter.fields.prompt ? ctx.input[ctx.adapter.fields.prompt] : undefined;
-  const query = typeof promptField === "string" ? ftsQueryFromPrompt(promptField) : null;
+  const query = typeof promptField === "string" ? promptWords(promptField) : null;
   if (!query) return undefined;
   try {
-    const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 200, include_proposed: false });
+    const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 200, include_proposed: false, anyWord: true });
     if (result.results.length === 0) return undefined;
     // lockWaitMs 0, as at SessionStart: the hint is on the prompt's critical path, the card is not.
     if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, result.results.map((r) => r.ref)), Date.now(), 0);
