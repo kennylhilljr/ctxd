@@ -183,7 +183,7 @@ interface Install {
   dataDir: string;
 }
 
-/** Spawns the CLI by absolute path, so the hook's own process cwd can be any directory; CLAUDE_PROJECT_DIR, which bypass checks first, is unset unless a test passes one. */
+/** Spawns the CLI by absolute path, so the hook's own process cwd can be any directory; CLAUDE_PROJECT_DIR, which bypass also checks, is unset unless a test passes one. */
 function spawnCli(args: string[], stdin: string, env: Record<string, string>, cwd: string): Promise<{ stdout: string; stderr: string; status: number; ms: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -497,9 +497,9 @@ describe("MI-AC-11: every ctxd hook exits 0 while mobile_inbox is off, through t
   }, 180_000);
 });
 
-// Issue 345: bypass checks the session directory of LLD MCP server 8.4 step 1 (CLAUDE_PROJECT_DIR
-// when set, else the working directory), the directory the `ctxd mcp` launcher checks.
-describe("HK-AC-7, TS-AC-9: bypass checks CLAUDE_PROJECT_DIR before the working directory, as the launcher does", () => {
+// Issue 345: bypass also checks the session directory of LLD MCP server 8.4 step 1
+// (CLAUDE_PROJECT_DIR when set), the directory the `ctxd mcp` launcher checks.
+describe("HK-AC-7, TS-AC-9: bypass checks CLAUDE_PROJECT_DIR as the launcher does, and still the working directory", () => {
   /** A config whose bypass pattern covers a new temporary directory, and a `sample-app` directory inside it. */
   function bypassInstall(): { config: string; inside: string } {
     const bypassed = realpathSync(mkdtempSync(join(tmpdir(), "ctxd-bypassed-")));
@@ -523,13 +523,14 @@ describe("HK-AC-7, TS-AC-9: bypass checks CLAUDE_PROJECT_DIR before the working 
     }
   }, 60_000);
 
-  it("a working directory matching hooks.bypass_patterns does not bypass when CLAUDE_PROJECT_DIR is set and does not match", async () => {
+  it("a working directory matching hooks.bypass_patterns still bypasses every event when CLAUDE_PROJECT_DIR is set and does not match", async () => {
     const { config, inside } = bypassInstall();
     const results = await replayEveryEvent("bypass-cwd-only", { config, dataDir }, { cwd: inside, env: { CLAUDE_PROJECT_DIR: REPO_ROOT }, probe: true });
     expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
     for (const r of results) {
       expect(r.status, r.label).toBe(0);
-      expect(r.storeCalls, r.label).toBeGreaterThan(0);
+      expect(r.stdout, r.label).toBe("");
+      expect(r.storeCalls, `${r.label} used ctxd's store`).toBe(0);
     }
   }, 60_000);
 });

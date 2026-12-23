@@ -282,9 +282,10 @@ export async function run(argv: string[]): Promise<number> {
   });
 
   // Bypass is checked first, before reading stdin fully or opening the database (SPEC 9.9): a
-  // bypassed session never touches the store. It is checked against the session directory of LLD
-  // MCP server 8.4 step 1 (CLAUDE_PROJECT_DIR when the client sets it, else the working directory),
-  // the directory the `ctxd mcp` launcher checks, so hooks and tools agree on a bypass (issue 345).
+  // bypassed session never touches the store. It checks the session directory of LLD MCP server
+  // 8.4 step 1 (CLAUDE_PROJECT_DIR when the client sets it), which the `ctxd mcp` launcher checks,
+  // so a bypassed project bypasses hooks too (issue 345), and still the working directory, so a
+  // session that moves into a bypassed directory leaves no trace there (HK-AC-7, TS 3.1).
   const cwd = process.cwd();
   let config: CtxdConfig | undefined;
   try {
@@ -292,7 +293,8 @@ export async function run(argv: string[]): Promise<number> {
   } catch {
     config = undefined; // no config yet (e.g. before `ctxd init`): bypass still works with no patterns configured
   }
-  if (isBypassed(sessionDir(process.env, cwd), config?.hooks.bypass_patterns ?? [])) return 0;
+  const bypassPatterns = config?.hooks.bypass_patterns ?? [];
+  if (isBypassed(cwd, bypassPatterns) || isBypassed(sessionDir(process.env, cwd), bypassPatterns)) return 0;
 
   // The master flag (FF-4's top of the `hooks.*` tree): off means every hook exits 0 at once,
   // before the database even opens, same as bypass above (PRD-feature-flags-v1 section 4).
