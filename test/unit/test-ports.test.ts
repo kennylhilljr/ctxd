@@ -11,9 +11,7 @@ import { describe, expect, it } from "vitest";
 const TEST_ROOT = join(import.meta.dirname, "..");
 
 // Still on fixed ports, fixed in its own open change. The last test fails once the file is clean, so the entry goes with it.
-const PENDING: Record<string, string> = {
-  "conformance/sync-flag-reenable.test.ts": "#335",
-};
+const PENDING: Record<string, string> = {};
 
 const FIXED_PORT_PATTERNS: [string, RegExp][] = [
   ["a PORT constant set from a numeric literal", /\b(?:[A-Z]+_)*PORT(?:_[A-Z]+)*\s*=[^=][^;]*\b[1-9]\d{2,}\b/],
