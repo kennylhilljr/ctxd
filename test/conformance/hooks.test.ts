@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hookBudgetMs } from "../../src/cli/hook.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent } from "../../src/hooks/adapters.js";
 import { FIXTURES, type ConformanceFixture } from "./fixtures.js";
-import { freePorts, ProcessTracker, STOP_TIMEOUT_MS } from "./processes.js";
+// The CLI runs through tsx directly: no npx layer to start on every call (#328, #335).
+import { CLI, freePorts, ProcessTracker, REPO_ROOT, STOP_TIMEOUT_MS, TSX } from "./processes.js";
 
 /**
  * Conformance runner (SPEC v6 section 9.7): drives the real `ctxd hook` CLI (via `tsx`, so it
@@ -18,7 +19,10 @@ import { freePorts, ProcessTracker, STOP_TIMEOUT_MS } from "./processes.js";
  * test file; never touches real client configuration or real ctxd data.
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
+// Each `run` is a cold tsx process with its own cap. A test's budget is the sum of its calls' caps,
+// so a slow start under a full parallel run is not cut off by vitest's 5 s default first (#335).
+const SPAWN_TIMEOUT_MS = 10_000;
+const budgetFor = (spawns: number): number => spawns * SPAWN_TIMEOUT_MS;
 
 let configPath: string;
 let dataDir: string;
@@ -30,10 +34,10 @@ beforeAll(() => {
   run(["init", "--config", configPath, "--data-dir", dataDir]);
   run(["client", "add", "claude-code", "--vendor", "anthropic", "--config", configPath, "--data-dir", dataDir]);
   run(["client", "add", "codex", "--vendor", "openai", "--config", configPath, "--data-dir", dataDir]);
-}, 30_000);
+}, budgetFor(3));
 
 function run(args: string[], stdin = "", env: Record<string, string> = {}): { stdout: string; stderr: string; status: number } {
-  const result = spawnSync("npx", ["tsx", "src/cli/index.ts", ...args], {
+  const result = spawnSync(TSX, [CLI, ...args], {
     cwd: REPO_ROOT,
     // CTXD_BYPASS unset explicitly: the ambient shell may set it (a sandbox safety default for
     // this repo), which would make every fixture below exit 0 with no output regardless of the
@@ -41,7 +45,7 @@ function run(args: string[], stdin = "", env: Record<string, string> = {}): { st
     env: { ...process.env, CTXD_BYPASS: "", ...env },
     input: stdin,
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: SPAWN_TIMEOUT_MS,
   });
   return { stdout: result.stdout ?? "", stderr: result.stderr ?? "", status: result.status ?? -1 };
 }
@@ -89,7 +93,7 @@ describe("conformance: fixture replay against the real ctxd hook CLI", () => {
         // non-blocking outcome: no output at all is the correct, current behavior.
         expect(result.stdout).toBe("");
       }
-    });
+    }, budgetFor(1));
   }
 });
 
@@ -108,7 +112,7 @@ describe("conformance: feature flags (PRD-feature-flags-v1), against the real ct
     const result = runHook("session-start", "claude-code", { session_id: "cc-flags-1", cwd: "/scratch/sample-app", source: "startup" }, { CTXD_FEATURE_HOOKS: "0" });
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("");
-  });
+  }, budgetFor(1));
 
   it("FF-AC-1: CTXD_FEATURE_HOOKS=0: every event of every client exits 0 with no output and no ctxd call, and no configuration file is edited", async () => {
     const configBefore = readFileSync(configPath, "utf8");
@@ -131,7 +135,7 @@ describe("conformance: feature flags (PRD-feature-flags-v1), against the real ct
     );
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("");
-  });
+  }, budgetFor(1));
 
   it("turning CTXD_FEATURE_HOOKS_PATH_GUARD back on resumes blocking", () => {
     const result = runHook(
@@ -143,7 +147,7 @@ describe("conformance: feature flags (PRD-feature-flags-v1), against the real ct
     expect(result.status).toBe(0);
     const parsed = JSON.parse(result.stdout) as { decision: string };
     expect(parsed.decision).toBe("block");
-  });
+  }, budgetFor(1));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -156,8 +160,6 @@ describe("conformance: feature flags (PRD-feature-flags-v1), against the real ct
 // when the hook is not bypassed.
 // ---------------------------------------------------------------------------------------------
 
-const TSX = join(REPO_ROOT, "node_modules", ".bin", "tsx");
-const CLI = join(REPO_ROOT, "src", "cli", "index.ts");
 const REPLAY_CONCURRENCY = 4;
 const STORE_PROBE = pathToFileURL(join(REPO_ROOT, "test", "fixtures", "store-probe.mjs")).href;
 const HOOK_TIMING = pathToFileURL(join(REPO_ROOT, "test", "fixtures", "hook-timing.mjs")).href;

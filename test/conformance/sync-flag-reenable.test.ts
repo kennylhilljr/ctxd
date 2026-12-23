@@ -6,6 +6,9 @@ import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
+// The CLI and both servers run through tsx directly, as sync.test.ts does (#328): no npx layer, so
+// a signal reaches tsx itself, which relays it to the server it started (#335).
+import { CLI, freePorts, ProcessTracker, REPO_ROOT, TSX } from "./processes.js";
 
 /**
  * FF-AC-2 (PRD-feature-flags-v4): when `sync` is switched back on after a period off, the node
@@ -14,14 +17,15 @@ import Database from "better-sqlite3";
  * written into its config), both nodes write while it is off, then it is switched back on, A's
  * server restarts, and both nodes sync both ways. The test asserts identical events and
  * materialized entries on both nodes and that every event written while the flag was off arrived.
- * Ports differ from sync.test.ts so the two files can run in parallel.
+ * Ports are picked free at run time, so this file can run beside sync.test.ts and beside another
+ * full suite on the same host (#335).
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
-const A_MCP_PORT = 18451;
-const A_SYNC_PORT = 18452;
-const B_MCP_PORT = 18461;
-const B_SYNC_PORT = 18462;
+// Each CLI call is a fresh tsx process with its own cap; a step's budget is the sum of its calls' caps.
+const SPAWN_TIMEOUT_MS = 15_000;
+const SERVER_START_MS = 15_000;
+const SERVER_STOP_MS = 10_000;
+const budgetFor = (spawns: number, extraMs = 0): number => spawns * SPAWN_TIMEOUT_MS + extraMs;
 // Same file-backed test keychain as sync.test.ts: never the developer's real Keychain.
 const KEYCHAIN_ENV = {
   CTXD_TEST_KEYCHAIN_DIR: mkdtempSync(join(tmpdir(), "ctxd-sync-reenable-keychain-")),
@@ -38,10 +42,10 @@ interface Node {
 }
 
 function run(args: string[]): { stdout: string; stderr: string; status: number } {
-  const result = spawnSync("npx", ["tsx", "src/cli/index.ts", ...args], {
+  const result = spawnSync(TSX, [CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: SPAWN_TIMEOUT_MS,
     env: { ...process.env, ...BASE_ENV },
   });
   return { stdout: result.stdout ?? "", stderr: result.stderr ?? "", status: result.status ?? -1 };
@@ -149,28 +153,35 @@ interface Server {
   output: () => string;
 }
 
+/** Every server this file started; afterAll stops any still running, whatever step failed. */
+const started = new ProcessTracker();
+
 /** Starts `ctxd server` and resolves once it prints its MCP listening line. */
 async function startServer(node: Node): Promise<Server> {
-  const proc = spawn("npx", ["tsx", "src/cli/index.ts", "server", "--config", node.configPath, "--data-dir", node.dataDir], {
+  const proc = spawn(TSX, [CLI, "server", "--config", node.configPath, "--data-dir", node.dataDir], {
     cwd: REPO_ROOT,
     env: { ...process.env, ...BASE_ENV },
   });
   let output = "";
+  started.track(proc);
+  // A spawn that fails (no tsx) has no pid; record it as output so the start loop reports it.
+  proc.once("error", (err) => (output += `spawn failed: ${err.message}\n`));
   proc.stdout?.on("data", (d: Buffer) => (output += d.toString()));
   proc.stderr?.on("data", (d: Buffer) => (output += d.toString()));
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + SERVER_START_MS;
   while (!output.includes("ctxd server listening on")) {
-    if (Date.now() > deadline || proc.exitCode !== null) throw new Error(`${node.name}'s server did not start:\n${output}`);
+    if (Date.now() > deadline || proc.exitCode !== null || proc.pid === undefined) {
+      await stopServer({ proc, output: () => output });
+      throw new Error(`${node.name}'s server did not start:\n${output}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return { proc, output: () => output };
 }
 
+/** SIGTERM (tsx relays it to the server, which frees its ports), then SIGKILL of tsx and its children if it has not exited in time; resolves once it is gone. */
 async function stopServer(server: Server | undefined): Promise<void> {
-  if (!server || server.proc.exitCode !== null) return;
-  const exited = new Promise((resolve) => server.proc.once("exit", resolve));
-  server.proc.kill("SIGTERM");
-  await exited;
+  await started.stop(server?.proc, SERVER_STOP_MS);
 }
 
 describe("FF-AC-2: switching sync back on converges with no event lost", () => {
@@ -178,10 +189,15 @@ describe("FF-AC-2: switching sync back on converges with no event lost", () => {
   let b: Node;
   let serverA: Server | undefined;
   let serverB: Server | undefined;
+  let aSyncPort: number;
+  let bSyncPort: number;
 
   beforeAll(async () => {
-    a = initNode("reenable-node-a", A_MCP_PORT, A_SYNC_PORT);
-    b = initNode("reenable-node-b", B_MCP_PORT, B_SYNC_PORT);
+    const [aMcpPort, aSync, bMcpPort, bSync] = (await freePorts(4)) as [number, number, number, number];
+    aSyncPort = aSync;
+    bSyncPort = bSync;
+    a = initNode("reenable-node-a", aMcpPort, aSyncPort);
+    b = initNode("reenable-node-b", bMcpPort, bSyncPort);
     // The three-call key-bound bootstrap from sync.test.ts.
     const idA = identity(a);
     const idB = identity(b);
@@ -191,12 +207,12 @@ describe("FF-AC-2: switching sync back on converges with no event lost", () => {
     setSync(a, "on");
     setSync(b, "on");
     [serverA, serverB] = await Promise.all([startServer(a), startServer(b)]);
-    await Promise.all([waitForListener(A_SYNC_PORT), waitForListener(B_SYNC_PORT)]);
-  }, 120_000);
+    await Promise.all([waitForListener(aSyncPort), waitForListener(bSyncPort)]);
+  }, budgetFor(9, SERVER_START_MS + 10_000)); // two inits, two identities, three add-peers, two flag sets, then both servers
 
   afterAll(async () => {
-    await Promise.all([stopServer(serverA), stopServer(serverB)]);
-  });
+    await started.stopAll(SERVER_STOP_MS);
+  }, 2 * SERVER_STOP_MS + 5_000);
 
   it("FF-AC-2: A converges with B after sync is switched off, both nodes write, and it is switched back on", async () => {
     // Baseline: both nodes in sync before the flag goes off.
@@ -212,7 +228,7 @@ describe("FF-AC-2: switching sync back on converges with no event lost", () => {
     await stopServer(serverA);
     serverA = await startServer(a);
     expect(serverA.output()).not.toContain("sync listener");
-    expect(await listenerUp(A_SYNC_PORT)).toBe(false);
+    expect(await listenerUp(aSyncPort)).toBe(false);
 
     // Both nodes write while it is off; B cannot reach A.
     for (let i = 1; i <= 2; i++) {
@@ -233,7 +249,7 @@ describe("FF-AC-2: switching sync back on converges with no event lost", () => {
     setSync(a, "on");
     await stopServer(serverA);
     serverA = await startServer(a);
-    await waitForListener(A_SYNC_PORT);
+    await waitForListener(aSyncPort);
 
     // Sync both ways.
     const bPull = syncFrom(b, a);
