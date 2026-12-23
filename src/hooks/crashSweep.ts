@@ -26,6 +26,7 @@ import { decodeHlc } from "../core/hlc.js";
 import { isFlagOn } from "../config/flags.js";
 import { readStateFile, withLock } from "./stateFile.js";
 import { applySessionEndTicket, performSessionEnd, type SessionEndTicket } from "./writeMoments.js";
+import { sweptSessionPools } from "./sessionPersona.js";
 import { runSkillSyncTicket, type SkillSyncTicket } from "../skills/sync.js";
 
 export interface SweptSession {
@@ -34,7 +35,7 @@ export interface SweptSession {
 }
 
 /** Sessions on `nodeId` that stopped reporting more than `graceMinutes` ago are finalized as ended. */
-export function crashSweep(db: Database.Database, nodeId: string, graceMinutes: number, flags?: Map<string, boolean>): SweptSession[] {
+export function crashSweep(db: Database.Database, nodeId: string, graceMinutes: number, flags?: Map<string, boolean>, dataDir?: string): SweptSession[] {
   const cutoff = Date.now() - graceMinutes * 60_000;
   const candidates = db
     .prepare(
@@ -66,6 +67,8 @@ export function crashSweep(db: Database.Database, nodeId: string, graceMinutes: 
             cwd: row.cwd,
             startedAtMs: Date.parse(row.started_at),
             flags,
+            // The pools its SessionStart recorded, or _me-only: never a persona guessed from the scope (issue 286).
+            assumedPools: sweptSessionPools(db, dataDir, row.session_ref, row.client_id),
           });
         } catch {
           // A failed mechanical sweep is not worth breaking SessionStart over; the session stays swept.

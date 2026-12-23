@@ -24,6 +24,8 @@ import { isBypassed, resolveScope } from "../hooks/scope.js";
 import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
+import { personaScope, resolveSessionPersona } from "../access/persona.js";
+import { recordSessionPersona } from "../hooks/sessionPersona.js";
 
 export interface HookContext {
   db: Database.Database;
@@ -42,6 +44,12 @@ export interface HookContext {
   flags?: Map<string, boolean>;
   /** The resolved --config path, passed through to a detached `ctxd worker` (SPEC 9.7) so it reads the same config as this hook. Optional for the same reason flags is: older HookContext literals in tests still work, and a spawned worker with no path falls back to its own default. */
   configPath?: string;
+  /**
+   * The pools this session runs under, resolved exactly as the `ctxd mcp` launcher resolves them
+   * (src/access/persona.ts, HK-23, issue 286). Optional for the same reason flags is; hookAssumedPools
+   * resolves it from the scope alone when a test literal leaves it out.
+   */
+  assumedPools?: readonly string[];
 }
 
 export type HookResult = { text?: string; block?: { reason: string } } | undefined;
@@ -115,6 +123,7 @@ export async function dispatchWithDb(
   config: CtxdConfig | undefined = undefined,
   flags: Map<string, boolean> = resolveFlags(config),
   configPath = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<HookResult> {
   const client = db.prepare("SELECT client_id FROM clients WHERE name = ?").get(clientName) as { client_id: string } | undefined;
   const node = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
@@ -154,6 +163,25 @@ export async function dispatchWithDb(
 
   const handler = HOOK_HANDLERS[event];
   if (!handler) return undefined;
+
+  // The persona, as the launcher chooses it (LLD MCP server 8.4 steps 1, 3 and 4): an explicit
+  // --scope, else the scope of the session's directory (CLAUDE_PROJECT_DIR when the client sets
+  // it, as the launcher reads it, else the hook's cwd), then CTXD_POOL or the pools granting it.
+  // PreToolUse fires on every tool call and its path guard never uses pools, so it skips this.
+  let assumedPools: string[] | undefined;
+  if (event !== "pre-tool-use") {
+    const scope = personaScope(db, {
+      scopeArg,
+      cwd,
+      scopeMap,
+      bypassPatterns: config?.hooks.bypass_patterns ?? [],
+      env,
+      resolvedForCwd: scopeResult.scope,
+    });
+    assumedPools = resolveSessionPersona(db, client.client_id, { ctxdPool: env.CTXD_POOL, scope }).assumedPools;
+    // Kept for the crash sweep, which sees neither CTXD_POOL nor the session directory (src/hooks/sessionPersona.ts).
+    if (event === "session-start" && dataDir) recordSessionPersona(dataDir, sessionRef, assumedPools);
+  }
   const ctx: HookContext = {
     db,
     nodeId: node.node_id,
@@ -169,6 +197,7 @@ export async function dispatchWithDb(
     config,
     flags,
     configPath,
+    assumedPools,
   };
   return await handler(ctx);
 }

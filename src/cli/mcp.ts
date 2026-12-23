@@ -21,60 +21,23 @@ import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
-import type Database from "better-sqlite3";
 import { resolveConfigPath, resolveDataDir, tokensDir } from "./common.js";
 import { loadConfig } from "../config/config.js";
 import { openDatabase } from "../store/db.js";
 import { readSecret } from "../access/keychain.js";
 import { parseListen } from "../server/http.js";
+import type Database from "better-sqlite3";
+import { personaScope, resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
 
 const SERVICE = "ctxd";
 
-interface PersonaResolution {
-  poolIds: string[];
-  notice?: string;
-}
-
-function resolvePersona(db: Database.Database, clientId: string, ctxdPool: string | undefined, scopeName: string | undefined): PersonaResolution {
-  if (ctxdPool) {
-    const names = ctxdPool
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const ids: string[] = [];
-    for (const name of names) {
-      const row = db.prepare("SELECT pool_id FROM pools WHERE name = ?").get(name) as { pool_id: string } | undefined;
-      if (!row) return { poolIds: [], notice: `CTXD_POOL names an unknown pool "${name}"; falling back to _me-only.` };
-      ids.push(row.pool_id);
-    }
-    return { poolIds: [...new Set(ids)].sort() };
-  }
-
-  if (scopeName) {
-    const scope = db.prepare("SELECT scope_id FROM scopes WHERE name = ?").get(scopeName) as { scope_id: string } | undefined;
-    if (!scope) return { poolIds: [], notice: `--scope "${scopeName}" is not bound to a ctxd scope; falling back to _me-only.` };
-    const pools = db
-      .prepare(
-        "SELECT pool_id FROM pool_grants WHERE scope_id = ? AND pool_id IN (SELECT pool_id FROM pool_members WHERE principal = ?)",
-      )
-      .all(scope.scope_id, `client:${clientId}`) as { pool_id: string }[];
-    if (pools.length === 1) return { poolIds: [pools[0]!.pool_id] };
-    if (pools.length > 1) {
-      const pref = db.prepare("SELECT pool_id FROM persona_prefs WHERE client_id = ? AND scope_id = ?").get(clientId, scope.scope_id) as
-        | { pool_id: string }
-        | undefined;
-      if (pref) return { poolIds: [pref.pool_id] };
-      return {
-        poolIds: [],
-        notice: `${pools.length} pools grant "${scopeName}"; falling back to _me-only. Use ctxd persona prefer to resolve.`,
-      };
-    }
-  }
-
-  return { poolIds: [] };
-}
-
-function resolveToken(configPath: string, clientName: string, poolIds: readonly string[]): { token: string; notice?: string } {
+/**
+ * Step 4: the persona's token from the Keychain, or the `_me`-only token file with a notice when
+ * the persona has no issued token in the store or no Keychain secret. `assumedPools` is what the
+ * session runs under, the same value the hook CLI computes (resolveSessionPersona).
+ */
+function resolveToken(configPath: string, clientName: string, persona: SessionPersona): { token: string; notice?: string } {
+  const poolIds = persona.assumedPools;
   if (poolIds.length > 0) {
     const secret = readSecret(SERVICE, `${clientName}/${poolIds.join(",")}`);
     if (secret) return { token: secret };
@@ -83,11 +46,40 @@ function resolveToken(configPath: string, clientName: string, poolIds: readonly 
   try {
     return {
       token: readFileSync(tokenPath, "utf8").trim(),
-      notice: poolIds.length > 0 ? `No persona token issued for [${poolIds.join(", ")}]; using the _me-only token instead.` : undefined,
+      notice: poolIds.length > 0 ? `No Keychain secret for persona [${poolIds.join(", ")}]; using the _me-only token instead.` : undefined,
     };
   } catch {
     throw new Error(`no token found for client "${clientName}" (looked in the Keychain and ${tokenPath})`);
   }
+}
+
+/**
+ * Steps 3 and 4 for one client: the persona (shared with the hook CLI, src/access/persona.ts) and
+ * the token to present for it, with any notices for stderr. Split out of `run` so tests can check
+ * the launcher and the hooks choose the same pools (HK-23, issue 286).
+ */
+export function launcherToken(
+  db: Database.Database,
+  configPath: string,
+  client: { id: string; name: string },
+  inputs: PersonaInputs,
+): { token: string; assumedPools: string[]; notices: string[] } {
+  const persona = resolveSessionPersona(db, client.id, inputs);
+  const resolved = resolveToken(configPath, client.name, persona);
+  const notices = [persona.notice, resolved.notice].filter((n): n is string => n !== undefined);
+  return { token: resolved.token, assumedPools: resolved.notice ? [] : persona.assumedPools, notices };
+}
+
+/** The scope that picks the persona in step 3: an explicit `--scope`, else the scope of the session's directory (section 3). */
+export function launcherScope(
+  db: Database.Database,
+  scopeArg: string | undefined,
+  scopeMap: Record<string, string>,
+  bypassPatterns: readonly string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): string | null {
+  return personaScope(db, { scopeArg, cwd, scopeMap, bypassPatterns, env });
 }
 
 type JsonRpcId = string | number | null;
@@ -340,10 +332,9 @@ export async function run(argv: string[]): Promise<number> {
         console.error(`ctxd mcp: client "${clientName}" not found.`);
         return 1;
       }
-      const persona = resolvePersona(db, client.client_id, process.env.CTXD_POOL, values.scope);
-      if (persona.notice) console.error(`ctxd mcp: ${persona.notice}`);
-      const resolved = resolveToken(configPath, clientName, persona.poolIds);
-      if (resolved.notice) console.error(`ctxd mcp: ${resolved.notice}`);
+      const scope = launcherScope(db, values.scope, config.scope_map ?? {}, config.hooks.bypass_patterns ?? []);
+      const resolved = launcherToken(db, configPath, { id: client.client_id, name: clientName }, { ctxdPool: process.env.CTXD_POOL, scope });
+      for (const notice of resolved.notices) console.error(`ctxd mcp: ${notice}`);
       token = resolved.token;
       listen = config.mcp.listen;
     } finally {

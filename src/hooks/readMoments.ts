@@ -14,12 +14,11 @@
  *   gated by the `hooks.prompt_search` flag (M3 slice 1, PRD-feature-flags-v1); the flag is the
  *   per-machine enable switch, still off by default since it costs tokens on every turn.
  *
- * assumedPools is resolved from the client's own issued persona token (store/snapshot.ts's
- * resolveAssumedPools), not hardcoded to []: a hook call presents no bearer token to resolve by
- * hash the way the MCP server's auth.ts does, but `ctxd persona issue <client> <pool>` is exactly
- * how a client is meant to be given pool-granted scopes in the first place, hooks included. A
- * client nobody has issued a persona for falls back to [] (SPEC v6 section 3: _me-only), matching
- * a plain token with no persona.
+ * assumedPools is the session persona the `ctxd mcp` launcher also chooses (src/access/persona.ts,
+ * HK-23): CTXD_POOL, else the pools granting the scope, used only when that persona has an issued
+ * token. A hook call presents no bearer token to resolve by hash the way the MCP server's auth.ts
+ * does, so it reads the same choice from the store. A persona with no issued token falls back to
+ * [] (SPEC v6 section 3: _me-only), as the launcher falls back to the plain token.
  *
  * An unassigned agent (in no pool) starting a session in a scope it cannot read gets a brief
  * built from global _me, headed by the unassigned notice, instead of the unavailable fallback
@@ -29,12 +28,13 @@ import { HlcClock } from "../core/hlc.js";
 import { assembleBrief, assembleBriefParts, recordBriefed, type BriefInput, type BriefSection } from "../brief/assemble.js";
 import { composeBriefText, cutToFit, dropSectionsToFit } from "../brief/budget.js";
 import { runSearch } from "../search/fts.js";
-import { loadAccessSnapshot, resolveAssumedPools } from "../store/snapshot.js";
+import { loadAccessSnapshot } from "../store/snapshot.js";
 import { clientInfoOf, loadScopeInfos } from "../tools/support.js";
 import { accessLevel, atLeast, poolsOf } from "../access/level.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
+import { hookAssumedPools } from "../access/persona.js";
 import { isFlagOn } from "../config/flags.js";
 import { kindsForRefs, recordSources, refsForEntryIds } from "./sourcesCard.js";
 
@@ -55,7 +55,7 @@ function requestContextOf(ctx: HookContext): RequestContext {
     clientId: ctx.clientId,
     clientName: ctx.clientName,
     vendor: row?.vendor ?? "other",
-    assumedPools: resolveAssumedPools(ctx.db, ctx.clientId),
+    assumedPools: hookAssumedPools(ctx),
   };
 }
 

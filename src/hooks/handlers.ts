@@ -25,7 +25,7 @@ HOOK_HANDLERS["session-start"] = async (ctx: HookContext): Promise<HookResult> =
   if (isFlagOn(ctx.flags, "hooks.crash_sweep")) {
     const graceMinutes = ctx.config?.hooks.crash_grace_minutes ?? 30;
     await withDeadline(300, async () => {
-      crashSweep(ctx.db, ctx.nodeId, graceMinutes, ctx.flags);
+      crashSweep(ctx.db, ctx.nodeId, graceMinutes, ctx.flags, ctx.dataDir);
       await sweepLeftoverTickets(ctx.db, ctx.nodeId, ctx.dataDir, graceMinutes, ctx.flags, ctx.configPath ?? "");
     });
   }
