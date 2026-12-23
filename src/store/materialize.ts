@@ -825,12 +825,18 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     if (alreadyPurged && isStaleByHlc(e.hlc, before.updated_hlc)) return;
     // Flag rows, status lww siblings and content conflict siblings all derive from events this
     // purge strips; a rebuild clears them and cannot re-derive them (Spec 7.4.2, 7.4.3), so the
-    // winning purge drops them on every path alike (#322, #340). Other siblings (claim races,
-    // revert conflicts) survive a rebuild and are left alone here too.
+    // winning purge drops them on every path alike (#322, #340). Revert conflict siblings survive a
+    // rebuild and are left alone here too; claim siblings are dropped with the lease below (#354).
     db.prepare(
       "DELETE FROM entry_siblings WHERE entry_id = ? AND ((part = 'status' AND reason = 'lww') OR (part = 'content' AND reason IN ('lww', 'conflict')))",
     ).run(e.entryId);
     db.prepare("DELETE FROM flags WHERE entry_id = ?").run(e.entryId);
+    // A purged task's lease, its claim race losers and its overlap pairs derive from claim events
+    // this purge strips too, so a rebuild or a node that first syncs after the purge never has them
+    // (Spec 7.3, 7.6.6, #354). Drop them here, live and in replay alike, so every node converges.
+    db.prepare("DELETE FROM leases WHERE task_id = ?").run(e.entryId);
+    db.prepare("DELETE FROM entry_siblings WHERE entry_id = ? AND part = 'claim'").run(e.entryId);
+    db.prepare("DELETE FROM claim_overlaps WHERE task_id = ? OR other_task_id = ?").run(e.entryId, e.entryId);
     // UPSERT, not a plain UPDATE (SPEC v7 7.6.6): a rebuild replays the create event neutered to
     // {"purged": true} (the guard at the top of this function), so the row may not exist yet when
     // this purge event itself is replayed. scope_id/kind come from the purge event's own payload
