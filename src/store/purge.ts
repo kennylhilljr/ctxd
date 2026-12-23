@@ -14,8 +14,8 @@ import { nextEventHlc } from "./hlc.js";
 
 /**
  * `ctxd purge <ref> --reason <text>` (SPEC v7 section 7.6.6): human only, confirmed. Erases
- * content in place, deletes its FTS row, detaches its relations, and rewrites every OTHER
- * stored event for the entry to {"purged": true} -- the one operation that rewrites events
+ * content in place, deletes its FTS row, detaches its relations, and rewrites every stored
+ * non-purge event for the entry to {"purged": true} -- the one operation that rewrites events
  * (ADR-0002's own carve-out). The fingerprint blocks re-inserting the same content later
  * (store/write.ts checks it on create).
  *

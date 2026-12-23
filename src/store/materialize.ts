@@ -880,7 +880,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       e.hlc,
       e.hlc,
     );
-    // The one-time erasure (FTS row, relations, every other stored event) already
+    // The one-time erasure (FTS row, relations, every stored non-purge event) already
     // ran when the entry was first purged; a later-HLC purge event that wins here (above) only
     // updates the row's own columns. Re-running the FTS 'delete' command against content that is
     // no longer indexed (this entry's real title/body were removed by that first purge) corrupts
