@@ -38,10 +38,12 @@ export function flagEntry(ctx: WriteContext, input: FlagInput): FlagResult {
   const { db } = ctx;
   const parsed = parseRef(input.ref);
   const id = parsed ? parsed.id : input.ref;
-  const row = db.prepare("SELECT entry_id, scope_id FROM entries WHERE entry_id = ?").get(id) as
-    | { entry_id: string; scope_id: string }
+  const row = db.prepare("SELECT entry_id, scope_id, purged_at FROM entries WHERE entry_id = ?").get(id) as
+    | { entry_id: string; scope_id: string; purged_at: string | null }
     | undefined;
-  if (!row) throw new CtxdError("NOT_FOUND", `Entry not found: ${input.ref}`, {}, "ref");
+  // A purged entry is erased (SPEC 7.6.6): peers strip a late flag event for it, so a flag accepted
+  // here would leave this node alone with a flagged entry, a flag row and its free-text reason (#355).
+  if (!row || row.purged_at !== null) throw new CtxdError("NOT_FOUND", `Entry not found: ${input.ref}`, {}, "ref");
 
   const client = loadClient(db, ctx.clientId);
   if (!client) throw new CtxdError("UNAUTHORIZED", "Unknown or revoked client");
