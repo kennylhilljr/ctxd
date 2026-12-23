@@ -149,12 +149,27 @@ export function subagentStartBrief(ctx: HookContext): HookResult {
 }
 
 /**
+ * A fixed English stop-word list used only for R7 prompt hints. Technical words such as "file"
+ * and "test" are kept off it on purpose, since they are often what a prompt is about.
+ */
+const PROMPT_STOP_WORDS: ReadonlySet<string> = new Set([
+  "a", "an", "the",
+  "i", "me", "my", "we", "us", "our", "you", "your", "he", "him", "his", "she", "her", "it", "its", "they", "them", "their", "this", "that", "these", "those", "who", "whom", "whose", "which", "what",
+  "about", "after", "at", "before", "between", "by", "for", "from", "in", "into", "of", "off", "on", "onto", "out", "over", "through", "to", "under", "until", "up", "via", "with", "within", "without",
+  "am", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did", "have", "has", "had", "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+  "please", "pls", "help",
+  "s", "t", "d", "m", "ll", "re", "ve", "don", "doesn", "didn", "isn", "aren", "wasn", "couldn", "wouldn", "shouldn",
+]);
+
+/**
  * A raw prompt's word tokens, space-separated and capped so a long prompt stays cheap. runSearch
  * quotes each word itself; R7 passes `anyWord` so they are OR'd. Pre-quoting and joining with
  * " OR " here was re-quoted by runSearch into an AND of every word plus a literal "OR" (#316).
+ * Stop words are dropped before the cap so they cannot use it up or match unrelated entries; a
+ * prompt made only of stop words gives null, so no search runs (#331).
  */
 function promptWords(prompt: string): string | null {
-  const words = prompt.match(/[\p{L}\p{N}_]+/gu)?.slice(0, 8) ?? [];
+  const words = prompt.match(/[\p{L}\p{N}_]+/gu)?.filter((word) => !PROMPT_STOP_WORDS.has(word.toLowerCase())).slice(0, 8) ?? [];
   return words.length === 0 ? null : words.join(" ");
 }
 
