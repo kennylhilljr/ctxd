@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a purged entry is never a quarantine or rollback batch member ([#360](https://github.com/kennylhilljr/ctxd/issues/360))
+
+A purge keeps an entry's events and only strips their payloads, so `ctxd quarantine` and `ctxd scope rollback` still selected a purged stub: quarantine made it a batch member and moved it from `archived` to `quarantined`, and rollback tombstoned it, with status events every peer strips, so the purging node diverged and a rebuild kept the difference. Both now skip purged entries (a selector that matches only purged entries matches nothing), and the rollback preview no longer lists them. `ctxd batch revert` and `ctxd batch release` write no event for a member whose entry was purged after its batch opened and just close that member.
+
 ### Fix: flag and status writes on a purged entry are rejected ([#355](https://github.com/kennylhilljr/ctxd/issues/355))
 
 `flagEntry` and `setEntryStatus` did not check `purged_at`. Flagging a purged stub (an agent can do it with `context_flag`) made it `flagged` with a flag row, its unstripped free-text reason and an open flag signal on the writing node only: peers strip the late event and keep the stub `archived`, and a rebuild kept the difference. A status change (tidy, review, a mirror status edit) did the same to the status. Both now fail with `NOT_FOUND`, as an update and a claim on a purged entry do. A new entry whose `supersedes` names a purged entry is rejected as a target not found, since marking the stub superseded was the same divergence. Confirming a mirror archive request for an entry purged since only drops the request, since the purge already archived it.
