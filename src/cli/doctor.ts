@@ -19,7 +19,7 @@ import { type CtxdConfig, loadConfig } from "../config/config.js";
 import { isFlagOn, resolveFlags } from "../config/flags.js";
 import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { sanitizeCapture } from "../security/redact.js";
-import { isModelCached, modelCacheDir } from "../embed/model.js";
+import { EMBEDDING_DIM, isModelCached, loadEmbedder, modelCacheDir } from "../embed/model.js";
 import { peerSyncAges } from "../sync/freshness.js";
 import { rawPeerOutgoingTokenPeers } from "../sync/peer-token.js";
 import {
@@ -179,17 +179,46 @@ export function checkFileVault(execFile: typeof execFileSync = execFileSync): Do
   }
 }
 
-/** Semantic search (SPEC v8 11.2): informational when off; flags the gap when on but the model is not cached, since search still runs but silently as keyword-only. */
-export function checkSemanticSearch(config: CtxdConfig, dataDir: string): DoctorCheck {
+/**
+ * Semantic search (SPEC v8 11.2): informational when off; flags the gap when on but the model is not
+ * cached, since search still runs but silently as keyword-only. A cached weight file is not proof the
+ * model works (#338): a truncated or corrupt file passes `isModelCached`, and search then falls back to
+ * full text (#321). So when the file is present, doctor loads the model and embeds a short probe, and
+ * warns with the repair when that fails. `loadEmbedderFn` is injectable for tests.
+ */
+export async function checkSemanticSearch(
+  config: CtxdConfig,
+  dataDir: string,
+  loadEmbedderFn: typeof loadEmbedder = loadEmbedder,
+): Promise<DoctorCheck> {
+  const name = "semantic search";
   const on = isFlagOn(resolveFlags(config), "semantic_search");
-  if (!on) return { name: "semantic search", ok: true, detail: "semantic_search is off; keyword search only" };
-  const cached = isModelCached(dataDir);
+  if (!on) return { name, ok: true, detail: "semantic_search is off; keyword search only" };
+  const cacheDir = modelCacheDir(dataDir);
+  if (!isModelCached(dataDir)) {
+    return {
+      name,
+      ok: false,
+      detail: `semantic_search is on but the embedding model is not cached at ${cacheDir}; search degrades to keyword-only. Run "ctxd model fetch".`,
+    };
+  }
+  let problem: string | null = null;
+  try {
+    const embedder = await loadEmbedderFn(dataDir);
+    if (!embedder) problem = "the model did not load";
+    else {
+      const vector = await embedder.embed("ctxd doctor probe");
+      if (vector.length !== EMBEDDING_DIM) problem = `the model returned a ${vector.length}-dimension vector, expected ${EMBEDDING_DIM}`;
+    }
+  } catch (err) {
+    problem = oneLine(err instanceof Error ? err.message : String(err), 200);
+  }
+  if (problem === null) return { name, ok: true, detail: "embedding model is cached and loads; hybrid search is active" };
   return {
-    name: "semantic search",
-    ok: cached,
-    detail: cached
-      ? "embedding model is cached; hybrid search is active"
-      : `semantic_search is on but the embedding model is not cached at ${modelCacheDir(dataDir)}; search degrades to keyword-only. Run "ctxd model fetch".`,
+    name,
+    ok: false,
+    warning: true,
+    detail: `the cached embedding model at ${cacheDir} fails to load (${problem}); search falls back to keyword-only. If the cached files are damaged, delete ${cacheDir}, then run "ctxd model fetch".`,
   };
 }
 
@@ -227,6 +256,7 @@ export interface DoctorOptions {
   home?: string;
   fetchImpl?: typeof fetch;
   execFile?: typeof execFileSync;
+  loadEmbedder?: typeof loadEmbedder;
 }
 
 /** Replicated events a pull refused and keeps retrying (#74): each one is data a peer has that this node does not. */
@@ -338,7 +368,7 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     checkMirrorSkips(db),
     checkFileVault(opts.execFile),
     checkHookInstallation(opts.home),
-    checkSemanticSearch(config, opts.dataDir),
+    await checkSemanticSearch(config, opts.dataDir, opts.loadEmbedder),
     checkBackupAge(opts.dataDir, config),
   ];
 }

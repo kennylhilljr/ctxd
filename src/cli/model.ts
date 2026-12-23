@@ -12,6 +12,7 @@ import { runLocalModelSuggestions } from "../local-model/suggestions.js";
 async function runFetch(dataDir: string): Promise<number> {
   if (isModelCached(dataDir)) {
     console.log(`ctxd model: ${MODEL_ID}@${MODEL_REVISION.slice(0, 8)} is already cached at ${modelCacheDir(dataDir)}.`);
+    console.log(`If "ctxd doctor" reports that the cached model fails to load, delete ${modelCacheDir(dataDir)} and run "ctxd model fetch" again.`);
     return 0;
   }
   console.log(`ctxd model: fetching ${MODEL_ID}@${MODEL_REVISION.slice(0, 8)} to ${modelCacheDir(dataDir)}...`);
