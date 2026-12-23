@@ -498,8 +498,8 @@ describe("MI-AC-11: every ctxd hook exits 0 while mobile_inbox is off, through t
 });
 
 // Issue 345: bypass also checks the session directory of LLD MCP server 8.4 step 1
-// (CLAUDE_PROJECT_DIR when set), the directory the `ctxd mcp` launcher checks.
-describe("HK-AC-7, TS-AC-9: bypass checks CLAUDE_PROJECT_DIR as the launcher does, and still the working directory", () => {
+// (CLAUDE_PROJECT_DIR when set), the directory the `ctxd mcp` launcher reads.
+describe("HK-AC-7, TS-AC-9: bypass checks CLAUDE_PROJECT_DIR, the launcher's session directory, and still the working directory", () => {
   /** A config whose bypass pattern covers a new temporary directory, and a `sample-app` directory inside it. */
   function bypassInstall(): { config: string; inside: string } {
     const bypassed = realpathSync(mkdtempSync(join(tmpdir(), "ctxd-bypassed-")));

@@ -4,9 +4,9 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
-### Fix: hooks check bypass against `CLAUDE_PROJECT_DIR` as well as the working directory, as the `ctxd mcp` launcher does ([#345](https://github.com/kennylhilljr/ctxd/issues/345))
+### Fix: hooks check bypass against `CLAUDE_PROJECT_DIR` as well as the working directory ([#345](https://github.com/kennylhilljr/ctxd/issues/345))
 
-The hook CLI checked `hooks.bypass_patterns` against its process working directory only, while Spec 8.4 step 1 takes `CLAUDE_PROJECT_DIR` when the client sets it and the launcher reads it that way, so when the two differed a session's hooks and tools could disagree on whether it was bypassed. Hooks now also check the launcher's session directory (`sessionDir`, `src/access/persona.ts`): a `CLAUDE_PROJECT_DIR` that matches a pattern bypasses every hook. A working directory that matches still bypasses too, so a session that moves into a bypassed directory leaves no trace there (HK-AC-7). `CTXD_BYPASS` is unchanged, and the hook's own scope still follows its working directory. Design: [LLD: Hooks v7](docs/lld/LLD-hooks-v7.md) 3.3.
+The hook CLI checked `hooks.bypass_patterns` against its process working directory only, while Spec 8.4 step 1 takes `CLAUDE_PROJECT_DIR` when the client sets it and the launcher reads it that way, so when the two differed a session's hooks and tools could disagree on whether it was bypassed. Hooks now also check the session directory the launcher reads (`sessionDir`, `src/access/persona.ts`): a `CLAUDE_PROJECT_DIR` that matches a pattern bypasses every hook. A working directory that matches still bypasses too, so a session that moves into a bypassed directory leaves no trace there (HK-AC-7). `CTXD_BYPASS` is unchanged, and the hook's own scope still follows its working directory. Design: [LLD: Hooks v7](docs/lld/LLD-hooks-v7.md) 3.3.
 
 ### Fix: `ctxd mcp` serves no tools in a bypassed directory ([#342](https://github.com/kennylhilljr/ctxd/issues/342))
 

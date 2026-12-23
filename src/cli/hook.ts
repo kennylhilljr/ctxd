@@ -283,9 +283,10 @@ export async function run(argv: string[]): Promise<number> {
 
   // Bypass is checked first, before reading stdin fully or opening the database (SPEC 9.9): a
   // bypassed session never touches the store. It checks the session directory of LLD MCP server
-  // 8.4 step 1 (CLAUDE_PROJECT_DIR when the client sets it), which the `ctxd mcp` launcher checks,
-  // so a bypassed project bypasses hooks too (issue 345), and still the working directory, so a
-  // session that moves into a bypassed directory leaves no trace there (HK-AC-7, TS 3.1).
+  // 8.4 step 1 (CLAUDE_PROJECT_DIR when the client sets it), the directory the `ctxd mcp` launcher
+  // reads, so a bypassed project bypasses its hooks wherever they run (issue 345), and still the
+  // working directory, so a session that moves into a bypassed directory leaves no trace there
+  // (HK-AC-7, TS 3.1).
   const cwd = process.cwd();
   let config: CtxdConfig | undefined;
   try {
