@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bypassedResponseFor, launcherDir, run } from "../../src/cli/mcp.js";
+import { bypassedResponseFor, run } from "../../src/cli/mcp.js";
 
 /**
  * #342: SPEC 8.4 step 2. A `ctxd mcp` launcher started in a bypassed directory (`hooks.bypass_patterns`
@@ -136,12 +136,6 @@ describe("ctxd mcp launcher in a bypassed directory (SPEC 8.4 step 2, #342)", ()
     const { code } = await launch(["--client", "claude-code", "--config", f.configPath], {}, join(f.root, "normal"), []);
     expect(code).toBe(1);
     expect(errors.mock.calls.flat().join("\n")).toContain("Database not found");
-  });
-
-  it("launcherDir prefers CLAUDE_PROJECT_DIR and falls back to the working directory", () => {
-    expect(launcherDir({ CLAUDE_PROJECT_DIR: "/work/sample-app" }, "/elsewhere")).toBe("/work/sample-app");
-    expect(launcherDir({}, "/elsewhere")).toBe("/elsewhere");
-    expect(launcherDir({ CLAUDE_PROJECT_DIR: "" }, "/elsewhere")).toBe("/elsewhere");
   });
 
   it("answers every request in a line, ignores notifications and rejects other methods", () => {

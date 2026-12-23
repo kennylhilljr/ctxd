@@ -27,7 +27,7 @@ import { openDatabase } from "../store/db.js";
 import { readSecret } from "../access/keychain.js";
 import { parseListen } from "../server/http.js";
 import type Database from "better-sqlite3";
-import { personaScope, resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
+import { personaScope, resolveSessionPersona, sessionDir as sessionDirOf, type PersonaInputs, type SessionPersona } from "../access/persona.js";
 import { isBypassed } from "../hooks/scope.js";
 import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 
@@ -308,11 +308,6 @@ export async function ensureServerRunning(listen: string, dataDir: string, confi
   // answers the calling client instead of hanging if the server truly never comes up.
 }
 
-/** Step 1: the session's working directory, `CLAUDE_PROJECT_DIR` if set, otherwise the process working directory. */
-export function launcherDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
-  return env.CLAUDE_PROJECT_DIR || cwd;
-}
-
 /**
  * Step 2 (#342): the reply to one stdin line from a launcher started in a bypassed directory, or
  * null when nothing should be written. It serves no tools and never reaches the server: `initialize`
@@ -397,7 +392,7 @@ export async function run(
 
   // SPEC 8.4 step 2: a bypassed directory gets no tools, no persona, no token and no server.
   // CTXD_BYPASS is checked before the config is read, so it works with no config, as in the hooks.
-  const sessionDir = launcherDir(io.env, io.cwd);
+  const sessionDir = sessionDirOf(io.env, io.cwd); // step 1
   const serveNoTools = (): Promise<number> => {
     console.error("ctxd mcp: this directory is bypassed; serving no tools.");
     return serveLines(io, bypassedResponseFor);
@@ -419,8 +414,8 @@ export async function run(
         console.error(`ctxd mcp: client "${clientName}" not found.`);
         return 1;
       }
-      const scope = launcherScope(db, values.scope, config.scope_map ?? {}, config.hooks.bypass_patterns ?? []);
-      const resolved = launcherToken(db, configPath, { id: client.client_id, name: clientName }, { ctxdPool: process.env.CTXD_POOL, scope });
+      const scope = launcherScope(db, values.scope, config.scope_map ?? {}, config.hooks.bypass_patterns ?? [], io.env, io.cwd);
+      const resolved = launcherToken(db, configPath, { id: client.client_id, name: clientName }, { ctxdPool: io.env.CTXD_POOL, scope });
       for (const notice of resolved.notices) console.error(`ctxd mcp: ${notice}`);
       token = resolved.token;
       listen = config.mcp.listen;
