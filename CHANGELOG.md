@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: a second rebuild after two concurrent purges keeps the later purge ([#356](https://github.com/kennylhilljr/ctxd/issues/356))
+
+When two nodes purged the same entry while partitioned, a replay (`ctxd rebuild` or a schema migration) applied the earlier purge first, and its one-time history erasure also rewrote the later purge event's stored payload. The first rebuild still matched, but the next one skipped the stripped purge and fell back to the earlier purge's fingerprint and HLC, so when the nodes had purged different content, the later purge's fingerprint, which blocks reinsertion of that content, was lost. The erasure now rewrites every event of the entry except purge events, as live sync already did. There is no schema change. A purge payload that an earlier rebuild already stripped is not restored.
+
 ### Fix: a purged entry is never a quarantine or rollback batch member ([#360](https://github.com/kennylhilljr/ctxd/issues/360))
 
 A purge keeps an entry's events and only strips their payloads, so `ctxd quarantine` and `ctxd scope rollback` still selected a purged stub: quarantine made it a batch member and moved it from `archived` to `quarantined`, and rollback tombstoned it, with status events every peer strips, so the purging node diverged and a rebuild kept the difference. Both now skip purged entries (a selector that matches only purged entries matches nothing), and the rollback preview no longer lists them. `ctxd batch revert` and `ctxd batch release` write no event for a member whose entry was purged after its batch opened and just close that member.

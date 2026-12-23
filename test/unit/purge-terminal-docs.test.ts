@@ -15,18 +15,18 @@ describe("the docs record that a purge is terminal for flag and status writes (#
     expect(lld).toContain("[LLD: Context hygiene v5](LLD-context-hygiene-v5.md); v6");
     expect(lld).not.toMatch(/—|–| -- /);
     const map = read("docs/README.md");
-    expect(map).toContain("lld/LLD-context-hygiene-v7.md");
+    expect(map).toContain("lld/LLD-context-hygiene-v8.md");
     expect(map).not.toContain("LLD-context-hygiene-v5.md");
-    expect(read("docs/spec/SPEC-v12.md")).not.toMatch(/LLD-context-hygiene-v[1-6]\.md/);
+    expect(read("docs/spec/SPEC-v12.md")).not.toMatch(/LLD-context-hygiene-v[1-7]\.md/);
   });
 
-  it("test plan v66 maps the regressions to RP-AC-5 with correct line links, the map points at it and the CHANGELOG records the fix", () => {
-    const row = read("docs/test/test-plan-v66.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
+  it("test plan v67 maps the regressions to RP-AC-5 with correct line links, the map points at it and the CHANGELOG records the fix", () => {
+    const row = read("docs/test/test-plan-v67.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
     const testLines = read("test/unit/purge-terminal-writes.test.ts").split("\n");
     const links = [...row.matchAll(/purge-terminal-writes\.test\.ts#L(\d+)\) ([^<|]+)/g)];
     expect(links).toHaveLength(5);
     for (const [, line, title] of links) expect(testLines[Number(line) - 1]).toContain(title!.trim());
-    expect(read("docs/README.md")).toContain("test/test-plan-v66.md");
+    expect(read("docs/README.md")).toContain("test/test-plan-v67.md");
     expect(read("CHANGELOG.md")).toContain("flag and status writes on a purged entry are rejected");
   });
 });
