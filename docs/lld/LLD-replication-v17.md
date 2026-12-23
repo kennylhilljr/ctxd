@@ -5,7 +5,7 @@
 | **Status** | Draft v17 |
 | **Date** | 2026-12-22 |
 | **Layer** | L4 low-level design |
-| **Parent** | [Spec v11](../spec/SPEC-v11.md) section 7 |
+| **Parent** | [Spec v12](../spec/SPEC-v12.md) section 7 |
 | **Implements** | [Replication and offline work](../prd/components/PRD-replication-v10.md) (RP-1 to RP-20); signed events from [Trust and safety](../prd/components/PRD-trust-safety-v5.md); FF-AC-5 from [Feature flags](../prd/components/PRD-feature-flags-v4.md) |
 | **Owner** | A (agent-generated) by persona `component-designer`, with 7.1's peer authentication and 7.7's peer binding and pairing reviewed by `security-reviewer` (review record below each); human review at Gate 3 for contracts, persisted schema and access paths |
 | **Code** | `src/sync/`, `src/store/materialize.ts`, `src/store/status-history.ts`, `src/store/event-author.ts`, `src/store/hlc.ts`, `src/security/event-signatures.ts`, `src/sealed/store.ts` (signing pin) |
