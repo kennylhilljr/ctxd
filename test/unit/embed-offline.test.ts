@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MODEL_FILES, MODEL_ID, MODEL_REVISION, isModelCached, loadEmbedder, modelCacheDir, modelFiles } from "../../src/embed/model.js";
+import { MODEL_FILES, MODEL_ID, MODEL_REVISION, isModelCached, loadEmbedder, modelCacheDir, modelFiles, removeEmptyModelFiles } from "../../src/embed/model.js";
 
 /**
  * Loading the embedding model from the cache never touches the network (SPEC v8 11.2.1, #352).
@@ -83,6 +83,16 @@ describe("loadEmbedder: a cache-only load never fetches (#352)", () => {
     writeCache(dataDir, MODEL_FILES);
     writeFileSync(modelFiles(dataDir)[0]!, "");
     expect(isModelCached(dataDir)).toBe(false);
+  });
+
+  it("a fetch first removes empty model files, so the library downloads them again instead of keeping them", () => {
+    const dataDir = tmpDataDir();
+    writeCache(dataDir, MODEL_FILES);
+    const [empty, ...kept] = modelFiles(dataDir);
+    writeFileSync(empty!, "");
+    removeEmptyModelFiles(dataDir);
+    expect(existsSync(empty!)).toBe(false);
+    expect(kept.every((file) => existsSync(file))).toBe(true);
   });
 
   it("with every file present, a load that fails does so locally instead of fetching", async () => {

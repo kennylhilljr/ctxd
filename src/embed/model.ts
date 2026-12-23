@@ -18,7 +18,7 @@
  * `fetchModel` or `loadEmbedder` (semantic_search.compute off, no fetch run) never loads the
  * library or its native onnxruntime-node binding into memory at all.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /** Pinned via https://huggingface.co/api/models/Xenova/all-MiniLM-L6-v2 (sha), not "main". */
@@ -50,8 +50,17 @@ export function isModelCached(dataDir: string): boolean {
   return modelFiles(dataDir).every((file) => existsSync(file) && statSync(file).size > 0);
 }
 
-/** Downloads and caches the model under dataDir (`ctxd model fetch`). The only network access in this module. */
+/**
+ * Deletes zero-byte model files. `isModelCached` treats them as missing, but the library's file
+ * cache only checks that a file exists, so a fetch would keep the empty file instead of downloading it.
+ */
+export function removeEmptyModelFiles(dataDir: string): void {
+  for (const file of modelFiles(dataDir)) if (existsSync(file) && statSync(file).size === 0) rmSync(file);
+}
+
+/** Downloads and caches the model under dataDir (`ctxd model fetch`), completing a partial cache. The only network access in this module. */
 export async function fetchModel(dataDir: string): Promise<void> {
+  removeEmptyModelFiles(dataDir);
   const { pipeline, env } = await import("@huggingface/transformers");
   env.cacheDir = modelCacheDir(dataDir);
   await pipeline("feature-extraction", MODEL_ID, { revision: MODEL_REVISION, dtype: MODEL_DTYPE });
