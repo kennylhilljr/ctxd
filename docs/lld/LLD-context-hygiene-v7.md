@@ -52,7 +52,7 @@ Revert applies per batch or per entry.
 
 #### 7.6.4 Release
 
-`unquarantine` events restore each member's `status_before`; suspended claims resume; the batch moves to `released` (or `partial`). A member whose entry was purged after the batch opened gets no event, since the purge already archived it; its outcome is `released` (7.6.6).
+`unquarantine` events restore each member's `status_before`; suspended claims resume; the batch moves to `released` (or `partial`). A member whose entry was purged after the batch opened gets no event, since the purge archived it; its outcome is `released` (7.6.6). Residual: a stub that an older version quarantined after its purge is not moved back by release or revert, so it can stay `quarantined` on that node; nothing reads a purged entry's status to decide behavior (7.6.6).
 
 #### 7.6.5 Scope rollback
 

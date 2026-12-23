@@ -267,10 +267,11 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
 
     let entriesHidden = 0;
     for (const [entryId, events] of byEntry) {
-      const entry = db.prepare("SELECT scope_id, status, status_rev FROM entries WHERE entry_id = ?").get(entryId) as
-        | { scope_id: string; status: string; status_rev: string }
+      const entry = db.prepare("SELECT scope_id, status, status_rev, purged_at FROM entries WHERE entry_id = ?").get(entryId) as
+        | { scope_id: string; status: string; status_rev: string; purged_at: string | null }
         | undefined;
-      if (!entry) continue; // gone; nothing to hide or track (purged entries were never selected)
+      // Gone, or purged by another connection since selection (#360): nothing to hide or track.
+      if (!entry || entry.purged_at !== null) continue;
 
       const createRow = db.prepare("SELECT hlc FROM events WHERE entry_id = ? AND op = 'create'").get(entryId) as { hlc: string } | undefined;
       const createdInBatch = createRow ? isWithin(decodeHlc(createRow.hlc).physical, fromMs, toMs) : false;

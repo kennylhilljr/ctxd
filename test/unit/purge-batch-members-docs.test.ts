@@ -12,7 +12,7 @@ describe("the docs record that a purged entry is never a batch member (#360)", (
     const lld = read("docs/lld/LLD-context-hygiene-v7.md");
     expect(lld).toContain("Events of a purged entry are never selected (7.6.6)");
     expect(lld).toContain("- **Purged since.** A member whose entry was purged after the batch opened gets no event");
-    expect(lld).toContain("A member whose entry was purged after the batch opened gets no event, since the purge already archived it; its outcome is `released` (7.6.6).");
+    expect(lld).toContain("A member whose entry was purged after the batch opened gets no event, since the purge archived it; its outcome is `released` (7.6.6).");
     expect(lld).toContain("so a purged entry is neither previewed nor selected.");
     expect(lld).toContain("[LLD: Context hygiene v6](LLD-context-hygiene-v6.md); v7");
     expect(lld).not.toMatch(/—|–| -- /);
