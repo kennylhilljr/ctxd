@@ -132,10 +132,12 @@ function resolveOrCreateTask(ctx: WriteContext, input: ClaimInput, scope: { id: 
   if (input.task_id) {
     const parsed = parseRef(input.task_id);
     const id = parsed ? parsed.id : input.task_id;
-    const row = db.prepare("SELECT entry_id, scope_id, kind FROM entries WHERE entry_id = ?").get(id) as
-      | { entry_id: string; scope_id: string; kind: string }
+    const row = db.prepare("SELECT entry_id, scope_id, kind, purged_at FROM entries WHERE entry_id = ?").get(id) as
+      | { entry_id: string; scope_id: string; kind: string; purged_at: string | null }
       | undefined;
-    if (!row || row.scope_id !== scope.id) throw new CtxdError("NOT_FOUND", `Task not found: ${input.task_id}`, {}, "task_id");
+    // A purged task is erased (Spec 7.6.6): a claim on it would bring its lease back on this node
+    // only, since every peer strips the claim event (sync/apply.ts), so it is not found (#354).
+    if (!row || row.scope_id !== scope.id || row.purged_at != null) throw new CtxdError("NOT_FOUND", `Task not found: ${input.task_id}`, {}, "task_id");
     if (row.kind !== "task") throw new CtxdError("VALIDATION", "task_id must reference a task entry", {}, "task_id");
     return { id: row.entry_id };
   }
@@ -215,7 +217,9 @@ function claimTaskInTransaction(
       .get(ctx.clientId, input.request_id) as { entry_id: string; request_hash: string } | undefined;
     if (existing) {
       if (existing.request_hash !== claimHash()) throw new CtxdError("IDEMPOTENCY_MISMATCH", "request_id was already used with different input");
-      const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(existing.entry_id) as LeaseRow;
+      const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(existing.entry_id) as LeaseRow | undefined;
+      // A purge since the original claim deleted the lease (#354); the task is gone, not claimed.
+      if (!lease) throw new CtxdError("NOT_FOUND", `Task not found: ${existing.entry_id}`, {}, "task_id");
       return { lease: toLeaseOut(db, scope, lease), overlaps: [], intent_unknown: [] };
     }
   }

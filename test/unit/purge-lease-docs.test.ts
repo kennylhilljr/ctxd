@@ -11,6 +11,7 @@ describe("the docs record that a purge drops a claimed task's lease (#354)", () 
   it("LLD context hygiene v5 states the lease rule, no longer says claim siblings are left alone, and the map points at it", () => {
     const lld = read("docs/lld/LLD-context-hygiene-v5.md");
     expect(lld).toContain("the purge also deletes its `leases` row, its claim siblings and every `claim_overlaps` pair that names it");
+    expect(lld).toContain("A claim that names a purged task is rejected as not found");
     expect(lld).not.toContain("Other siblings (claim races, `revert-conflict`) are not touched");
     expect(lld).not.toMatch(/—|–| -- /);
     const map = read("docs/README.md");
