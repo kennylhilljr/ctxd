@@ -3,27 +3,33 @@
  *
  *   ctxd review                                             print the full report
  *   ctxd review --approve <ref>                              approve a proposed/conflicted entry
+ *   ctxd review --unflag <ref>                               unflag a flagged entry, restoring its status
+ *   ctxd review --edit <ref> [--title t] [--body x | --body-file p]   edit a flagged entry, then unflag it
+ *   ctxd review --supersede <ref> --title t (--body x | --body-file p) supersede a flagged entry
+ *   ctxd review --archive <ref> --yes                        archive a flagged entry
  *   ctxd review --rules --scope <s>                          list a scope's review rules
  *   ctxd review --add-rule --scope <s> --kind <k> [--client <c>] [--confirmed-by-user]
  *   ctxd review --remove-rule --scope <s> --index <n>
  */
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { buildReviewReport, addRule, listRules, removeRule, resolveEntry, type ReviewReport } from "../store/review.js";
+import { reviewArchive, reviewEdit, reviewSupersede, reviewUnflag } from "../store/review-actions.js";
 import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
 import { scheduleSkillSync } from "../skills/sync.js";
 import { formatRequest } from "./hold.js";
 import { stripInvisible } from "../security/redact.js";
 
-/** How to resolve a flag with the mechanisms that exist today (CH-3); review itself only reports. */
+/** How to resolve a flag (CH-3, #294): review runs unflag, edit, supersede and archive itself (human only); purge stays its own command. */
 export const FLAG_ACTIONS = [
-  "unflag: ctxd flag <ref> --unflag",
-  "edit: update the entry with context_write or its Markdown mirror file, then unflag it to restore its status (decisions, journal, handoff and pointer entries are immutable)",
-  "supersede: write a new decision with context_write and supersedes: <ref>",
-  "archive: delete the entry's Markdown mirror file, run ctxd mirror sync to file the archive request, then ctxd archive-request confirm <ref> --yes",
+  "unflag: ctxd review --unflag <ref>",
+  "edit: ctxd review --edit <ref> [--title <text>] [--body <text> | --body-file <path>] (updates the entry, then unflags it to restore its status; decisions, journal, handoff and pointer entries are immutable)",
+  "supersede: ctxd review --supersede <ref> --title <text> (--body <text> | --body-file <path>) (writes a new entry of the same kind that supersedes it)",
+  "archive: ctxd review --archive <ref> --yes",
   "purge: ctxd purge <ref> --reason <text> (previews; add --yes to erase)",
 ];
 
@@ -104,6 +110,14 @@ export async function run(argv: string[]): Promise<number> {
     args: argv,
     options: {
       approve: { type: "string" },
+      unflag: { type: "string" },
+      edit: { type: "string" },
+      supersede: { type: "string" },
+      archive: { type: "string" },
+      title: { type: "string" },
+      body: { type: "string" },
+      "body-file": { type: "string" },
+      yes: { type: "boolean" },
       rules: { type: "boolean" },
       "add-rule": { type: "boolean" },
       "remove-rule": { type: "boolean" },
@@ -118,18 +132,74 @@ export async function run(argv: string[]): Promise<number> {
     strict: true,
   });
 
+  const actions = [values.approve, values.unflag, values.edit, values.supersede, values.archive].filter((v) => v !== undefined);
+  if (actions.length > 1) {
+    console.error("ctxd review: use only one of --approve, --unflag, --edit, --supersede, --archive.");
+    return 1;
+  }
+  if (values.body !== undefined && values["body-file"] !== undefined) {
+    console.error("ctxd review: use --body or --body-file, not both.");
+    return 1;
+  }
+  if (values.supersede !== undefined && (!values.title || (values.body === undefined && values["body-file"] === undefined))) {
+    console.error("ctxd review --supersede: --title and --body or --body-file are required.");
+    return 1;
+  }
+  if (values.archive !== undefined && !values.yes) {
+    console.log(`About to archive ${values.archive}. Re-run with --yes to confirm.`);
+    return 1;
+  }
+  let body = values.body;
+  if (values["body-file"] !== undefined) {
+    try {
+      body = readFileSync(values["body-file"], "utf8");
+    } catch (err) {
+      console.error(`ctxd review: cannot read --body-file: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const db = openDatabase(join(dataDir, "ctxd.db"));
   try {
     const ctx = resolveHumanWriteContext(db);
+    // W5.4: an approved, edited or superseding skill schedules a sync through the detached worker, never run inline here.
+    const syncIfSkill = async (kind: string): Promise<void> => {
+      if (kind === "skill" && isFlagOn(ctx.flags, "skills.native_sync")) {
+        await scheduleSkillSync(dataDir, resolveConfigPath({ configPath: values.config }));
+      }
+    };
 
     if (values.approve) {
       const result = resolveEntry(ctx, values.approve);
       console.log(`ctxd review: ${result.ref} -> ${result.status}`);
-      // W5.4: an approved skill schedules a sync through the detached worker, never run inline here.
-      if (result.kind === "skill" && isFlagOn(ctx.flags, "skills.native_sync")) {
-        await scheduleSkillSync(dataDir, resolveConfigPath({ configPath: values.config }));
-      }
+      await syncIfSkill(result.kind);
+      return 0;
+    }
+
+    if (values.unflag !== undefined) {
+      const result = reviewUnflag(ctx, values.unflag);
+      console.log(`ctxd review: ${result.ref} unflagged -> ${result.status} (${result.flags_closed} flag(s) closed)`);
+      return 0;
+    }
+
+    if (values.edit !== undefined) {
+      const result = reviewEdit(ctx, values.edit, { title: values.title, body });
+      console.log(`ctxd review: ${result.ref} edited and unflagged -> ${result.status}`);
+      await syncIfSkill(result.kind);
+      return 0;
+    }
+
+    if (values.supersede !== undefined) {
+      const result = reviewSupersede(ctx, values.supersede, { title: values.title!, body });
+      console.log(`ctxd review: ${result.ref} supersedes ${result.superseded}`);
+      await syncIfSkill(result.kind);
+      return 0;
+    }
+
+    if (values.archive !== undefined) {
+      const result = reviewArchive(ctx, values.archive);
+      console.log(`ctxd review: ${result.ref} -> archived`);
       return 0;
     }
 

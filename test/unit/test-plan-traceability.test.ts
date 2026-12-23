@@ -151,4 +151,12 @@ describe("test plan traceability", () => {
     expect(row).toMatch(/\(\.\.\/\.\.\/test\/unit\/review\.test\.ts#L\d+\) keeps an entry whose flags an edit closed/);
     expect(row).toContain("https://github.com/kennylhilljr/ctxd/issues/294");
   });
+
+  it("records the CH-3 review actions: review runs unflag, edit, supersede and archive on flagged entries (#294)", () => {
+    const row = sections.split("\n").find((l) => l.startsWith("| CH-AC-1 |")) ?? "";
+    for (const action of ["ctxd review --unflag <ref>", "`--edit <ref>`", "`--supersede <ref> --title <text>`", "`--archive <ref> --yes`"]) expect(row).toContain(action);
+    expect(row).not.toContain("does not run them");
+    expect(row).toMatch(/\(\.\.\/\.\.\/test\/unit\/review-actions\.test\.ts#L\d+\) edit updates the body/);
+    expect(row).toMatch(/\(\.\.\/\.\.\/test\/unit\/review-cli-actions\.test\.ts#L\d+\) --edit with --body/);
+  });
 });
