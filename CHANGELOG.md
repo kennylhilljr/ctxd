@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: R7 prompt hints ignore common words ([#331](https://github.com/kennylhilljr/ctxd/issues/331))
+
+R7 searched for every prompt word, so words like "the" matched unrelated entries and could fill the 8-word cap before the words that matter. It now drops a short, fixed English stop-word list first, without regard to case. A prompt made only of such words gives no hint and runs no search. `context_search` is unchanged.
+
 ### Fix: a second rebuild after two concurrent purges keeps the later purge ([#356](https://github.com/kennylhilljr/ctxd/issues/356))
 
 When two nodes purged the same entry while partitioned, a replay (`ctxd rebuild` or a schema migration) applied the earlier purge first, and its one-time history erasure also rewrote the later purge event's stored payload. The first rebuild still matched, but the next one skipped the stripped purge and fell back to the earlier purge's fingerprint and HLC, so when the nodes had purged different content, the later purge's fingerprint, which blocks reinsertion of that content, was lost. The erasure now rewrites every event of the entry except purge events, as live sync already did. There is no schema change. A purge payload that an earlier rebuild already stripped is not restored.

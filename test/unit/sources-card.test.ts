@@ -251,6 +251,23 @@ describe("hook recording (dispatchWithDb)", () => {
     expect(result?.text).toBe(`${fact} SQLite storage`);
   });
 
+  it("R7 drops stop words before the 8-word cap, so a wordy prompt still finds its subject", async () => {
+    const f = setup();
+    const fact = activate(f, write(f, "fact", "SQLite storage", "One local database file."));
+    activate(f, write(f, "fact", "Can you help with the rollout", "Please ask me about it."));
+    const result = await dispatch(f, "user-prompt-submit", { prompt: "can you please help me with the thing about SQLite storage" }, false, { "hooks.prompt_search": true });
+    expect(result?.text).toBe(`${fact} SQLite storage`);
+  });
+
+  it("R7 gives no hint when every word of the prompt is a stop word, whatever its case", async () => {
+    const f = setup();
+    activate(f, write(f, "fact", "Can you do it", "Yes, you can do it."));
+    for (const prompt of ["can you do it", "Can YOU do it?"]) {
+      const result = await dispatch(f, "user-prompt-submit", { prompt }, false, { "hooks.prompt_search": true });
+      expect(result).toBeUndefined();
+    }
+  });
+
   it("records nothing for R7 hints when the card is off", async () => {
     const f = setup();
     activate(f, write(f, "fact", "SQLite storage", "The store is one local SQLite file."));
