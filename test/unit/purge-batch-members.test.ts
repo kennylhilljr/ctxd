@@ -9,6 +9,7 @@ import { CtxdError } from "../../src/core/errors.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { purgeEntry } from "../../src/store/purge.js";
+import { handleClaim } from "../../src/store/claim.js";
 import { openQuarantine, releaseBatch, revertBatch, showBatch } from "../../src/store/hygiene.js";
 import { executeRollback, previewRollback } from "../../src/store/rollback.js";
 import { rebuild } from "../../src/store/rebuild.js";
@@ -136,6 +137,26 @@ describe("quarantine never selects a purged entry (#360, LLD context hygiene 7.6
     expectNotFound(() => openQuarantine(ctx(f, f.humanId), { client: "agent-a" }));
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM batches").get()).toEqual({ n: 0 });
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM events").get()).toEqual(events);
+  });
+
+  it("RP-AC-5: rolls back, suspending no claim, when every selected entry is purged before its transaction runs", () => {
+    const f = setup();
+    const task = writeEntry(ctx(f, f.agentBId), { scope: "sample-app", kind: "task", title: "Task", body: "Do it.", request_id: newId() } as never);
+    if ("held" in task) throw new Error("unexpected hold");
+    handleClaim(ctx(f, f.agentAId), { scope: "sample-app", task_id: task.ref, action: "claim", ttl_minutes: 120 });
+    const note = writeNote(f, f.agentAId, "from agent-a, purged by another connection mid-quarantine");
+    // Another connection's purge lands between selection and the batch transaction.
+    const original = f.db.transaction.bind(f.db);
+    f.db.transaction = ((fn: never) => {
+      f.db.transaction = original;
+      purge(f, note.ref);
+      return original(fn);
+    }) as typeof f.db.transaction;
+
+    advance(f);
+    expectNotFound(() => openQuarantine(ctx(f, f.humanId), { client: "agent-a" }));
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM batches").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT suspended_at FROM leases WHERE task_id = ?").get(task.id)).toEqual({ suspended_at: null });
   });
 });
 

@@ -26,7 +26,7 @@ describe("the docs record that a purged entry is never a batch member (#360)", (
     const row = read("docs/test/test-plan-v66.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
     const testLines = read("test/unit/purge-batch-members.test.ts").split("\n");
     const links = [...row.matchAll(/purge-batch-members\.test\.ts#L(\d+)\) ([^<|]+)/g)];
-    expect(links).toHaveLength(7);
+    expect(links).toHaveLength(8);
     for (const [, line, title] of links) expect(testLines[Number(line) - 1]).toContain(title!.trim());
     expect(read("docs/README.md")).toContain("test/test-plan-v66.md");
     expect(read("CHANGELOG.md")).toContain("a purged entry is never a quarantine or rollback batch member");

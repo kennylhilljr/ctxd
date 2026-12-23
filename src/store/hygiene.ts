@@ -266,6 +266,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
     );
 
     let entriesHidden = 0;
+    let members = 0;
     for (const [entryId, events] of byEntry) {
       const entry = db.prepare("SELECT scope_id, status, status_rev, purged_at FROM entries WHERE entry_id = ?").get(entryId) as
         | { scope_id: string; status: string; status_rev: string; purged_at: string | null }
@@ -283,6 +284,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
         firstEvent.event_id,
         createdInBatch ? 1 : 0,
       );
+      members++;
 
       if (entry.status === "quarantined") continue; // already hidden by another open batch; still a tracked member here
 
@@ -303,6 +305,10 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
       });
       entriesHidden++;
     }
+
+    // Every selected entry was gone or purged by the time the transaction ran: roll back rather than
+    // leave a batch with no members, which no revert or release can close (#360).
+    if (members === 0) throw new CtxdError("NOT_FOUND", "No events matched this selector", {}, "client");
 
     let suspended = 0;
     if (resolvedClientId) {
@@ -329,7 +335,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
       }
     }
 
-    return { entries: byEntry.size, entriesHidden, suspended };
+    return { entries: members, entriesHidden, suspended };
   })();
 
   return { batch_id: batchId, entries: result.entries, suspended_claims: result.suspended };
