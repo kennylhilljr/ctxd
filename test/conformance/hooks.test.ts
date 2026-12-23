@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hookBudgetMs } from "../../src/cli/hook.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent } from "../../src/hooks/adapters.js";
 import { FIXTURES, type ConformanceFixture } from "./fixtures.js";
-import { freePorts, ProcessTracker, STOP_TIMEOUT_MS } from "./processes.js";
+// The CLI runs through tsx directly: no npx layer to start on every call (#328, #335).
+import { CLI, freePorts, ProcessTracker, REPO_ROOT, STOP_TIMEOUT_MS, TSX } from "./processes.js";
 
 /**
  * Conformance runner (SPEC v6 section 9.7): drives the real `ctxd hook` CLI (via `tsx`, so it
@@ -18,10 +19,6 @@ import { freePorts, ProcessTracker, STOP_TIMEOUT_MS } from "./processes.js";
  * test file; never touches real client configuration or real ctxd data.
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
-// The CLI runs through tsx directly: no npx layer to start on every call (#328, #335).
-const TSX = join(REPO_ROOT, "node_modules", ".bin", "tsx");
-const CLI = join(REPO_ROOT, "src", "cli", "index.ts");
 // Each `run` is a cold tsx process with its own cap. A test's budget is the sum of its calls' caps,
 // so a slow start under a full parallel run is not cut off by vitest's 5 s default first (#335).
 const SPAWN_TIMEOUT_MS = 10_000;

@@ -1,12 +1,14 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
+// The CLI and both servers run through tsx directly, as sync.test.ts does (#328): no npx layer, so
+// a signal reaches tsx itself, which relays it to the server it started (#335).
+import { CLI, freePorts, ProcessTracker, REPO_ROOT, TSX } from "./processes.js";
 
 /**
  * FF-AC-2 (PRD-feature-flags-v4): when `sync` is switched back on after a period off, the node
@@ -19,11 +21,6 @@ import Database from "better-sqlite3";
  * full suite on the same host (#335).
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
-// The CLI and both servers run through tsx directly, as sync.test.ts does (#328): no npx layer, so
-// a signal reaches tsx itself, which relays it to the server it started (#335).
-const TSX = join(REPO_ROOT, "node_modules", ".bin", "tsx");
-const CLI = join(REPO_ROOT, "src", "cli", "index.ts");
 // Each CLI call is a fresh tsx process with its own cap; a step's budget is the sum of its calls' caps.
 const SPAWN_TIMEOUT_MS = 15_000;
 const SERVER_START_MS = 15_000;
@@ -151,43 +148,13 @@ async function waitForListener(port: number, timeoutMs = 10_000): Promise<void> 
   throw new Error(`sync listener on ${port} did not come up in time`);
 }
 
-/** `count` distinct free loopback ports, all held open together so none repeats, then released. */
-async function freePorts(count: number): Promise<number[]> {
-  const servers = await Promise.all(
-    Array.from({ length: count }, () => new Promise<ReturnType<typeof createServer>>((resolve, reject) => {
-      const server = createServer();
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve(server));
-    })),
-  );
-  const ports = servers.map((server) => (server.address() as { port: number }).port);
-  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-  return ports;
-}
-
 interface Server {
   proc: ChildProcess;
   output: () => string;
 }
 
 /** Every server this file started; afterAll stops any still running, whatever step failed. */
-const started = new Set<ChildProcess>();
-
-/**
- * Force-stops a server: the node process tsx started (found by parent pid), then tsx itself. The
- * server stays in the runner's process group, so a Ctrl-C or a CI job kill still reaches it.
- */
-function killTree(proc: ChildProcess): void {
-  const children = spawnSync("pgrep", ["-P", String(proc.pid)], { encoding: "utf8" }).stdout ?? "";
-  for (const pid of children.split("\n").filter(Boolean)) {
-    try {
-      process.kill(Number(pid), "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
-  proc.kill("SIGKILL");
-}
+const started = new ProcessTracker();
 
 /** Starts `ctxd server` and resolves once it prints its MCP listening line. */
 async function startServer(node: Node): Promise<Server> {
@@ -195,13 +162,15 @@ async function startServer(node: Node): Promise<Server> {
     cwd: REPO_ROOT,
     env: { ...process.env, ...BASE_ENV },
   });
-  started.add(proc);
   let output = "";
+  started.track(proc);
+  // A spawn that fails (no tsx) has no pid; record it as output so the start loop reports it.
+  proc.once("error", (err) => (output += `spawn failed: ${err.message}\n`));
   proc.stdout?.on("data", (d: Buffer) => (output += d.toString()));
   proc.stderr?.on("data", (d: Buffer) => (output += d.toString()));
   const deadline = Date.now() + SERVER_START_MS;
   while (!output.includes("ctxd server listening on")) {
-    if (Date.now() > deadline || proc.exitCode !== null) {
+    if (Date.now() > deadline || proc.exitCode !== null || proc.pid === undefined) {
       await stopServer({ proc, output: () => output });
       throw new Error(`${node.name}'s server did not start:\n${output}`);
     }
@@ -210,20 +179,9 @@ async function startServer(node: Node): Promise<Server> {
   return { proc, output: () => output };
 }
 
-/** SIGTERM (tsx relays it to the server, which frees its ports), then SIGKILL if it has not exited in time; resolves once it is gone. */
+/** SIGTERM (tsx relays it to the server, which frees its ports), then SIGKILL of tsx and its children if it has not exited in time; resolves once it is gone. */
 async function stopServer(server: Server | undefined): Promise<void> {
-  if (!server) return;
-  const { proc } = server;
-  if (proc.exitCode === null && proc.signalCode === null) {
-    const exited = new Promise((resolve) => proc.once("exit", resolve));
-    proc.kill("SIGTERM");
-    const timedOut = await Promise.race([exited.then(() => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(true), SERVER_STOP_MS))]);
-    if (timedOut) {
-      killTree(proc);
-      await exited;
-    }
-  }
-  started.delete(proc);
+  await started.stop(server?.proc, SERVER_STOP_MS);
 }
 
 describe("FF-AC-2: switching sync back on converges with no event lost", () => {
@@ -253,7 +211,7 @@ describe("FF-AC-2: switching sync back on converges with no event lost", () => {
   }, budgetFor(9, SERVER_START_MS + 10_000)); // two inits, two identities, three add-peers, two flag sets, then both servers
 
   afterAll(async () => {
-    await Promise.all([...started].map((proc) => stopServer({ proc, output: () => "" })));
+    await started.stopAll(SERVER_STOP_MS);
   }, 2 * SERVER_STOP_MS + 5_000);
 
   it("FF-AC-2: A converges with B after sync is switched off, both nodes write, and it is switched back on", async () => {
