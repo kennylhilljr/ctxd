@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bypassedResponseFor, launcherDir, run } from "../../src/cli/mcp.js";
 
@@ -104,6 +105,15 @@ describe("ctxd mcp launcher in a bypassed directory (SPEC 8.4 step 2, #342)", ()
     expect(server.requests()).toBe(0);
   });
 
+  it("CTXD_BYPASS=1 works with no config file at all", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const root = mkdtempSync(join(tmpdir(), "ctxd-launcher-bypass-"));
+    dirs.push(root);
+    const { code, out } = await launch(["--client", "claude-code", "--config", join(root, "missing.toml")], { CTXD_BYPASS: "true" }, root, [toolsList]);
+    expect(code).toBe(0);
+    expect(out).toEqual([{ jsonrpc: "2.0", id: 2, result: { tools: [] } }]);
+  });
+
   it("CLAUDE_PROJECT_DIR is the session directory when set (step 1)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const server = await countingServer();
@@ -136,6 +146,8 @@ describe("ctxd mcp launcher in a bypassed directory (SPEC 8.4 step 2, #342)", ()
 
   it("answers every request in a line, ignores notifications and rejects other methods", () => {
     expect(bypassedResponseFor(initialized)).toBeNull();
+    const unsupported = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "initialize", params: { protocolVersion: "1999-01-01" } });
+    expect(JSON.parse(bypassedResponseFor(unsupported)!)).toMatchObject({ id: 4, result: { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {} } });
     expect(JSON.parse(bypassedResponseFor(JSON.stringify({ jsonrpc: "2.0", id: "p", method: "ping" }))!)).toEqual({ jsonrpc: "2.0", id: "p", result: {} });
     expect(JSON.parse(bypassedResponseFor(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read" } }))!)).toMatchObject({
       id: 3,

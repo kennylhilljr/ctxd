@@ -29,6 +29,7 @@ import { parseListen } from "../server/http.js";
 import type Database from "better-sqlite3";
 import { personaScope, resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
 import { isBypassed } from "../hooks/scope.js";
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 
 const SERVICE = "ctxd";
 
@@ -338,7 +339,9 @@ export function bypassedResponseFor(line: string): string | null {
     }
     const { method, params } = message as { method: string; params?: { protocolVersion?: unknown } };
     if (method === "initialize") {
-      const protocolVersion = typeof params?.protocolVersion === "string" ? params.protocolVersion : "2025-06-18";
+      // Negotiate as the SDK server does: echo a version it supports, else offer the latest.
+      const requested = params?.protocolVersion;
+      const protocolVersion = typeof requested === "string" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : LATEST_PROTOCOL_VERSION;
       responses.push({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: {}, serverInfo: { name: "ctxd", version: "0.0.1" } } });
     } else if (method === "tools/list") responses.push({ jsonrpc: "2.0", id, result: { tools: [] } });
     else if (method === "ping") responses.push({ jsonrpc: "2.0", id, result: {} });
@@ -392,15 +395,19 @@ export async function run(
     return 1;
   }
 
+  // SPEC 8.4 step 2: a bypassed directory gets no tools, no persona, no token and no server.
+  // CTXD_BYPASS is checked before the config is read, so it works with no config, as in the hooks.
+  const sessionDir = launcherDir(io.env, io.cwd);
+  const serveNoTools = (): Promise<number> => {
+    console.error("ctxd mcp: this directory is bypassed; serving no tools.");
+    return serveLines(io, bypassedResponseFor);
+  };
+  if (isBypassed(sessionDir, [], io.env)) return serveNoTools();
+
   const configPath = resolveConfigPath({ configPath: values.config });
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const config = loadConfig(configPath);
-
-  // SPEC 8.4 step 2: a bypassed directory gets no tools, no persona, no token and no server.
-  if (isBypassed(launcherDir(io.env, io.cwd), config.hooks.bypass_patterns ?? [], io.env)) {
-    console.error("ctxd mcp: this directory is bypassed; serving no tools.");
-    return serveLines(io, bypassedResponseFor);
-  }
+  if (isBypassed(sessionDir, config.hooks.bypass_patterns ?? [], io.env)) return serveNoTools();
 
   let token: string;
   let listen: string;
