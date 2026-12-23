@@ -28,6 +28,7 @@ import { readSecret } from "../access/keychain.js";
 import { parseListen } from "../server/http.js";
 import type Database from "better-sqlite3";
 import { personaScope, resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
+import { isBypassed } from "../hooks/scope.js";
 
 const SERVICE = "ctxd";
 
@@ -306,7 +307,80 @@ export async function ensureServerRunning(listen: string, dataDir: string, confi
   // answers the calling client instead of hanging if the server truly never comes up.
 }
 
-export async function run(argv: string[]): Promise<number> {
+/** Step 1: the session's working directory, `CLAUDE_PROJECT_DIR` if set, otherwise the process working directory. */
+export function launcherDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+  return env.CLAUDE_PROJECT_DIR || cwd;
+}
+
+/**
+ * Step 2 (#342): the reply to one stdin line from a launcher started in a bypassed directory, or
+ * null when nothing should be written. It serves no tools and never reaches the server: `initialize`
+ * gets an answer with no capabilities, `tools/list` an empty list, `ping` an empty result, and any
+ * other request -32601. Answering rather than exiting at once keeps clients from reporting the
+ * server as failed; the launcher exits 0 when the client closes stdin.
+ */
+export function bypassedResponseFor(line: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return JSON.stringify(jsonRpcError(null, -32700, "Parse error"));
+  }
+  if (Array.isArray(parsed) && parsed.length === 0) return JSON.stringify(invalidRequest());
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  const responses: Record<string, unknown>[] = [];
+  for (const message of messages) {
+    const id = pendingIdOf(message);
+    if (id === undefined) continue;
+    if (id === INVALID) {
+      responses.push(invalidRequest());
+      continue;
+    }
+    const { method, params } = message as { method: string; params?: { protocolVersion?: unknown } };
+    if (method === "initialize") {
+      const protocolVersion = typeof params?.protocolVersion === "string" ? params.protocolVersion : "2025-06-18";
+      responses.push({ jsonrpc: "2.0", id, result: { protocolVersion, capabilities: {}, serverInfo: { name: "ctxd", version: "0.0.1" } } });
+    } else if (method === "tools/list") responses.push({ jsonrpc: "2.0", id, result: { tools: [] } });
+    else if (method === "ping") responses.push({ jsonrpc: "2.0", id, result: {} });
+    else responses.push(jsonRpcError(id, -32601, "Method not found: ctxd is bypassed in this directory"));
+  }
+  if (responses.length === 0) return null;
+  return JSON.stringify(Array.isArray(parsed) ? responses : responses[0]);
+}
+
+/** The launcher's stdio streams and environment; overridable only for tests. */
+export interface LauncherIo {
+  stdin: NodeJS.ReadableStream;
+  stdout: NodeJS.WritableStream;
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+}
+
+/** Read stdin line by line, writing `handle`'s reply for each; resolves 0 when stdin ends. */
+function serveLines(io: LauncherIo, handle: (line: string) => Promise<string | null> | string | null): Promise<number> {
+  return new Promise<number>((resolve) => {
+    let buffer = "";
+    io.stdin.setEncoding("utf8");
+    io.stdin.on("data", (chunk: string) => {
+      buffer += chunk;
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (!line.trim()) continue;
+        void Promise.resolve(handle(line)).then((responseLine) => {
+          if (responseLine !== null) io.stdout.write(responseLine.trimEnd() + "\n");
+        });
+      }
+    });
+    io.stdin.on("end", () => resolve(0));
+  });
+}
+
+export async function run(
+  argv: string[],
+  io: LauncherIo = { stdin: process.stdin, stdout: process.stdout, env: process.env, cwd: process.cwd() },
+): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: { client: { type: "string" }, scope: { type: "string" }, "data-dir": { type: "string" }, config: { type: "string" } },
@@ -321,6 +395,12 @@ export async function run(argv: string[]): Promise<number> {
   const configPath = resolveConfigPath({ configPath: values.config });
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const config = loadConfig(configPath);
+
+  // SPEC 8.4 step 2: a bypassed directory gets no tools, no persona, no token and no server.
+  if (isBypassed(launcherDir(io.env, io.cwd), config.hooks.bypass_patterns ?? [], io.env)) {
+    console.error("ctxd mcp: this directory is bypassed; serving no tools.");
+    return serveLines(io, bypassedResponseFor);
+  }
 
   let token: string;
   let listen: string;
@@ -347,21 +427,5 @@ export async function run(argv: string[]): Promise<number> {
 
   await ensureServerRunning(listen, dataDir, configPath);
 
-  return new Promise<number>((resolve) => {
-    let buffer = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk: string) => {
-      buffer += chunk;
-      let newline: number;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        if (!line.trim()) continue;
-        void proxyLine(listen, token, line).then((responseLine) => {
-          if (responseLine !== null) process.stdout.write(responseLine.trimEnd() + "\n");
-        });
-      }
-    });
-    process.stdin.on("end", () => resolve(0));
-  });
+  return serveLines(io, (line) => proxyLine(listen, token, line));
 }
