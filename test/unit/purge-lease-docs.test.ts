@@ -29,7 +29,7 @@ describe("the docs record that a purge drops a claimed task's lease (#354)", () 
     expect(map).not.toContain("LLD-replication-v17.md");
   });
 
-  it("test plan v64 maps the regressions to RP-AC-5, the map points at it and the CHANGELOG records the fix", () => {
+  it("test plan v65 maps the regressions to RP-AC-5, the map points at it and the CHANGELOG records the fix", () => {
     const row = read("docs/test/test-plan-v65.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
     expect(row).toContain("purge-lease-convergence.test.ts");
     expect(read("docs/README.md")).toContain("test/test-plan-v65.md");

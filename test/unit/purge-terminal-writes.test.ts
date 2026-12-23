@@ -131,4 +131,21 @@ describe("a purged entry takes no flag or status write (#355, LLD context hygien
     rebuild(f.db);
     expect(snapshot(f, entry.id)).toEqual(live);
   });
+
+  it("RP-AC-5: a new entry that names a purged entry in supersedes is rejected, and nothing is written", () => {
+    const f = setup();
+    const entry = purgedEntry(f);
+    const before = snapshot(f, entry.id);
+    let caught: unknown;
+    try {
+      writeEntry(ctx(f, f.humanId), { scope: "notes", kind: "note", title: "Replacement", body: "New body.", supersedes: entry.ref, request_id: newId() } as never);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CtxdError);
+    expect((caught as CtxdError).code).toBe("VALIDATION");
+    expect((caught as CtxdError).field).toBe("supersedes");
+    expect(snapshot(f, entry.id)).toEqual(before);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE title = 'Replacement'").get()).toEqual({ n: 0 });
+  });
 });

@@ -458,10 +458,11 @@ function resolveEntry(
 ): { id: string; kind: Kind; status: Status; statusRev: string; scopeId: string; scopeName: string } | null {
   const parsed = parseRef(ref);
   const id = parsed ? parsed.id : ref;
-  const row = db.prepare("SELECT entry_id, kind, status, status_rev, scope_id FROM entries WHERE entry_id = ?").get(id) as
-    | { entry_id: string; kind: Kind; status: Status; status_rev: string; scope_id: string }
+  const row = db.prepare("SELECT entry_id, kind, status, status_rev, scope_id, purged_at FROM entries WHERE entry_id = ?").get(id) as
+    | { entry_id: string; kind: Kind; status: Status; status_rev: string; scope_id: string; purged_at: string | null }
     | undefined;
-  if (!row) return null;
+  // A purged entry is no supersedes target (SPEC 7.6.6): marking it superseded is a status event peers strip (#355).
+  if (!row || row.purged_at !== null) return null;
   const scope = loadScopeById(db, row.scope_id);
   if (!scope) return null;
   return { id: row.entry_id, kind: row.kind, status: row.status, statusRev: row.status_rev, scopeId: row.scope_id, scopeName: scope.name };

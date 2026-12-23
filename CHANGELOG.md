@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Fix: flag and status writes on a purged entry are rejected ([#355](https://github.com/kennylhilljr/ctxd/issues/355))
 
-`flagEntry` and `setEntryStatus` did not check `purged_at`. Flagging a purged stub (an agent can do it with `context_flag`) made it `flagged` with a flag row, its unstripped free-text reason and an open flag signal on the writing node only: peers strip the late event and keep the stub `archived`, and a rebuild kept the difference. A status change (tidy, review, a mirror status edit) did the same to the status. Both now fail with `NOT_FOUND`, as an update and a claim on a purged entry do. Confirming a mirror archive request for an entry purged since only drops the request, since the purge already archived it.
+`flagEntry` and `setEntryStatus` did not check `purged_at`. Flagging a purged stub (an agent can do it with `context_flag`) made it `flagged` with a flag row, its unstripped free-text reason and an open flag signal on the writing node only: peers strip the late event and keep the stub `archived`, and a rebuild kept the difference. A status change (tidy, review, a mirror status edit) did the same to the status. Both now fail with `NOT_FOUND`, as an update and a claim on a purged entry do. A new entry whose `supersedes` names a purged entry is rejected as a target not found, since marking the stub superseded was the same divergence. Confirming a mirror archive request for an entry purged since only drops the request, since the purge already archived it.
 
 ### Fix: loading the cached embedding model never touches the network ([#352](https://github.com/kennylhilljr/ctxd/issues/352))
 
