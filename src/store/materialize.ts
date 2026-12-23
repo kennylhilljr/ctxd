@@ -181,8 +181,9 @@ function applyStatusEvent(db: Database.Database, e: Pick<EventForMaterialize, "e
     e.hlc,
     e.entryId,
   );
-  // "...supersede, archive and purge also close open flags with that action as the resolution"
-  // (SPEC 7.6.1): derived after every apply by `recomputeFlagClosures` (status-history.ts), not here.
+  // "...supersede and archive also close open flags with that action as the resolution" (SPEC
+  // 7.6.1): derived after every apply by `recomputeFlagClosures` (status-history.ts), not here. A
+  // purge deletes the entry's flag rows instead (7.6.6).
 }
 
 /**
@@ -508,7 +509,7 @@ export function applyEvent(db: Database.Database, e: EventForMaterialize, opts: 
 /**
  * After any content or status event: flags open and close as the winning history says (SPEC
  * 7.6.1, #253), and the `conflicted` overlay follows the content siblings and the winning status
- * history (Spec 7.4, #322). Purge closes its flags itself.
+ * history (Spec 7.4, #322). Purge deletes its flag rows itself.
  */
 function deriveFromHistory(db: Database.Database, e: EventForMaterialize): void {
   if (e.part !== "content" && e.part !== "status") return;
@@ -822,9 +823,14 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // `purge_fingerprint`, so reinsertion-blocking only covers whichever fingerprint's HLC won.
     const alreadyPurged = before?.purged_at != null;
     if (alreadyPurged && isStaleByHlc(e.hlc, before.updated_hlc)) return;
-    // Content conflict losers point at events this purge strips, and a rebuild clears and cannot
-    // re-derive them (Spec 7.4.3), so the winning purge drops them on every path alike (#322).
-    db.prepare("DELETE FROM entry_siblings WHERE entry_id = ? AND part = 'content' AND reason IN ('lww', 'conflict')").run(e.entryId);
+    // Flag rows, status lww siblings and content conflict siblings all derive from events this
+    // purge strips; a rebuild clears them and cannot re-derive them (Spec 7.4.2, 7.4.3), so the
+    // winning purge drops them on every path alike (#322, #340). Other siblings (claim races,
+    // revert conflicts) survive a rebuild and are left alone here too.
+    db.prepare(
+      "DELETE FROM entry_siblings WHERE entry_id = ? AND ((part = 'status' AND reason = 'lww') OR (part = 'content' AND reason IN ('lww', 'conflict')))",
+    ).run(e.entryId);
+    db.prepare("DELETE FROM flags WHERE entry_id = ?").run(e.entryId);
     // UPSERT, not a plain UPDATE (SPEC v7 7.6.6): a rebuild replays the create event neutered to
     // {"purged": true} (the guard at the top of this function), so the row may not exist yet when
     // this purge event itself is replayed. scope_id/kind come from the purge event's own payload
@@ -846,6 +852,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
        ) VALUES (?, ?, ?, ?, '[purged]', '', '', '[]', ?, 1, 'archived', ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (entry_id) DO UPDATE SET
          slug = excluded.slug, title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
+         significance = NULL, skill_name = NULL, status_before = NULL, review_after = NULL,
+         approved_by = NULL, approved_hlc = NULL, supersedes = NULL, confirmed_by_user = 0,
          content_rev = excluded.content_rev, content_version = excluded.content_version,
          status = excluded.status, status_rev = excluded.status_rev, relations_rev = excluded.relations_rev,
          purged_at = excluded.purged_at, purge_fingerprint = excluded.purge_fingerprint,
@@ -866,7 +874,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       e.hlc,
       e.hlc,
     );
-    // The one-time erasure (FTS row, relations, open flags, every other stored event) already
+    // The one-time erasure (FTS row, relations, every other stored event) already
     // ran when the entry was first purged; a later-HLC purge event that wins here (above) only
     // updates the row's own columns. Re-running the FTS 'delete' command against content that is
     // no longer indexed (this entry's real title/body were removed by that first purge) corrupts
@@ -884,7 +892,6 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       }
       db.prepare("DELETE FROM relations WHERE entry_id = ?").run(e.entryId);
       db.prepare("UPDATE relations SET target = '[purged]' WHERE target LIKE ?").run(`%/${e.entryId}`);
-      closeOpenFlags(db, e.entryId, "purge");
       // "Erase history": every stored event for this entry is rewritten in place (the only
       // operation that rewrites events, ADR-0002's own carve-out) -- but not this purge event
       // itself, whose own payload is exactly what records the fingerprint that blocks reinsertion.
@@ -1108,11 +1115,6 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
     default:
       throw new Error(`materialize: unknown acl action ${JSON.stringify((e.payload as { action?: unknown }).action)}`);
   }
-}
-
-/** Close every open flag on an entry with the given resolution (SPEC v6 section 7.6.1). */
-function closeOpenFlags(db: Database.Database, entryId: string, resolution: string): void {
-  db.prepare("UPDATE flags SET resolved = ? WHERE entry_id = ? AND resolved IS NULL").run(resolution, entryId);
 }
 
 /** Sync the FTS5 external-content row for an entry after it changes (SPEC v6 section 4). */

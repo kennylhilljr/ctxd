@@ -146,7 +146,7 @@ export function openFlagIds(db: Database.Database, entryId: string): string[] {
  * flags listed there; an older closer without the field closes the flags whose flag event has a
  * strictly lower HLC, which is what it closed on a single node before replication, so a rebuild
  * keeps today's closed flags closed. When several closers cover a flag, the earliest HLC names the
- * resolution. A purged entry is left alone: purge closes every flag once and is terminal (7.6.6).
+ * resolution. A purged entry is left alone: purge deletes the entry's flag rows and is terminal (7.6.6).
  */
 export function recomputeFlagClosures(db: Database.Database, entryId: string): void {
   const flags = db.prepare("SELECT flag_id, flagged_hlc, resolved FROM flags WHERE entry_id = ?").all(entryId) as {

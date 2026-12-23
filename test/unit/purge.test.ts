@@ -125,7 +125,7 @@ describe("purgeEntry (SPEC v6 section 7.6.6)", () => {
     expect(relation.target).toBe("[purged]");
   });
 
-  it("closes any open flags with resolution 'purge'", () => {
+  it("deletes the entry's flag rows", () => {
     const f = setup();
     const created = writeEntry(writeCtx(f, f.humanId), { scope: "notes", kind: "note", title: "N", body: "x", request_id: newId() } as never);
     if ("held" in created) throw new Error("unexpected hold");
@@ -133,8 +133,8 @@ describe("purgeEntry (SPEC v6 section 7.6.6)", () => {
 
     purgeEntry(writeCtx(f, f.humanId), created.ref, "x");
 
-    const row = f.db.prepare("SELECT resolved FROM flags WHERE entry_id = ?").get(created.id) as { resolved: string | null };
-    expect(row.resolved).toBe("purge");
+    const count = (f.db.prepare("SELECT COUNT(*) AS n FROM flags WHERE entry_id = ?").get(created.id) as { n: number }).n;
+    expect(count).toBe(0);
   });
 
   it("rewrites every other stored event for the entry to {purged: true}, but not the purge event itself", () => {
