@@ -18,7 +18,6 @@ import { startServer } from "../../src/server/mcp.js";
  * the launcher used to forward unchanged; it now wraps it as a JSON-RPC error.
  */
 
-const REAL_MCP_PORT = 18432;
 const closers: (() => Promise<void>)[] = [];
 const dbs: Database.Database[] = [];
 const dirs: string[] = [];
@@ -218,10 +217,10 @@ describe("ctxd mcp launcher: transport errors become JSON-RPC errors (#81)", () 
       sha256Hex(newId()),
       new Date().toISOString(),
     );
-    const server = await startServer({ db, nodeId, listen: `127.0.0.1:${REAL_MCP_PORT}` });
+    const server = await startServer({ db, nodeId, listen: "127.0.0.1:0" });
     closers.push(() => server.close());
 
-    const out = JSON.parse((await proxyLine(`127.0.0.1:${REAL_MCP_PORT}`, "not-a-real-token", call(42)))!);
+    const out = JSON.parse((await proxyLine(`127.0.0.1:${server.port}`, "not-a-real-token", call(42)))!);
     expect(out).toMatchObject({ jsonrpc: "2.0", id: 42, error: { code: -32603, message: "Missing or invalid token", data: { httpStatus: 401, error: { code: "UNAUTHORIZED" } } } });
   });
 });

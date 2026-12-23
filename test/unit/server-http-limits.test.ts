@@ -17,8 +17,9 @@ import { applyServerTimeouts, HttpBodyError, logInternalError, MAX_BODY_BYTES, r
  * an internal error's message (SQLite, filesystem) into a response; a 500 carries only a request id.
  */
 
-const SYNC_PORT = 18430;
-const MCP_PORT = 18431;
+/** Set from the listeners each fixture starts on port 0, so parallel suites never share a port (#350). */
+let syncPort = 0;
+let mcpPort = 0;
 const closers: (() => Promise<void>)[] = [];
 const dbs: Database.Database[] = [];
 const dirs: string[] = [];
@@ -88,7 +89,8 @@ async function syncFixture() {
     sha256Hex(token),
     now(),
   );
-  const server = await startSyncServer({ db, nodeId, listen: `127.0.0.1:${SYNC_PORT}` });
+  const server = await startSyncServer({ db, nodeId, listen: "127.0.0.1:0" });
+  syncPort = server.port;
   closers.push(() => server.close());
   return { db, token };
 }
@@ -100,7 +102,8 @@ async function mcpFixture() {
   const token = newId();
   const clientId = newId();
   db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'codex', 'openai', ?, ?, ?)").run(clientId, nodeId, sha256Hex(token), now());
-  const server = await startServer({ db, nodeId, listen: `127.0.0.1:${MCP_PORT}` });
+  const server = await startServer({ db, nodeId, listen: "127.0.0.1:0" });
+  mcpPort = server.port;
   closers.push(() => server.close());
   return { db, token, clientId, nodeId };
 }
@@ -108,14 +111,14 @@ async function mcpFixture() {
 describe("sync listener request handling (#72)", () => {
   it("answers bad JSON on /v1/pull with 400, not 500", async () => {
     const { token } = await syncFixture();
-    const res = await post(SYNC_PORT, "/v1/pull", token, "{not json");
+    const res = await post(syncPort, "/v1/pull", token, "{not json");
     expect(res.status).toBe(400);
     expect(JSON.parse(res.text)).toEqual({ error: "Invalid JSON body" });
   });
 
   it("refuses a body over the cap with 413", async () => {
     const { token } = await syncFixture();
-    expect(await postOversized(SYNC_PORT, "/v1/pull", token)).toBe(413);
+    expect(await postOversized(syncPort, "/v1/pull", token)).toBe(413);
   });
 
   it("returns a generic 500 with a request id, never the internal error message", async () => {
@@ -123,7 +126,7 @@ describe("sync listener request handling (#72)", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     // Break the database after auth would read it: the next query throws a SQLite error.
     db.close();
-    const res = await post(SYNC_PORT, "/v1/pull", token, JSON.stringify({ node: "n", vector: {}, limit: 10 }));
+    const res = await post(syncPort, "/v1/pull", token, JSON.stringify({ node: "n", vector: {}, limit: 10 }));
     expect(res.status).toBe(500);
     const body = JSON.parse(res.text) as { error: string; requestId: string };
     expect(body.error).toBe("internal error");
@@ -136,12 +139,12 @@ describe("sync listener request handling (#72)", () => {
 describe("MCP listener request handling (#72)", () => {
   it("refuses a body over the cap with 413", async () => {
     const { token } = await mcpFixture();
-    expect(await postOversized(MCP_PORT, "/mcp", token)).toBe(413);
+    expect(await postOversized(mcpPort, "/mcp", token)).toBe(413);
   });
 
   it("still answers bad JSON with 400", async () => {
     const { token } = await mcpFixture();
-    const res = await post(MCP_PORT, "/mcp", token, "{not json");
+    const res = await post(mcpPort, "/mcp", token, "{not json");
     expect(res.status).toBe(400);
   });
 
@@ -149,7 +152,7 @@ describe("MCP listener request handling (#72)", () => {
     const { db, token } = await mcpFixture();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     db.close();
-    const res = await post(MCP_PORT, "/mcp", token, "{}");
+    const res = await post(mcpPort, "/mcp", token, "{}");
     expect(res.status).toBe(500);
     const body = JSON.parse(res.text) as { error: { message: string; requestId: string } };
     expect(body.error.message).toBe(`Internal error (request ${body.error.requestId})`);
@@ -163,7 +166,7 @@ describe("MCP tool call failures (#72)", () => {
     const { db, token } = await mcpFixture();
     db.exec("DROP TABLE tool_metrics"); // the tool succeeds, then recording its metrics fails inside SQLite
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const res = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
+    const res = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, connection: "close" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "context_search", arguments: { query: "anything" } } }),
@@ -206,7 +209,7 @@ describe("rejected secrets (TS-AC-2)", () => {
       vi.spyOn(process.stdout, "write"),
     ];
 
-    const res = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
+    const res = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, connection: "close" },
       body: JSON.stringify({

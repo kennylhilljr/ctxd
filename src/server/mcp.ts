@@ -1,5 +1,6 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { statSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import type Database from "better-sqlite3";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -43,6 +44,8 @@ export interface StartServerOptions {
 }
 
 export interface RunningServer {
+  /** The port actually bound; differs from `listen` when that asked for port 0. */
+  port: number;
   close(): Promise<void>;
 }
 
@@ -74,7 +77,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     httpServer.listen(port, host, resolve);
   });
 
-  return { close: () => new Promise((resolve) => httpServer.close(() => resolve())) };
+  return { port: (httpServer.address() as AddressInfo).port, close: () => new Promise((resolve) => httpServer.close(() => resolve())) };
 }
 
 /**

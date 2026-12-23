@@ -1,6 +1,7 @@
 import { createServer as createHttpServer, type Server } from "node:http";
 import { describe, expect, it, afterEach } from "vitest";
 import { ensureServerRunning, probeServer } from "../../src/cli/mcp.js";
+import { freePorts } from "../conformance/processes.js";
 
 /** `ctxd mcp`/`ctxd stdio` (M5 slice 2): SPEC open issue 3's resolved design, "always proxy, and
  * start the server if it is absent." These tests use a bare http server standing in for a real
@@ -25,25 +26,27 @@ function fakeHealthzServer(port: number): Promise<Server> {
   });
 }
 
-function unusedPort(): number {
-  return 20000 + Math.floor(Math.random() * 10000);
+/** A loopback port nothing listens on right now (#350): picked free by the OS, never a guess. */
+async function unusedPort(): Promise<number> {
+  const [port] = await freePorts(1);
+  return port!;
 }
 
 describe("probeServer", () => {
   it("resolves true when something answers GET /healthz with 200", async () => {
-    const port = unusedPort();
+    const port = await unusedPort();
     servers.push(await fakeHealthzServer(port));
     expect(await probeServer(`127.0.0.1:${port}`)).toBe(true);
   });
 
   it("resolves false when nothing is listening on the port", async () => {
-    expect(await probeServer(`127.0.0.1:${unusedPort()}`)).toBe(false);
+    expect(await probeServer(`127.0.0.1:${await unusedPort()}`)).toBe(false);
   });
 });
 
 describe("ensureServerRunning", () => {
   it("never spawns when the server is already up", async () => {
-    const port = unusedPort();
+    const port = await unusedPort();
     servers.push(await fakeHealthzServer(port));
     let spawned = false;
     await ensureServerRunning(`127.0.0.1:${port}`, "/unused", "/unused", () => {
@@ -53,7 +56,7 @@ describe("ensureServerRunning", () => {
   });
 
   it("spawns once and returns once the spawned server comes up", async () => {
-    const port = unusedPort();
+    const port = await unusedPort();
     let spawnCalls = 0;
     await ensureServerRunning(`127.0.0.1:${port}`, "/unused", "/unused", () => {
       spawnCalls++;
@@ -67,7 +70,7 @@ describe("ensureServerRunning", () => {
   });
 
   it("gives up after its timeout and returns anyway if the server never comes up", async () => {
-    const port = unusedPort();
+    const port = await unusedPort();
     let spawnCalls = 0;
     await ensureServerRunning(`127.0.0.1:${port}`, "/unused", "/unused", () => {
       spawnCalls++;

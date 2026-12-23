@@ -23,7 +23,8 @@ import { SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js
  * the main database's sealed-entry lookup, without opening the sealed file or asking for its key.
  */
 
-const MCP_PORT = 18473;
+/** Set from the listener each setup starts on port 0, so parallel suites never share a port (#350). */
+let mcpPort = 0;
 const closers: (() => Promise<void>)[] = [];
 const dbs: Database.Database[] = [];
 const dirs: string[] = [];
@@ -210,7 +211,8 @@ async function mcpFixture(opts: { member: boolean }) {
   }
   const token = newId();
   f.db.prepare("INSERT INTO persona_tokens (token_hash, client_id, pools, node_id, created_at) VALUES (?, ?, ?, ?, ?)").run(sha256Hex(token), clientId, JSON.stringify(pools), f.nodeId, now());
-  const server = await startServer({ db: f.db, nodeId: f.nodeId, listen: `127.0.0.1:${MCP_PORT}`, sealedStore: f.store });
+  const server = await startServer({ db: f.db, nodeId: f.nodeId, listen: "127.0.0.1:0", sealedStore: f.store });
+  mcpPort = server.port;
   closers.push(async () => { await server.close(); f.store.close(); });
   f.keys.gets = 0;
   f.databases.opens = 0;
@@ -219,7 +221,7 @@ async function mcpFixture(opts: { member: boolean }) {
 
 let rpcId = 0;
 async function getIds(token: string, ids: string[]): Promise<unknown> {
-  const res = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
+  const res = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, connection: "close" },
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name: "context_get", arguments: { ids } } }),

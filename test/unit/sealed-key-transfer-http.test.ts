@@ -20,7 +20,6 @@ import { TestKeyProvider } from "../../src/sealed/key-provider.js";
  * listener serves from, exactly what the real CLI command does.
  */
 
-const PORT = 18420;
 let server: RunningSyncServer | undefined;
 afterEach(async () => {
   await server?.close();
@@ -36,9 +35,9 @@ function freshDb() {
 }
 
 async function post(path: string, token: string, body: unknown): Promise<Response> {
-  return fetch(`http://127.0.0.1:${PORT}${path}`, {
+  return fetch(`http://127.0.0.1:${server!.port}${path}`, {
     method: "POST",
-    // No keep-alive: each test restarts the listener on the same port, and a pooled socket from the previous server would be reset.
+    // No keep-alive: each test starts a fresh listener, and a pooled socket to the previous one would be reset.
     headers: { "content-type": "application/json", authorization: `Bearer ${token}`, connection: "close" },
     body: JSON.stringify(body),
   });
@@ -49,7 +48,7 @@ describe("sealed pool key transfer over the real sync listener (W2)", () => {
     const db = freshDb();
     const nodeId = newId();
     db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'source', 'home', ?)").run(nodeId, now());
-    server = await startSyncServer({ db, nodeId, listen: `127.0.0.1:${PORT}`, flags: new Map([["sealed_pools.key_transfer", false]]) });
+    server = await startSyncServer({ db, nodeId, listen: "127.0.0.1:0", flags: new Map([["sealed_pools.key_transfer", false]]) });
 
     const token = newId();
     db.prepare(
@@ -82,7 +81,7 @@ describe("sealed pool key transfer over the real sync listener (W2)", () => {
       "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id, remote_public_key) VALUES (?, 'requester', 'https://r.example/sync', 'home', ?, ?, ?, ?)",
     ).run(newId(), sha256Hex(token), now(), requesterNodeId, requesterSigning.publicKey.export({ type: "spki", format: "der" }).toString("base64"));
 
-    server = await startSyncServer({ db: sourceDb, nodeId: sourceNodeId, listen: `127.0.0.1:${PORT}`, sealedKeys: sourceKeys, flags: new Map([["sealed_pools.key_transfer", true]]) });
+    server = await startSyncServer({ db: sourceDb, nodeId: sourceNodeId, listen: "127.0.0.1:0", sealedKeys: sourceKeys, flags: new Map([["sealed_pools.key_transfer", true]]) });
 
     const requesterPrekey: SignedPrekey = { nodeId: requesterNodeId, ...signEncryptionPrekey(requesterNodeId, requesterEnc, requesterSigning.privateKey) };
     const requestRes = await post("/v1/key-transfer/request", token, { poolId, requesterPrekey });
@@ -135,7 +134,7 @@ async function sourceWithTwoPeers() {
 
   const requester = peer("requester");
   const other = peer("other");
-  server = await startSyncServer({ db, nodeId, listen: `127.0.0.1:${PORT}`, flags: new Map([["sealed_pools.key_transfer", true]]) });
+  server = await startSyncServer({ db, nodeId, listen: "127.0.0.1:0", flags: new Map([["sealed_pools.key_transfer", true]]) });
   return { db, dbPath, nodeId, poolId, requester, other };
 }
 

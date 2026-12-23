@@ -301,8 +301,6 @@ describe.each(sealedProviders)("a peer that pinned this node's main key, for sea
   });
 
   it("a bound peer pulling over /v1/pull gets the sealed event's seq as the cutoff and accepts the unsigned history below it", async () => {
-    // One port per provider: a keep-alive socket to the first run's closed server must not be reused.
-    const SYNC_PORT = provider.name === "test" ? 18441 : 18442;
     const f = fixture(provider);
     f.write("sample-app", off());
     f.write("sample-app", off());
@@ -326,17 +324,17 @@ describe.each(sealedProviders)("a peer that pinned this node's main key, for sea
     const token = newId();
     f.db.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id, remote_public_key) VALUES (?, 'node-b', 'http://127.0.0.1:1', 'home', ?, ?, ?, ?)")
       .run(newId(), sha256Hex(token), new Date().toISOString(), targetId, targetKey);
-    const peerId = newId();
-    target.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, 'node-a', ?, 'home', ?, 'token', ?, ?, ?)")
-      .run(peerId, `http://127.0.0.1:${SYNC_PORT}`, newId(), new Date().toISOString(), f.nodeId, nodeKey);
-    pinPublicKey(target, f.nodeId, nodeKey, 0);
-
-    const server = await startSyncServer({ db: f.db, nodeId: f.nodeId, listen: `127.0.0.1:${SYNC_PORT}` });
+    const server = await startSyncServer({ db: f.db, nodeId: f.nodeId, listen: "127.0.0.1:0" });
     try {
+      const peerId = newId();
+      target.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, remote_node_id, remote_public_key) VALUES (?, 'node-a', ?, 'home', ?, 'token', ?, ?, ?)")
+        .run(peerId, `http://127.0.0.1:${server.port}`, newId(), new Date().toISOString(), f.nodeId, nodeKey);
+      pinPublicKey(target, f.nodeId, nodeKey, 0);
       const served = async () => {
-        const res = await fetch(`http://127.0.0.1:${SYNC_PORT}/v1/pull`, {
+        const res = await fetch(`http://127.0.0.1:${server.port}/v1/pull`, {
           method: "POST",
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          // No keep-alive: the other provider's run may get the same free port, and a pooled socket to its closed server would be reset.
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", connection: "close" },
           body: JSON.stringify({ node: targetId, vector: {}, limit: 100 }),
         });
         expect(res.status).toBe(200);
@@ -351,7 +349,7 @@ describe.each(sealedProviders)("a peer that pinned this node's main key, for sea
       expect(later?.first_signed_seq).toBe(sealed.originSeq);
       expect(verifySigningCutoff(nodeKey, f.nodeId, later)).toBe(true);
 
-      await expect(pullFromPeer(target, targetId, { peerId, name: "node-a", url: `http://127.0.0.1:${SYNC_PORT}`, outgoingToken: token }))
+      await expect(pullFromPeer(target, targetId, { peerId, name: "node-a", url: `http://127.0.0.1:${server.port}`, outgoingToken: token }))
         .resolves.toMatchObject({ rejected: 0 });
       for (const event of unsigned) expect(target.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.event_id)).toBeDefined();
       expect(pinOf(target, f.nodeId)?.first_signed_seq).toBe(sealed.originSeq);

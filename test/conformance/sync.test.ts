@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
+import { CLI, freePorts, ProcessTracker, REPO_ROOT, STOP_TIMEOUT_MS, TSX } from "./processes.js";
 
 /**
  * Two real `ctxd` processes converging over a real HTTP sync listener (Spec v8 7.1), the M3
@@ -15,13 +16,8 @@ import Database from "better-sqlite3";
  * otherwise make `ctxd server`'s own hook-adjacent paths behave unexpectedly under test.
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
-const MCP_PORT = 18411;
-const SYNC_PORT = 18412;
-// The CLI runs through tsx directly, as test/conformance/hooks.test.ts does: no npx layer to start
-// on every call, and a SIGTERM reaches tsx itself, which relays it to the server so its port is freed.
-const TSX = join(REPO_ROOT, "node_modules", ".bin", "tsx");
-const CLI = join(REPO_ROOT, "src", "cli", "index.ts");
+// The CLI runs through tsx directly (test/conformance/processes.ts): no npx layer to start on every
+// call, and a SIGTERM reaches tsx itself, which relays it to the server so its port is freed.
 // Each CLI call is a fresh tsx process with its own cap. A test's budget is the sum of its calls'
 // caps, so a slow start under a full parallel run is not cut off by vitest's 5 s default first.
 const SPAWN_TIMEOUT_MS = 15_000;
@@ -110,13 +106,17 @@ function entryByTitle(dataDir: string, title: string): { title: string; body: st
 describe("sync: two real nodes converge over a real HTTP listener", () => {
   let a: Node;
   let b: Node;
-  let serverA: ReturnType<typeof spawn> | undefined;
+  const procs = new ProcessTracker();
   let serverAOutput = "";
   let validTokenForA = "";
+  // Picked free at run time (#350), so two full suites on one host never answer each other's probes.
+  let syncPortA = 0;
 
   beforeAll(async () => {
-    a = initNode("sync-test-node-a", MCP_PORT, SYNC_PORT);
-    b = initNode("sync-test-node-b", MCP_PORT + 10, SYNC_PORT + 10);
+    const [aMcp, aSync, bMcp, bSync] = (await freePorts(4)) as [number, number, number, number];
+    syncPortA = aSync;
+    a = initNode("sync-test-node-a", aMcp, aSync);
+    b = initNode("sync-test-node-b", bMcp, bSync);
 
     // A generates the token B must present; B generates the token A must present and supplies
     // A's token as its own outgoing one; A's own peer record for B is updated with B's token
@@ -136,25 +136,23 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
     // CTXD_FEATURE_SYNC=1 is both the master switch and (sync.serve defaulting on) what turns
     // the listener on; there is no "serve but never pull" flag combination, by design (a server
     // with no peer to pull from just never has anything for its own interval loop to do).
-    serverA = spawn(TSX, [CLI, "server", "--config", a.configPath, "--data-dir", a.dataDir], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, CTXD_BYPASS: "", ...KEYCHAIN_ENV, CTXD_FEATURE_SYNC: "1" },
-    });
+    const serverA = procs.track(
+      spawn(TSX, [CLI, "server", "--config", a.configPath, "--data-dir", a.dataDir], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, CTXD_BYPASS: "", ...KEYCHAIN_ENV, CTXD_FEATURE_SYNC: "1" },
+      }),
+    );
     serverA.stdout?.on("data", (d: Buffer) => (serverAOutput += d.toString()));
     serverA.stderr?.on("data", (d: Buffer) => (serverAOutput += d.toString()));
     try {
-      await waitForListener(SYNC_PORT, LISTENER_TIMEOUT_MS);
+      await waitForListener(syncPortA, LISTENER_TIMEOUT_MS);
     } catch (err) {
       throw new Error(`${(err as Error).message}\nnode A's server output so far:\n${serverAOutput}`);
     }
   }, budgetFor(7, LISTENER_TIMEOUT_MS)); // two inits, two identities, three add-peers, then the listener
 
-  afterAll(async () => {
-    if (!serverA || serverA.exitCode !== null) return;
-    const exited = new Promise((resolve) => serverA!.once("exit", resolve));
-    serverA.kill("SIGTERM");
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
-  });
+  // SIGTERM, then SIGKILL of tsx and its server if it has not exited, so the port is always freed.
+  afterAll(() => procs.stopAll(), 2 * STOP_TIMEOUT_MS);
 
   it("B pulls A's locally-written entry and ends up with the same content", () => {
     const text = "sync e2e: this line should reach node B";
@@ -228,7 +226,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
   }, budgetFor(1));
 
   it("rejects a pull with no bearer token", async () => {
-    const res = await fetch(`http://127.0.0.1:${SYNC_PORT}/v1/pull`, {
+    const res = await fetch(`http://127.0.0.1:${syncPortA}/v1/pull`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ node: "nobody", vector: {}, limit: 10 }),
@@ -237,7 +235,7 @@ describe("sync: two real nodes converge over a real HTTP listener", () => {
   });
 
   it("rejects an authenticated pull with vector: null as a 400, not a 500 (regression)", async () => {
-    const res = await fetch(`http://127.0.0.1:${SYNC_PORT}/v1/pull`, {
+    const res = await fetch(`http://127.0.0.1:${syncPortA}/v1/pull`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${validTokenForA}` },
       body: JSON.stringify({ node: "sync-test-node-b", vector: null, limit: 10 }),
