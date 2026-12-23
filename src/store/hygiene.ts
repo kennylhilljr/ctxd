@@ -178,6 +178,15 @@ function loadBatch(db: Database.Database, batchId: string): BatchRow {
   return row;
 }
 
+/**
+ * SQL condition on an `events` row: its entry is not purged. A purge keeps the entry's events (only
+ * their payloads are stripped), so without it a purged stub would match a selector and become a
+ * batch member; quarantining or reverting it appends a status event every peer strips, and the
+ * purging node alone diverges (SPEC 7.6.6, #360). An event whose entry row is missing still matches.
+ * Exported for src/store/rollback.ts.
+ */
+export const NOT_PURGED = "NOT EXISTS (SELECT 1 FROM entries p WHERE p.entry_id = events.entry_id AND p.purged_at IS NOT NULL)";
+
 /** Exported for src/store/rollback.ts. */
 export function isWithin(t: number, from: number | undefined, to: number): boolean {
   return (from === undefined || t >= from) && t <= to;
@@ -215,7 +224,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
   const toMs = to ?? windowEndNow(db, openedAt);
 
   const rows = db
-    .prepare("SELECT event_id, scope_id, entry_id, hlc, client_id, session_ref, part, op, rev, prev FROM events WHERE part IN ('content','relations','status')")
+    .prepare(`SELECT event_id, scope_id, entry_id, hlc, client_id, session_ref, part, op, rev, prev FROM events WHERE part IN ('content','relations','status') AND ${NOT_PURGED}`)
     .all() as SelEvent[];
 
   const selected = rows.filter((e) => {
@@ -261,7 +270,7 @@ export function openQuarantine(ctx: WriteContext, selector: QuarantineSelector):
       const entry = db.prepare("SELECT scope_id, status, status_rev FROM entries WHERE entry_id = ?").get(entryId) as
         | { scope_id: string; status: string; status_rev: string }
         | undefined;
-      if (!entry) continue; // purged or otherwise gone; nothing to hide or track
+      if (!entry) continue; // gone; nothing to hide or track (purged entries were never selected)
 
       const createRow = db.prepare("SELECT hlc FROM events WHERE entry_id = ? AND op = 'create'").get(entryId) as { hlc: string } | undefined;
       const createdInBatch = createRow ? isWithin(decodeHlc(createRow.hlc).physical, fromMs, toMs) : false;
@@ -424,10 +433,11 @@ export function releaseBatch(ctx: WriteContext, batchId: string, entryRef?: stri
   const state = db.transaction(() => {
     const allocSeq = seqAllocator(db, ctx.nodeId);
     for (const member of targets) {
-      const entry = db.prepare("SELECT scope_id, status, status_rev FROM entries WHERE entry_id = ?").get(member.entry_id) as
-        | { scope_id: string; status: string; status_rev: string }
+      const entry = db.prepare("SELECT scope_id, status, status_rev, purged_at FROM entries WHERE entry_id = ?").get(member.entry_id) as
+        | { scope_id: string; status: string; status_rev: string; purged_at: string | null }
         | undefined;
-      if (entry && entry.status === "quarantined") {
+      // An entry purged after the batch opened takes no status event (SPEC 7.6.6, #360); its member just closes.
+      if (entry && entry.purged_at === null && entry.status === "quarantined") {
         const eventId = newId();
         const hlc = nextEventHlc(ctx.db, ctx.clock);
         const rev = makeRev(revVersion(entry.status_rev) + 1, eventId);
@@ -486,10 +496,12 @@ export function revertBatch(ctx: WriteContext, batchId: string, entryRef?: strin
     const allocSeq = seqAllocator(db, ctx.nodeId);
 
     for (const member of targets) {
-      const entry = db.prepare("SELECT scope_id, status, status_rev, content_rev, relations_rev FROM entries WHERE entry_id = ?").get(
+      const entry = db.prepare("SELECT scope_id, status, status_rev, content_rev, relations_rev, purged_at FROM entries WHERE entry_id = ?").get(
         member.entry_id,
-      ) as { scope_id: string; status: string; status_rev: string; content_rev: string; relations_rev: string } | undefined;
-      if (!entry) {
+      ) as { scope_id: string; status: string; status_rev: string; content_rev: string; relations_rev: string; purged_at: string | null } | undefined;
+      // Gone, or purged after the batch opened: a purge already erased it, and any revert event on it
+      // (tombstone, restore, unrelate, conflict status) is one every peer strips (SPEC 7.6.6, #360).
+      if (!entry || entry.purged_at !== null) {
         db.prepare("UPDATE batch_members SET outcome = 'reverted' WHERE batch_id = ? AND entry_id = ?").run(batchId, member.entry_id);
         continue;
       }

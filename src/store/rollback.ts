@@ -19,7 +19,7 @@ import { canonicalJson } from "./idempotency.js";
 import { formatRef } from "../model/refs.js";
 import { timeWindow } from "../journal/time.js";
 import { loadScopeByName } from "./snapshot.js";
-import { isWithin, requireHuman, revertBatch, type SelEvent, type BatchActionResult } from "./hygiene.js";
+import { isWithin, NOT_PURGED, requireHuman, revertBatch, type SelEvent, type BatchActionResult } from "./hygiene.js";
 import type { WriteContext } from "./write.js";
 import { nextEventHlc, windowEndNow } from "./hlc.js";
 
@@ -31,7 +31,7 @@ export interface RollbackPreview {
 
 function selectCandidates(db: Database.Database, scopeId: string, fromMs: number, toMs: number): SelEvent[] {
   const rows = db
-    .prepare("SELECT event_id, scope_id, entry_id, hlc, client_id, session_ref, part, op, rev, prev FROM events WHERE scope_id = ? AND part IN ('content','relations','status')")
+    .prepare(`SELECT event_id, scope_id, entry_id, hlc, client_id, session_ref, part, op, rev, prev FROM events WHERE scope_id = ? AND part IN ('content','relations','status') AND ${NOT_PURGED}`)
     .all(scopeId) as SelEvent[];
   return rows.filter((e) => isWithin(decodeHlc(e.hlc).physical, fromMs, toMs));
 }
