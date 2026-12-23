@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Test: tests that start servers take free ports ([#350](https://github.com/kennylhilljr/ctxd/issues/350))
 
-`test/conformance/sync.test.ts` and ten unit tests started listeners on fixed loopback ports, so two full suites on one host could collide or answer each other's probes. `startServer` and `startSyncServer` now report the port they bound (`port`), and in-process tests listen on port 0 and read it back. `sync.test.ts` takes its ports from `freePorts` and stops its server through `ProcessTracker` (test/conformance/processes.ts), and the launcher tests in `mcp.test.ts` pick an unused port the same way instead of guessing a random one. A new test fails on any test file that binds a fixed port.
+`test/conformance/sync.test.ts` and nine unit tests started listeners on fixed loopback ports, so two full suites on one host could collide or answer each other's probes. `startServer` and `startSyncServer` now report the port they bound (`port`), and in-process tests listen on port 0 and read it back. `sync.test.ts` takes its ports from `freePorts` and stops its server through `ProcessTracker` (test/conformance/processes.ts), and the launcher tests in `mcp.test.ts` pick an unused port the same way instead of guessing a random one. A new test fails on a test file that sets a port constant or variable to a number, or starts a listener on a literal port.
 
 ### Fix: hooks check bypass against `CLAUDE_PROJECT_DIR` as well as the working directory ([#345](https://github.com/kennylhilljr/ctxd/issues/345))
 
