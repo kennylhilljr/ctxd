@@ -118,7 +118,7 @@ afterEach(() => {
 });
 
 /** The pools a hook in `cwd` runs under, via the real dispatch path. */
-async function hookPools(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: string, event: "pre-compact" | "session-start" = "pre-compact", sessionId: string = newId()): Promise<readonly string[] | undefined> {
+async function hookPools(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: string, event: "pre-compact" | "session-start" = "pre-compact", sessionId: string = newId(), bypass: string[] = []): Promise<readonly string[] | undefined> {
   await dispatchWithDb(
     f.db,
     event,
@@ -129,7 +129,7 @@ async function hookPools(cwd: string, env: NodeJS.ProcessEnv = {}, scopeArg?: st
     { session_id: sessionId, cwd },
     f.scopeMap,
     f.dataDir,
-    undefined,
+    bypass.length ? ({ hooks: { bypass_patterns: bypass } } as never) : undefined,
     new Map(),
     f.configPath,
     env,
@@ -252,5 +252,12 @@ describe("issue 286: the launcher takes no pool persona from a bypassed director
     expect(launcher(f.dirs.app, {}, undefined, [`${f.dirs.app}/**`])).toMatchObject({ assumedPools: [], token: "me-only-token" });
     expect(launcher(f.dirs.app, { CTXD_BYPASS: "1" })).toMatchObject({ assumedPools: [], token: "me-only-token" });
     expect(launcher(f.dirs.app, {}, "sample-app", [`${f.dirs.app}/**`]).assumedPools).toEqual(["pool-ops"]);
+  });
+
+  it("hooks match: a bypassed CLAUDE_PROJECT_DIR gives no pool persona even when the hook's cwd is elsewhere", async () => {
+    const env = { CLAUDE_PROJECT_DIR: f.dirs.app };
+    const bypass = [`${f.dirs.app}/**`];
+    expect(await hookPools(f.dirs.b, env, undefined, "pre-compact", newId(), bypass)).toEqual([]);
+    expect(launcher(f.dirs.b, env, undefined, bypass).assumedPools).toEqual([]);
   });
 });

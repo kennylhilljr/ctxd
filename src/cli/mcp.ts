@@ -27,8 +27,7 @@ import { openDatabase } from "../store/db.js";
 import { readSecret } from "../access/keychain.js";
 import { parseListen } from "../server/http.js";
 import type Database from "better-sqlite3";
-import { resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
-import { isBypassed, resolveScope } from "../hooks/scope.js";
+import { personaScope, resolveSessionPersona, type PersonaInputs, type SessionPersona } from "../access/persona.js";
 
 const SERVICE = "ctxd";
 
@@ -71,11 +70,6 @@ export function launcherToken(
   return { token: resolved.token, assumedPools: resolved.notice ? [] : persona.assumedPools, notices };
 }
 
-/** Step 1: the session's directory, `CLAUDE_PROJECT_DIR` when the client sets it, else the process working directory. */
-export function sessionDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
-  return env.CLAUDE_PROJECT_DIR || cwd;
-}
-
 /** The scope that picks the persona in step 3: an explicit `--scope`, else the scope of the session's directory (section 3). */
 export function launcherScope(
   db: Database.Database,
@@ -85,11 +79,7 @@ export function launcherScope(
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd(),
 ): string | null {
-  if (scopeArg) return scopeArg;
-  const dir = sessionDir(env, cwd);
-  // Step 2's bypass: a bypassed directory resolves no scope, so it never gets a pool persona from it.
-  if (isBypassed(dir, bypassPatterns, env)) return null;
-  return resolveScope(db, dir, scopeMap).scope;
+  return personaScope(db, { scopeArg, cwd, scopeMap, bypassPatterns, env });
 }
 
 type JsonRpcId = string | number | null;

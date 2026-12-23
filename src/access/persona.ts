@@ -1,6 +1,28 @@
 import type Database from "better-sqlite3";
 import { poolsOf } from "./level.js";
 import { loadAccessSnapshot, loadClient } from "../store/snapshot.js";
+import { isBypassed, resolveScope } from "../hooks/scope.js";
+
+/** Step 1: the session's directory, `CLAUDE_PROJECT_DIR` when the client sets it, else the working directory. */
+export function sessionDir(env: NodeJS.ProcessEnv, cwd: string): string {
+  return env.CLAUDE_PROJECT_DIR || cwd;
+}
+
+/**
+ * The scope that picks the persona in step 3, for the launcher and the hooks alike: an explicit
+ * `--scope`, else none for a bypassed session directory (step 2), else the scope of the session
+ * directory (section 3). `resolvedForCwd` lets a hook reuse the scope it already resolved for `cwd`.
+ */
+export function personaScope(
+  db: Database.Database,
+  opts: { scopeArg?: string; cwd: string; scopeMap: Record<string, string>; bypassPatterns: readonly string[]; env: NodeJS.ProcessEnv; resolvedForCwd?: string | null },
+): string | null {
+  if (opts.scopeArg) return opts.scopeArg;
+  const dir = sessionDir(opts.env, opts.cwd);
+  if (isBypassed(dir, opts.bypassPatterns, opts.env)) return null;
+  if (dir === opts.cwd && opts.resolvedForCwd !== undefined) return opts.resolvedForCwd;
+  return resolveScope(db, dir, opts.scopeMap).scope;
+}
 
 /**
  * Session persona resolution shared by the `ctxd mcp` launcher and the hook CLI (LLD MCP server

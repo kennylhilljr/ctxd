@@ -24,7 +24,7 @@ import { isBypassed, resolveScope } from "../hooks/scope.js";
 import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
-import { resolveSessionPersona } from "../access/persona.js";
+import { personaScope, resolveSessionPersona } from "../access/persona.js";
 import { recordSessionPersona } from "../hooks/sessionPersona.js";
 
 export interface HookContext {
@@ -170,9 +170,15 @@ export async function dispatchWithDb(
   // PreToolUse fires on every tool call and its path guard never uses pools, so it skips this.
   let assumedPools: string[] | undefined;
   if (event !== "pre-tool-use") {
-    const projectDir = env.CLAUDE_PROJECT_DIR;
-    const personaScope = scopeArg || !projectDir || projectDir === cwd ? scopeResult.scope : resolveScope(db, projectDir, scopeMap).scope;
-    assumedPools = resolveSessionPersona(db, client.client_id, { ctxdPool: env.CTXD_POOL, scope: personaScope }).assumedPools;
+    const scope = personaScope(db, {
+      scopeArg,
+      cwd,
+      scopeMap,
+      bypassPatterns: config?.hooks.bypass_patterns ?? [],
+      env,
+      resolvedForCwd: scopeResult.scope,
+    });
+    assumedPools = resolveSessionPersona(db, client.client_id, { ctxdPool: env.CTXD_POOL, scope }).assumedPools;
     // Kept for the crash sweep, which sees neither CTXD_POOL nor the session directory (src/hooks/sessionPersona.ts).
     if (event === "session-start" && dataDir) recordSessionPersona(dataDir, sessionRef, assumedPools);
   }
