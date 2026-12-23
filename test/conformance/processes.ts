@@ -42,8 +42,10 @@ const running = (proc: ChildProcess): boolean => proc.exitCode === null && proc.
  */
 function killTree(proc: ChildProcess): void {
   if (proc.pid === undefined) return;
-  const children = spawnSync("pgrep", ["-P", String(proc.pid)], { encoding: "utf8" }).stdout ?? "";
-  for (const pid of children.split("\n").filter(Boolean)) {
+  const found = spawnSync("pgrep", ["-P", String(proc.pid)], { encoding: "utf8" });
+  // pgrep exits 1 when there are no children; only a failure to run it would hide a leaked server.
+  if (found.error) process.stderr.write(`conformance: could not list children of ${proc.pid} (${found.error.message}); a server under it may survive\n`);
+  for (const pid of (found.stdout ?? "").split("\n").filter(Boolean)) {
     try {
       process.kill(Number(pid), "SIGKILL");
     } catch {
