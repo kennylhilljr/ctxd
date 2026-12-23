@@ -18,7 +18,7 @@ import {
   checkSemanticSearch,
   checkTokenFilePermissions,
 } from "../../src/cli/doctor.js";
-import { EMBEDDING_DIM, type Embedder, MODEL_ID, MODEL_REVISION, modelCacheDir } from "../../src/embed/model.js";
+import { EMBEDDING_DIM, type Embedder, modelCacheDir, modelFiles } from "../../src/embed/model.js";
 
 /** `ctxd doctor` (SPEC v8 section 12, M4 slice 4): one test per check, each using a scratch
  * database or scratch home directory, never real config or real tokens. */
@@ -230,18 +230,16 @@ describe("checkSemanticSearch (SPEC v8 11.2, user condition: degrade to keyword-
   it("passes when semantic_search is on and the model is cached", async () => {
     const config = configSchema.parse({ node: { name: "n", role: "home" }, features: { semantic_search: true } });
     const dataDir = tmpDataDir();
-    const weightFile = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx", "model_quantized.onnx");
-    mkdirSync(join(weightFile, ".."), { recursive: true });
-    writeFileSync(weightFile, "marker");
+    fakeModelCache(dataDir);
     expect((await checkSemanticSearch(config, dataDir, workingLoader)).ok).toBe(true);
   });
 });
 
-/** A dummy weight file, as in hybrid-search.test.ts's fakeModelCache: present and non-empty, not a real model. */
+/** Dummy model files, as in hybrid-search.test.ts's fakeModelCache: present and non-empty, not a real model. */
 function fakeModelCache(dataDir: string): void {
-  const weightFile = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx", "model_quantized.onnx");
-  mkdirSync(join(weightFile, ".."), { recursive: true });
-  writeFileSync(weightFile, "not a real model, just a presence marker");
+  const files = modelFiles(dataDir);
+  for (const file of files) mkdirSync(join(file, ".."), { recursive: true });
+  for (const file of files) writeFileSync(file, "not a real model, just a presence marker");
 }
 
 async function workingLoader(): Promise<Embedder> {

@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: loading the cached embedding model never touches the network ([#352](https://github.com/kennylhilljr/ctxd/issues/352))
+
+`loadEmbedder` checked only the weight file and then called the library's `pipeline()`, which resolves its file list against the unpinned "main" revision on huggingface.co before loading. So every fresh load sent a request there, even with a complete cache; a missing `config.json` or tokenizer file was downloaded; and with no network the load failed, so search and `ctxd doctor` fell back to keyword-only. `isModelCached` now requires every file the load reads (`config.json`, `tokenizer.json`, `tokenizer_config.json` and the weight file) and treats a partial cache as not cached, so `ctxd model fetch` completes it. `loadEmbedder` no longer calls `pipeline()`: it builds the tokenizer from the cached files and loads the model with `local_files_only`, so a file that disappears after the check fails locally. The vectors are unchanged.
+
 ### Fix: R7 prompt hints match a multi-word prompt ([#316](https://github.com/kennylhilljr/ctxd/issues/316))
 
 R7 built an FTS5 query of quoted words joined by `OR`, and `runSearch` quoted every token again, so the query became an AND of every prompt word plus the literal word `OR`. Only a one-word prompt could match. R7 now passes the plain words with an internal `anyWord` option, and `runSearch` quotes each word and joins them with `OR`. `context_search` keeps its AND-of-words behavior; its tool schema does not accept `anyWord`.
