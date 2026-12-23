@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Test: tests that start servers take free ports ([#350](https://github.com/kennylhilljr/ctxd/issues/350))
+
+`test/conformance/sync.test.ts` and nine unit tests started listeners on fixed loopback ports, so two full suites on one host could collide or answer each other's probes. `startServer` and `startSyncServer` now report the port they bound (`port`), and in-process tests listen on port 0 and read it back. `sync.test.ts` takes its ports from `freePorts` and stops its server through `ProcessTracker` (test/conformance/processes.ts), and the launcher tests in `mcp.test.ts` pick an unused port the same way instead of guessing a random one. A new test fails on a test file that sets a port constant or variable to a number, or starts a listener on a literal port.
+
 ### Fix: hooks check bypass against `CLAUDE_PROJECT_DIR` as well as the working directory ([#345](https://github.com/kennylhilljr/ctxd/issues/345))
 
 The hook CLI checked `hooks.bypass_patterns` against its process working directory only, while Spec 8.4 step 1 takes `CLAUDE_PROJECT_DIR` when the client sets it and the launcher reads it that way, so when the two differed a session's hooks and tools could disagree on whether it was bypassed. Hooks now also check the session directory the launcher reads (`sessionDir`, `src/access/persona.ts`): a `CLAUDE_PROJECT_DIR` that matches a pattern bypasses every hook. A working directory that matches still bypasses too, so a session that moves into a bypassed directory leaves no trace there (HK-AC-7). `CTXD_BYPASS` is unchanged, and the hook's own scope still follows its working directory. Design: [LLD: Hooks v7](docs/lld/LLD-hooks-v7.md) 3.3.

@@ -485,7 +485,6 @@ describe("a key-bound peer's own unsigned history from before it signed (#113)",
 
 // RP-AC-12, end to end: the real sync listener serves its signed cutoff and the real puller adopts it.
 describe("the sync listener serves this node's signed signature cutoff (#113)", () => {
-  const SYNC_PORT = 18436;
   const cleanup: (() => Promise<void> | void)[] = [];
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step();
@@ -507,11 +506,11 @@ describe("the sync listener serves this node's signed signature cutoff (#113)", 
     const token = newId();
     hubDb.prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id, remote_public_key) VALUES (?, 'target', 'http://127.0.0.1:1', 'home', ?, ?, ?, ?)")
       .run(newId(), sha256Hex(token), now(), target.nodeId, wroteNote(target, true).publicKey);
-    const server = await startSyncServer({ db: hubDb, nodeId: hub.nodeId, listen: `127.0.0.1:${SYNC_PORT}` });
+    const server = await startSyncServer({ db: hubDb, nodeId: hub.nodeId, listen: "127.0.0.1:0" });
     cleanup.push(() => server.close());
     const peerId = addPeer(target.db, hub.nodeId, signed.publicKey!);
 
-    await expect(pullFromPeer(target.db, target.nodeId, { peerId, name: "hub", url: `http://127.0.0.1:${SYNC_PORT}`, outgoingToken: token }))
+    await expect(pullFromPeer(target.db, target.nodeId, { peerId, name: "hub", url: `http://127.0.0.1:${server.port}`, outgoingToken: token }))
       .resolves.toMatchObject({ rejected: 0 });
     for (const event of [...history, signed]) expect(target.db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)).toBeDefined();
     expect(target.db.prepare("SELECT first_signed_seq FROM node_keys WHERE node_id = ?").get(hub.nodeId)).toEqual({ first_signed_seq: signed.originSeq });

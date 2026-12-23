@@ -44,8 +44,6 @@ describe("MCP footprint (PRD NFR-4)", () => {
   });
 });
 
-const MCP_PORT = 18438;
-
 /**
  * Starts the real MCP listener with every registered flag forced to `value` through the environment
  * layer (the server re-resolves flags per request), calls tools/list over HTTP and returns the raw
@@ -63,9 +61,9 @@ async function toolsListBytes(value: boolean): Promise<{ body: Buffer; contentTy
   const now = new Date().toISOString();
   db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'node-a', 'home', ?)").run(nodeId, now);
   db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'sample-agent', 'openai', ?, ?, ?)").run(newId(), nodeId, sha256Hex(token), now);
-  const server = await startServer({ db, nodeId, listen: `127.0.0.1:${MCP_PORT}` });
+  const server = await startServer({ db, nodeId, listen: "127.0.0.1:0" });
   try {
-    const res = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
+    const res = await fetch(`http://127.0.0.1:${server.port}/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, connection: "close" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),

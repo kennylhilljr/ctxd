@@ -16,7 +16,8 @@ import type { SealedPoolStore } from "../../src/sealed/store.js";
  * rejection row (PA-AC-1); a permitted call leaves none.
  */
 
-const MCP_PORT = 18439;
+/** Set from the listener each setup starts on port 0, so parallel suites never share a port (#350). */
+let mcpPort = 0;
 const closers: (() => Promise<void>)[] = [];
 const dbs: Database.Database[] = [];
 const dirs: string[] = [];
@@ -74,14 +75,15 @@ async function fixture(sealed: boolean) {
     tokens[level] = token;
   }
   const counting = sealed ? countingStore(db) : null;
-  const server = await startServer({ db, nodeId, listen: `127.0.0.1:${MCP_PORT}`, sealedStore: counting?.store });
+  const server = await startServer({ db, nodeId, listen: "127.0.0.1:0", sealedStore: counting?.store });
+  mcpPort = server.port;
   closers.push(() => server.close());
   return { db, tokens, calls: counting?.calls ?? [] };
 }
 
 let rpcId = 0;
 async function callTool(token: string, args: Record<string, unknown>): Promise<string> {
-  const res = await fetch(`http://127.0.0.1:${MCP_PORT}/mcp`, {
+  const res = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, connection: "close" },
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name: "context_claim", arguments: { scope: "sample-app", ...args } } }),

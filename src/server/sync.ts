@@ -1,4 +1,5 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import type Database from "better-sqlite3";
 import { assertLoopback } from "../security/policy.js";
 import { resolvePeerAuth } from "./auth.js";
@@ -35,6 +36,8 @@ export interface StartSyncServerOptions {
 }
 
 export interface RunningSyncServer {
+  /** The port actually bound; differs from `listen` when that asked for port 0. */
+  port: number;
   close(): Promise<void>;
 }
 
@@ -56,6 +59,7 @@ export async function startSyncServer(opts: StartSyncServerOptions): Promise<Run
   });
 
   return {
+    port: (httpServer.address() as AddressInfo).port,
     close: () =>
       new Promise((resolve) => {
         for (const timer of notifyTimers.values()) clearTimeout(timer);
