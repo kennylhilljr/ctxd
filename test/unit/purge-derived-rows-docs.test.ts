@@ -14,7 +14,7 @@ describe("the docs record that a purge drops the rows a rebuild cannot re-derive
     expect(lld).toContain("A purge deletes the entry's flag rows");
     expect(lld).not.toContain("archive and purge also close open flags");
     expect(lld).not.toMatch(/—|–| -- /);
-    expect(read("docs/README.md")).toContain("lld/LLD-context-hygiene-v5.md");
+    expect(read("docs/README.md")).toContain("lld/LLD-context-hygiene-v6.md");
   });
 
   it("LLD replication v17 states the purge and rebuild rule and the map points at it", () => {

@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: flag and status writes on a purged entry are rejected ([#355](https://github.com/kennylhilljr/ctxd/issues/355))
+
+`flagEntry` and `setEntryStatus` did not check `purged_at`. Flagging a purged stub (an agent can do it with `context_flag`) made it `flagged` with a flag row, its unstripped free-text reason and an open flag signal on the writing node only: peers strip the late event and keep the stub `archived`, and a rebuild kept the difference. A status change (tidy, review, a mirror status edit) did the same to the status. Both now fail with `NOT_FOUND`, as an update and a claim on a purged entry do. A new entry whose `supersedes` names a purged entry is rejected as a target not found, since marking the stub superseded was the same divergence. Confirming a mirror archive request for an entry purged since only drops the request, since the purge already archived it.
+
 ### Fix: loading the cached embedding model never touches the network ([#352](https://github.com/kennylhilljr/ctxd/issues/352))
 
 `loadEmbedder` checked only the weight file and then called the library's `pipeline()`, which resolves its file list against the unpinned "main" revision on huggingface.co before loading. So every fresh load sent a request there, even with a complete cache; a missing `config.json` or tokenizer file was downloaded; and with no network the load failed, so search and `ctxd doctor` fell back to keyword-only. `isModelCached` now requires every file the load reads (`config.json`, `tokenizer.json`, `tokenizer_config.json` and the weight file) and treats a partial cache (a missing or empty file) as not cached, so `ctxd model fetch` completes it; fetch first deletes empty files, which the library would otherwise keep. `loadEmbedder` no longer calls `pipeline()`: it builds the tokenizer from the cached files and loads the model with `local_files_only`, so a file that disappears after the check fails locally. The vectors are unchanged.

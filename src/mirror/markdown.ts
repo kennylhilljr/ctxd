@@ -320,10 +320,11 @@ export function confirmArchiveRequest(ctx: WriteContext, ref: string): void {
   const request = ctx.db.prepare("SELECT entry_id FROM archive_requests WHERE entry_id = ?").get(entryId);
   if (!request) throw new CtxdError("NOT_FOUND", `Archive request not found: ${ref}`);
   const scope = ctx.db.prepare(
-    "SELECT s.name FROM entries e JOIN scopes s ON s.scope_id = e.scope_id WHERE e.entry_id = ?",
-  ).get(entryId) as { name: string } | undefined;
+    "SELECT s.name, e.purged_at FROM entries e JOIN scopes s ON s.scope_id = e.scope_id WHERE e.entry_id = ?",
+  ).get(entryId) as { name: string; purged_at: string | null } | undefined;
   if (!scope) throw new CtxdError("NOT_FOUND", `Entry not found: ${ref}`);
-  setEntryStatus(ctx, formatRef(scope.name, entryId), "archived");
+  // A purge already archived the entry and takes no further status event (SPEC 7.6.6, #355): only drop the request.
+  if (scope.purged_at === null) setEntryStatus(ctx, formatRef(scope.name, entryId), "archived");
   ctx.db.prepare("DELETE FROM archive_requests WHERE entry_id = ?").run(entryId);
 }
 

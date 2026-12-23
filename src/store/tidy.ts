@@ -175,13 +175,15 @@ interface ResolvedEntry {
   status: string;
   status_rev: string;
   kind: string;
+  purged_at: string | null;
 }
 
+/** A purged entry is not found here, as for an update (SPEC 7.6.6): peers strip a late status event for it, so accepting one would diverge this node (#355). */
 function resolveEntryRow(db: Database.Database, ref: string): ResolvedEntry {
   const parsed = parseRef(ref);
   const id = parsed ? parsed.id : ref;
-  const row = db.prepare("SELECT entry_id, scope_id, status, status_rev, kind FROM entries WHERE entry_id = ?").get(id) as ResolvedEntry | undefined;
-  if (!row) throw new CtxdError("NOT_FOUND", `Entry not found: ${ref}`, {}, "ref");
+  const row = db.prepare("SELECT entry_id, scope_id, status, status_rev, kind, purged_at FROM entries WHERE entry_id = ?").get(id) as ResolvedEntry | undefined;
+  if (!row || row.purged_at !== null) throw new CtxdError("NOT_FOUND", `Entry not found: ${ref}`, {}, "ref");
   return row;
 }
 

@@ -15,7 +15,7 @@ describe("the docs record that a purge drops a claimed task's lease (#354)", () 
     expect(lld).not.toContain("Other siblings (claim races, `revert-conflict`) are not touched");
     expect(lld).not.toMatch(/—|–| -- /);
     const map = read("docs/README.md");
-    expect(map).toContain("lld/LLD-context-hygiene-v5.md");
+    expect(map).toContain("lld/LLD-context-hygiene-v6.md");
     expect(map).not.toContain("LLD-context-hygiene-v4.md");
   });
 
@@ -29,10 +29,10 @@ describe("the docs record that a purge drops a claimed task's lease (#354)", () 
     expect(map).not.toContain("LLD-replication-v17.md");
   });
 
-  it("test plan v64 maps the regressions to RP-AC-5, the map points at it and the CHANGELOG records the fix", () => {
-    const row = read("docs/test/test-plan-v64.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
+  it("test plan v65 maps the regressions to RP-AC-5, the map points at it and the CHANGELOG records the fix", () => {
+    const row = read("docs/test/test-plan-v65.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
     expect(row).toContain("purge-lease-convergence.test.ts");
-    expect(read("docs/README.md")).toContain("test/test-plan-v64.md");
+    expect(read("docs/README.md")).toContain("test/test-plan-v65.md");
     expect(read("CHANGELOG.md")).toContain("a purged task no longer keeps its lease");
   });
 });

@@ -25,8 +25,8 @@
 | Path | A stable `ctxd://<scope>/<folder>/<file>` address for every entry and folder | [LLD: Data model](lld/LLD-data-model-v3.md) 4.2 |
 | Persona pool | A named set of scope grants shared by the agents assigned to it | [Persona pools and access](prd/components/PRD-pools-access-v4.md) |
 | Persona token | A token that fixes which pools a session may use | [LLD: MCP server](lld/LLD-mcp-server-v5.md) 8.4 |
-| Purge | The one operation that erases content and rewrites stored events, everywhere | [LLD: Context hygiene](lld/LLD-context-hygiene-v5.md) 7.6.6 |
-| Quarantine | Hiding one source's changes over a time window as a batch, for revert or release | [LLD: Context hygiene](lld/LLD-context-hygiene-v5.md) 7.6.2 |
+| Purge | The one operation that erases content and rewrites stored events, everywhere | [LLD: Context hygiene](lld/LLD-context-hygiene-v6.md) 7.6.6 |
+| Quarantine | Hiding one source's changes over a time window as a batch, for revert or release | [LLD: Context hygiene](lld/LLD-context-hygiene-v6.md) 7.6.2 |
 | Scope | A project or area of life; every entry belongs to exactly one | [Knowledge model](prd/components/PRD-knowledge-model-v4.md) |
 | Sealed pool | A pool stored in a separate encrypted file whose key needs Touch ID | [LLD: Security and access](lld/LLD-security-access-v4.md) 10.6 |
 | Skill | A `SKILL.md` procedure shared with every agent after the owner approves it | [Skills](prd/components/PRD-skills-v3.md) |
@@ -37,7 +37,7 @@
 | Term | Definition | Specified in |
 |---|---|---|
 | A, C, H | Section ownership tags: agent-generated, co-authored (agent drafts, owner decides), human-authored | [SDD standard](standards/spec-driven-development-v1.md) |
-| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v64.md) |
+| Acceptance criterion | One testable statement with an ID (`<prefix>-AC-n`), written in EARS | [Test plan](test/test-plan-v65.md) |
 | ADR | Architecture decision record: numbered once, superseded rather than versioned | [ADR template](templates/adr-template.md) |
 | Constitution | The rules every agent and document obey; in this repository, `AGENTS.md` | [AGENTS.md](../AGENTS.md) |
 | Contract | The external surface of a component (MCP tools, CLI); changes need owner approval | [contracts/](contracts/) |
