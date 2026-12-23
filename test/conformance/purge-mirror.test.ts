@@ -7,23 +7,18 @@ import { pathToFileURL } from "node:url";
 import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
+import { CLI, freePorts, ProcessTracker, REPO_ROOT, STOP_TIMEOUT_MS, TSX } from "./processes.js";
 
 /**
  * The M6 exit checks (#162) run against real `ctxd` processes: a purge that reaches a second node
  * through signed sync and survives `ctxd rebuild` on both (CH-AC-4, LLD Context hygiene 7.6.6,
  * LLD Replication 7.7), and mirror edits reconciled by a running `ctxd server` with the `mirror`
- * flag on (FS-AC-3, FS-AC-4, LLD Operations 12.1). Ports differ from every other test file so the
- * files can run in parallel. `CTXD_BYPASS` is cleared as in sync.test.ts.
+ * flag on (FS-AC-3, FS-AC-4, LLD Operations 12.1). Ports are picked free at run time and every
+ * server is spawned through tsx directly and tracked, so a failed step or a second suite on the same
+ * host never leaves a server holding a port (#348). `CTXD_BYPASS` is cleared as in sync.test.ts.
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
-// No other test file uses 1847x to 1849x.
-const A_MCP = 18471;
-const A_SYNC = 18472;
-const B_MCP = 18481;
-const B_SYNC = 18482;
-const M_MCP = 18491;
-const M_SYNC = 18492;
+const servers = new ProcessTracker();
 // Outgoing peer tokens live in the keychain; subprocesses use the file-backed test keychain, never the real one.
 const KEYCHAIN_ENV = {
   CTXD_TEST_KEYCHAIN_DIR: mkdtempSync(join(tmpdir(), "ctxd-purge-mirror-keychain-")),
@@ -39,7 +34,7 @@ interface Node {
 }
 
 function run(args: string[], env: Record<string, string> = {}): { stdout: string; stderr: string; status: number } {
-  const result = spawnSync("npx", ["tsx", "src/cli/index.ts", ...args], {
+  const result = spawnSync(TSX, [CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     timeout: 20_000,
@@ -115,33 +110,31 @@ function entryId(ref: string): string {
 /** Starts `ctxd server` for `node`, resolving once `port` answers. */
 async function startServer(node: Node, port: number, path: string, env: Record<string, string>): Promise<{ proc: ChildProcess; output: () => string }> {
   let output = "";
-  const proc = spawn("npx", ["tsx", "src/cli/index.ts", "server", "--config", node.configPath, "--data-dir", node.dataDir], {
-    cwd: REPO_ROOT,
-    env: { ...process.env, CTXD_BYPASS: "", ...KEYCHAIN_ENV, ...env },
-  });
+  const proc = servers.track(
+    spawn(TSX, [CLI, "server", "--config", node.configPath, "--data-dir", node.dataDir], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, CTXD_BYPASS: "", ...KEYCHAIN_ENV, ...env },
+    }),
+  );
   proc.stdout?.on("data", (d: Buffer) => (output += d.toString()));
   proc.stderr?.on("data", (d: Buffer) => (output += d.toString()));
   const deadline = Date.now() + 15_000;
   for (;;) {
-    if (proc.exitCode !== null) throw new Error(`${node.name}'s server exited with ${proc.exitCode}; output:\n${output}`);
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      await servers.stop(proc);
+      throw new Error(`${node.name}'s server exited with ${proc.exitCode ?? proc.signalCode}; output:\n${output}`);
+    }
     try {
       await fetch(`http://127.0.0.1:${port}${path}`, { method: path === "/healthz" ? "GET" : "POST", body: path === "/healthz" ? undefined : "{}" });
       return { proc, output: () => output };
     } catch {
       if (Date.now() > deadline) {
-        proc.kill("SIGTERM");
+        await servers.stop(proc);
         throw new Error(`${node.name}'s server did not listen on ${port}; output:\n${output}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
-}
-
-async function stopServer(proc: ChildProcess | undefined): Promise<void> {
-  if (!proc || proc.exitCode !== null) return;
-  const exited = new Promise((resolve) => proc.once("exit", resolve));
-  proc.kill("SIGTERM");
-  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
 }
 
 async function waitFor<T>(what: string, probe: () => T | undefined | false, timeoutMs = 15_000): Promise<T> {
@@ -189,8 +182,6 @@ async function contextSearch(node: Node, query: string): Promise<string> {
 describe("purge across two real servers, then rebuild on both (#162, CH-AC-4)", () => {
   let a: Node;
   let b: Node;
-  let serverA: Awaited<ReturnType<typeof startServer>> | undefined;
-  let serverB: Awaited<ReturnType<typeof startServer>> | undefined;
   const secretText = "purge e2e: zanzibarquokka travel itinerary";
   const keptText = "purge e2e: marmalade lighthouse keeps its place";
   let purgedRef = "";
@@ -205,18 +196,18 @@ describe("purge across two real servers, then rebuild on both (#162, CH-AC-4)", 
   }
 
   beforeAll(async () => {
-    a = initNode("purge-test-node-a", A_MCP, A_SYNC);
-    b = initNode("purge-test-node-b", B_MCP, B_SYNC);
+    const [aMcp, aSync, bMcp, bSync] = (await freePorts(4)) as [number, number, number, number];
+    a = initNode("purge-test-node-a", aMcp, aSync);
+    b = initNode("purge-test-node-b", bMcp, bSync);
     pair(a, b);
-    serverA = await startServer(a, A_SYNC, "/v1/pull", { CTXD_FEATURE_SYNC: "1" });
+    await startServer(a, aSync, "/v1/pull", { CTXD_FEATURE_SYNC: "1" });
     // B's server serves only MCP here (sync off), so context_search runs against B's live database.
-    serverB = await startServer(b, B_MCP, "/healthz", {});
+    await startServer(b, bMcp, "/healthz", {});
   }, 60_000);
 
   afterAll(async () => {
-    await stopServer(serverA?.proc);
-    await stopServer(serverB?.proc);
-  });
+    await servers.stopAll();
+  }, STOP_TIMEOUT_MS + 5_000);
 
   it("B pulls A's entry signed, then A's purge, and holds only the stub (CH-AC-4)", async () => {
     purgedRef = remember(a, secretText);
@@ -280,7 +271,6 @@ describe("purge across two real servers, then rebuild on both (#162, CH-AC-4)", 
 describe("mirror edits through a running server (#162, FS-AC-3, FS-AC-4)", () => {
   let m: Node;
   let mirrorDir = "";
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
   let ref = "";
   let humanClientId = "";
 
@@ -296,18 +286,19 @@ describe("mirror edits through a running server (#162, FS-AC-3, FS-AC-4)", () =>
   }
 
   beforeAll(async () => {
-    m = initNode("mirror-test-node", M_MCP, M_SYNC, (config) => {
+    const [mMcp, mSync] = (await freePorts(2)) as [number, number];
+    m = initNode("mirror-test-node", mMcp, mSync, (config) => {
       mirrorDir = join(mkdtempSync(join(tmpdir(), "ctxd-mirror-dir-")), "mirror");
       (config.mirror as Record<string, unknown>).dir = mirrorDir;
     });
     humanClientId = withDb(m, (db) => (db.prepare("SELECT client_id FROM clients WHERE name = 'human'").get() as { client_id: string }).client_id);
     ref = remember(m, "mirror e2e: original line");
-    server = await startServer(m, M_MCP, "/healthz", { CTXD_FEATURE_MIRROR: "1" });
+    await startServer(m, mMcp, "/healthz", { CTXD_FEATURE_MIRROR: "1" });
   }, 60_000);
 
   afterAll(async () => {
-    await stopServer(server?.proc);
-  });
+    await servers.stopAll();
+  }, STOP_TIMEOUT_MS + 5_000);
 
   it("a stale-revision edit gets a .conflict.md copy and a mirror_conflicts row, and applies nothing; a fresh edit applies (FS-AC-4)", async () => {
     const file = await waitFor("the server to write the mirror file", mirrorFile);

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hookBudgetMs } from "../../src/cli/hook.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent } from "../../src/hooks/adapters.js";
 import { FIXTURES, type ConformanceFixture } from "./fixtures.js";
+import { freePorts, ProcessTracker, STOP_TIMEOUT_MS } from "./processes.js";
 
 /**
  * Conformance runner (SPEC v6 section 9.7): drives the real `ctxd hook` CLI (via `tsx`, so it
@@ -290,9 +291,9 @@ describe("HK-AC-7, TS-AC-9: a bypassed session makes no ctxd call, through the r
 });
 
 describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits 0 within its deadline", () => {
-  // No other test file uses 1850x.
-  const MCP_PORT = 18501;
-  const SYNC_PORT = 18502;
+  // Picked free at run time, so a second suite on the same host never answers healthy() (#348).
+  let mcpPort: number;
+  const servers = new ProcessTracker();
   let install: Install;
   let server: ChildProcess | undefined;
 
@@ -316,19 +317,21 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
 
   async function healthy(): Promise<boolean> {
     try {
-      return (await fetch(`http://127.0.0.1:${MCP_PORT}/healthz`)).ok;
+      return (await fetch(`http://127.0.0.1:${mcpPort}/healthz`)).ok;
     } catch {
       return false;
     }
   }
 
   beforeAll(async () => {
+    const [mcp, sync] = (await freePorts(2)) as [number, number];
+    mcpPort = mcp;
     const scratch = mkdtempSync(join(tmpdir(), "ctxd-conformance-stop-"));
     install = { config: join(scratch, "config", "ctxd.toml"), dataDir: join(scratch, "data") };
     expect(ctl(["init"]).status).toBe(0);
     const config = parse(readFileSync(install.config, "utf8")) as Record<string, Record<string, unknown>>;
-    config.mcp!.listen = `127.0.0.1:${MCP_PORT}`;
-    config.sync!.listen = `127.0.0.1:${SYNC_PORT}`;
+    config.mcp!.listen = `127.0.0.1:${mcpPort}`;
+    config.sync!.listen = `127.0.0.1:${sync}`;
     config.scope_map = { "/scratch/sample-app": "sample-app" };
     writeFileSync(install.config, stringify(config));
     expect(ctl(["scope", "add", "sample-app"]).status).toBe(0);
@@ -337,21 +340,21 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
       expect(ctl(["grant", client, "sample-app", "--level", "write", "--for", "1d"]).status).toBe(0);
     }
 
-    server = spawn(TSX, [CLI, "server", "--config", install.config, "--data-dir", install.dataDir], { cwd: REPO_ROOT, env: { ...process.env, CTXD_BYPASS: "" } });
+    server = servers.track(spawn(TSX, [CLI, "server", "--config", install.config, "--data-dir", install.dataDir], { cwd: REPO_ROOT, env: { ...process.env, CTXD_BYPASS: "" } }));
     const deadline = Date.now() + 15_000;
     while (!(await healthy())) {
-      if (server.exitCode !== null || Date.now() > deadline) throw new Error("ctxd server did not start");
+      if (server.exitCode !== null || Date.now() > deadline) {
+        await servers.stop(server);
+        throw new Error("ctxd server did not start");
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }, 60_000);
 
   afterAll(async () => {
-    // SIGTERM, not SIGKILL: tsx relays it to the server process it started, so the port is freed.
-    if (!server || server.exitCode !== null) return;
-    const exited = new Promise((resolve) => server!.once("exit", resolve));
-    server.kill("SIGTERM");
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
-  });
+    // SIGTERM first (tsx relays it to the server, which frees its port), SIGKILL if it hangs.
+    await servers.stopAll();
+  }, STOP_TIMEOUT_MS + 5_000);
 
   it("the server is stopped after SessionStart: the rest of the session's events exit 0 within their deadlines", async () => {
     const start = await spawnCli(
@@ -363,9 +366,7 @@ describe("HK-AC-3: ctxd stops in the middle of a session; every hook still exits
     expect(start.status).toBe(0);
     expect(start.stdout).not.toContain("not bound"); // a session in a bound scope, not the unbound fallback
 
-    const exited = new Promise((resolve) => server!.once("exit", resolve));
-    server!.kill("SIGTERM");
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+    await servers.stop(server);
     expect(await healthy()).toBe(false);
 
     // `ctxd hook` reads and writes the store directly and never calls the server (LLD Hooks v4
