@@ -18,7 +18,7 @@ import {
   checkSemanticSearch,
   checkTokenFilePermissions,
 } from "../../src/cli/doctor.js";
-import { MODEL_ID, MODEL_REVISION, modelCacheDir } from "../../src/embed/model.js";
+import { EMBEDDING_DIM, type Embedder, MODEL_ID, MODEL_REVISION, modelCacheDir } from "../../src/embed/model.js";
 
 /** `ctxd doctor` (SPEC v8 section 12, M4 slice 4): one test per check, each using a scratch
  * database or scratch home directory, never real config or real tokens. */
@@ -213,27 +213,107 @@ describe("checkHookInstallation", () => {
 });
 
 describe("checkSemanticSearch (SPEC v8 11.2, user condition: degrade to keyword-only and report why)", () => {
-  it("passes, informationally, when semantic_search is off", () => {
+  it("passes, informationally, when semantic_search is off", async () => {
     const config = configSchema.parse({ node: { name: "n", role: "home" }, features: { semantic_search: false } });
-    const result = checkSemanticSearch(config, tmpDataDir());
+    const result = await checkSemanticSearch(config, tmpDataDir());
     expect(result.ok).toBe(true);
     expect(result.detail).toContain("off");
   });
 
-  it("fails when semantic_search is on but the model is not cached", () => {
+  it("fails when semantic_search is on but the model is not cached", async () => {
     const config = configSchema.parse({ node: { name: "n", role: "home" }, features: { semantic_search: true } });
-    const result = checkSemanticSearch(config, tmpDataDir());
+    const result = await checkSemanticSearch(config, tmpDataDir());
     expect(result.ok).toBe(false);
     expect(result.detail).toContain("ctxd model fetch");
   });
 
-  it("passes when semantic_search is on and the model is cached", () => {
+  it("passes when semantic_search is on and the model is cached", async () => {
     const config = configSchema.parse({ node: { name: "n", role: "home" }, features: { semantic_search: true } });
     const dataDir = tmpDataDir();
     const weightFile = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx", "model_quantized.onnx");
     mkdirSync(join(weightFile, ".."), { recursive: true });
     writeFileSync(weightFile, "marker");
-    expect(checkSemanticSearch(config, dataDir).ok).toBe(true);
+    expect((await checkSemanticSearch(config, dataDir, workingLoader)).ok).toBe(true);
+  });
+});
+
+/** A dummy weight file, as in hybrid-search.test.ts's fakeModelCache: present and non-empty, not a real model. */
+function fakeModelCache(dataDir: string): void {
+  const weightFile = join(modelCacheDir(dataDir), MODEL_ID, MODEL_REVISION, "onnx", "model_quantized.onnx");
+  mkdirSync(join(weightFile, ".."), { recursive: true });
+  writeFileSync(weightFile, "not a real model, just a presence marker");
+}
+
+async function workingLoader(): Promise<Embedder> {
+  return { embed: async () => new Array<number>(EMBEDDING_DIM).fill(0.01) };
+}
+
+describe("checkSemanticSearch with a corrupt cached model (#338)", () => {
+  const config = configSchema.parse({ node: { name: "n", role: "home" }, features: { semantic_search: true } });
+
+  it("warns, instead of reporting hybrid search active, when the cached model fails to load", async () => {
+    // Imported here so the declarations above keep the line numbers the test plan links to.
+    const { formatDoctorCheck, isDoctorFailure } = await import("../../src/cli/doctor.js");
+    const dataDir = tmpDataDir();
+    fakeModelCache(dataDir);
+    const result = await checkSemanticSearch(config, dataDir, async () => {
+      throw new Error("Protobuf parsing failed");
+    });
+    expect(result).toMatchObject({ name: "semantic search", ok: false, warning: true });
+    expect(result.detail).not.toContain("hybrid search is active");
+    expect(result.detail).toContain("Protobuf parsing failed");
+    expect(result.detail).toContain(`Delete ${modelCacheDir(dataDir)}`);
+    expect(result.detail).toContain("ctxd model fetch");
+    expect(formatDoctorCheck(result).startsWith("WARN ")).toBe(true);
+    expect(isDoctorFailure(result)).toBe(false);
+  });
+
+  it("warns when the model loads but embedding throws", async () => {
+    const dataDir = tmpDataDir();
+    fakeModelCache(dataDir);
+    const result = await checkSemanticSearch(config, dataDir, async () => ({
+      embed: async () => {
+        throw new Error("invalid input tensor");
+      },
+    }));
+    expect(result).toMatchObject({ ok: false, warning: true });
+    expect(result.detail).toContain("invalid input tensor");
+  });
+
+  it("warns when the loader returns nothing or the vector has the wrong dimension", async () => {
+    const dataDir = tmpDataDir();
+    fakeModelCache(dataDir);
+    expect(await checkSemanticSearch(config, dataDir, async () => null)).toMatchObject({ ok: false, warning: true });
+    const short = await checkSemanticSearch(config, dataDir, async () => ({ embed: async () => [0.1, 0.2] }));
+    expect(short).toMatchObject({ ok: false, warning: true });
+    expect(short.detail).toContain(`expected ${EMBEDDING_DIM}`);
+  });
+
+  it("reports hybrid search active when the model loads and embeds", async () => {
+    const dataDir = tmpDataDir();
+    fakeModelCache(dataDir);
+    const result = await checkSemanticSearch(config, dataDir, workingLoader);
+    expect(result).toMatchObject({ ok: true });
+    expect(result.detail).toContain("hybrid search is active");
+  });
+
+  it("runDoctor passes its injected loader to the check", async () => {
+    const { runDoctor } = await import("../../src/cli/doctor.js");
+    const dataDir = tmpDataDir();
+    fakeModelCache(dataDir);
+    const db = freshDb(dataDir);
+    const execFile = (() => "FileVault is On.\n") as unknown as typeof import("node:child_process").execFileSync;
+    const checks = await runDoctor(db, config, {
+      configPath: join(dataDir, "config.toml"),
+      dataDir,
+      home: tmpDataDir(),
+      execFile,
+      loadEmbedder: async () => {
+        throw new Error("corrupt");
+      },
+    });
+    expect(checks.find((c) => c.name === "semantic search")).toMatchObject({ ok: false, warning: true });
+    db.close();
   });
 });
 

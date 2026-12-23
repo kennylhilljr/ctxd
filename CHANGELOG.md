@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: `ctxd doctor` warns when the cached embedding model fails to load ([#338](https://github.com/kennylhilljr/ctxd/issues/338))
+
+The semantic search check only tested that the model's weight file exists and is non-empty, so a truncated or corrupt model was reported as "hybrid search is active" while search fell back to full text (#321). When the weight file is present, doctor now loads the model and embeds a short probe string. If loading or embedding fails, or the vector has the wrong dimension, the check is a WARN that names the error and the repair: delete the model cache directory, then run `ctxd model fetch`. `ctxd model fetch` prints the same repair hint when it finds the model already cached. A missing model is still reported as before.
+
 ### Fix: a purged task no longer keeps its lease on nodes that did not rebuild ([#354](https://github.com/kennylhilljr/ctxd/issues/354))
 
 A purge left a claimed task's `leases` row, its claim siblings and its `claim_overlaps` pairs in place, while `ctxd rebuild` clears leases and cannot recreate them from the claim events the purge stripped, and a node that first synced after the purge never had them (Spec 7.3, RP-AC-5). The winning purge now deletes all three, on the live path and in replay alike. A claim that names a purged task, including a retried claim request, now fails as not found instead of bringing the lease back on the purging node only. There is no schema change; tasks purged by an older version are repaired by `ctxd rebuild`. Design: [LLD: Context hygiene v5](docs/lld/LLD-context-hygiene-v5.md) 7.6.6, [LLD: Replication v18](docs/lld/LLD-replication-v18.md) 7.4.2; tests: [Test plan v64](docs/test/test-plan-v64.md) RP-AC-5.
