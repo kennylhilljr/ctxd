@@ -85,7 +85,7 @@ describe("loadEmbedder: a cache-only load never fetches (#352)", () => {
     expect(isModelCached(dataDir)).toBe(false);
   });
 
-  it("a fetch first removes empty model files, so the library downloads them again instead of keeping them", () => {
+  it("removeEmptyModelFiles, which fetchModel runs first, deletes empty model files and keeps the rest", () => {
     const dataDir = tmpDataDir();
     writeCache(dataDir, MODEL_FILES);
     const [empty, ...kept] = modelFiles(dataDir);
