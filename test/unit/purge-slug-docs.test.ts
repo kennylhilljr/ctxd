@@ -16,7 +16,7 @@ describe("LLD context hygiene v4 documents the purge placeholder slug (#204)", (
   });
 
   it("is the version the map and the latest Spec link", () => {
-    expect(read("docs/README.md")).toContain("lld/LLD-context-hygiene-v7.md");
+    expect(read("docs/README.md")).toContain("lld/LLD-context-hygiene-v8.md");
     expect(read("docs/spec/SPEC-v12.md")).not.toMatch(/LLD-context-hygiene-v[123]\.md/);
   });
 });

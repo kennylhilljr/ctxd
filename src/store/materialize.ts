@@ -582,9 +582,9 @@ function applyReplicatedEventInner(db: Database.Database, e: ReplicatedEvent, sk
   applyEventCore(db, e, skipFts);
 }
 
-// Purge rewrites every OTHER stored event for the entry to {"purged": true} (SPEC 7.6.6 step 2);
+// Purge rewrites every stored non-purge event for the entry to {"purged": true} (SPEC 7.6.6 step 2);
 // replaying one of those neutered events (e.g. a rebuild after a purge) must not try to
-// materialize a create/update/etc with no real payload. The purge event's own payload is never
+// materialize a create/update/etc with no real payload. No purge event's payload is ever
 // rewritten, so this never short-circuits the purge handler in applyEventCore below.
 // Fixed in SPEC-v7 (was an M1 gap): a rebuild after a purge used to leave the entry absent from
 // `entries`, since the create event that would normally insert the row is one of the neutered
@@ -880,7 +880,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       e.hlc,
       e.hlc,
     );
-    // The one-time erasure (FTS row, relations, every other stored event) already
+    // The one-time erasure (FTS row, relations, every stored non-purge event) already
     // ran when the entry was first purged; a later-HLC purge event that wins here (above) only
     // updates the row's own columns. Re-running the FTS 'delete' command against content that is
     // no longer indexed (this entry's real title/body were removed by that first purge) corrupts
@@ -899,9 +899,12 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
       db.prepare("DELETE FROM relations WHERE entry_id = ?").run(e.entryId);
       db.prepare("UPDATE relations SET target = '[purged]' WHERE target LIKE ?").run(`%/${e.entryId}`);
       // "Erase history": every stored event for this entry is rewritten in place (the only
-      // operation that rewrites events, ADR-0002's own carve-out) -- but not this purge event
-      // itself, whose own payload is exactly what records the fingerprint that blocks reinsertion.
-      db.prepare("UPDATE events SET payload = '{\"purged\":true}', prev = NULL, payload_stripped = 1 WHERE entry_id = ? AND event_id != ?").run(e.entryId, e.eventId);
+      // operation that rewrites events, ADR-0002's own carve-out), but no purge event, neither
+      // this one nor a concurrent one: each purge payload records its own fingerprint, which
+      // blocks reinsertion. A replay (rebuild, migration) already has the later of two concurrent
+      // purges in the log, so stripping it would make the next rebuild fall back to the earlier
+      // purge's fingerprint and HLC (#356).
+      db.prepare("UPDATE events SET payload = '{\"purged\":true}', prev = NULL, payload_stripped = 1 WHERE entry_id = ? AND op != 'purge'").run(e.entryId);
       // Embeddings (SPEC 11.2.1): deleted on every node, same as the entry's other content. A
       // plain DELETE on an already-empty set is a harmless no-op, unlike the FTS 'delete' command
       // above, but grouped here anyway as part of the same one-time erasure.

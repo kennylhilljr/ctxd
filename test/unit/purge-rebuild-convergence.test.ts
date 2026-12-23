@@ -179,9 +179,51 @@ describe("RP-AC-5: a purge drops the rows a rebuild cannot re-derive (Spec 7.6.6
           }
           rebuild(a.db);
           expect(entryState(a, created.id)).toBe(entryState(b, created.id));
+          // The second rebuild reads the event log the first one left behind (#356).
+          rebuild(a.db);
+          expect(entryState(a, created.id)).toBe(entryState(b, created.id));
         },
       ),
       { numRuns: 30 },
     );
   }, 60_000);
+
+  it("RP-AC-5: rebuilding twice after two concurrent purges of different content keeps the later purge and its fingerprint", () => {
+    const notesId = newId();
+    const a = makeNode(notesId);
+    const b = makeNode(notesId);
+    const created = create(a, "fact");
+    pull(a, b);
+    const edit = (n: Node, body: string) => {
+      const { content_rev } = n.db.prepare("SELECT content_rev FROM entries WHERE entry_id = ?").get(created.id) as { content_rev: string };
+      writeEntry(ctx(n), { scope: "notes", id: created.id, kind: "fact", title: "Ship the sample-app beta", body, expected_rev: content_rev, request_id: newId() } as never);
+    };
+    edit(a, "edited on a");
+    edit(b, "edited on b");
+    const pa = purgeEntry(ctx(a), created.id, "x") as { fingerprint: string; purged_at: string };
+    const pb = purgeEntry(ctx(b), created.id, "x") as { fingerprint: string; purged_at: string };
+    expect(pa.fingerprint).not.toBe(pb.fingerprint);
+    const [later, laterBody] = pa.purged_at > pb.purged_at ? [pa, "edited on a"] : [pb, "edited on b"];
+    pull(a, b);
+    pull(b, a);
+    const state = entryState(a, created.id);
+    expect(entryState(b, created.id)).toBe(state);
+
+    for (const n of [a, b]) {
+      for (let i = 0; i < 2; i++) {
+        rebuild(n.db);
+        expect(entryState(n, created.id)).toBe(state);
+        const row = n.db.prepare("SELECT purge_fingerprint FROM entries WHERE entry_id = ?").get(created.id) as { purge_fingerprint: string };
+        expect(row.purge_fingerprint).toBe(later.fingerprint);
+        const purges = n.db.prepare("SELECT payload, payload_stripped FROM events WHERE entry_id = ? AND op = 'purge'").all(created.id) as { payload: string; payload_stripped: number }[];
+        expect(purges).toHaveLength(2);
+        for (const p of purges) expect(p.payload_stripped).toBe(0);
+        expect(purges.map((p) => (JSON.parse(p.payload) as { fingerprint: string }).fingerprint).sort()).toEqual([pa.fingerprint, pb.fingerprint].sort());
+        const others = n.db.prepare("SELECT payload, prev FROM events WHERE entry_id = ? AND op != 'purge'").all(created.id) as { payload: string; prev: string | null }[];
+        expect(others.length).toBeGreaterThan(0);
+        for (const o of others) expect(o).toEqual({ payload: '{"purged":true}', prev: null });
+      }
+      expect(() => writeEntry(ctx(n), { scope: "notes", kind: "fact", title: "Ship the sample-app beta", body: laterBody, request_id: newId() } as never)).toThrow("This content was purged");
+    }
+  });
 });
