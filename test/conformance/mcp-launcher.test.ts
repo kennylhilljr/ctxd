@@ -5,23 +5,26 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CLI, ProcessTracker, REPO_ROOT, STOP_TIMEOUT_MS, TSX } from "./processes.js";
 
 /**
  * #81 through the real `ctxd mcp` stdio launcher (via `tsx`, as the hooks conformance runner does):
  * every request line on stdin gets exactly one JSON-RPC line on stdout carrying its id, a
  * notification gets none, and a server failure the listener answers with a plain `{ error }`
  * envelope arrives as a JSON-RPC error (SPEC 8.4 step 6, NFR-9). A loopback stand-in answers
- * `/healthz`, so the launcher never spawns a real server.
+ * `/healthz`, so the launcher never spawns a real server. The CLI and the launcher run through tsx
+ * directly, and every launcher is tracked and stopped (SIGTERM, then SIGKILL), so none outlives a
+ * failed run (#348).
  */
 
-const REPO_ROOT = join(import.meta.dirname, "..", "..");
+const launchers = new ProcessTracker();
 let scratch: string;
 let configPath: string;
 let dataDir: string;
 let server: Server;
 
 function cli(args: string[]): void {
-  const result = spawnSync("npx", ["tsx", "src/cli/index.ts", ...args], { cwd: REPO_ROOT, env: { ...process.env, CTXD_BYPASS: "" }, encoding: "utf8", timeout: 20_000 });
+  const result = spawnSync(TSX, [CLI, ...args], { cwd: REPO_ROOT, env: { ...process.env, CTXD_BYPASS: "" }, encoding: "utf8", timeout: 20_000 });
   if (result.status !== 0) throw new Error(`ctxd ${args[0]} failed: ${result.stderr}`);
 }
 
@@ -53,24 +56,31 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  await launchers.stopAll();
   await new Promise<void>((done) => server.close(() => done()));
   rmSync(scratch, { recursive: true, force: true });
-});
+}, STOP_TIMEOUT_MS + 5_000);
 
 /** Writes `lines` to a running launcher, keeps stdin open until `expected` stdout lines arrive (bounded), then closes it. */
 function runLauncher(lines: string[], expected: number): Promise<string[]> {
   return new Promise((done, fail) => {
-    const child = spawn("npx", ["tsx", "src/cli/index.ts", "mcp", "--client", "sample-agent", "--config", configPath, "--data-dir", dataDir], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, CTXD_BYPASS: "", CTXD_POOL: "" },
-      stdio: ["pipe", "pipe", "ignore"],
-    });
+    const child = launchers.track(
+      spawn(TSX, [CLI, "mcp", "--client", "sample-agent", "--config", configPath, "--data-dir", dataDir], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, CTXD_BYPASS: "", CTXD_POOL: "" },
+        stdio: ["pipe", "pipe", "ignore"],
+      }),
+    );
     let out = "";
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       child.stdin.end();
-      child.kill();
-      done(out.split("\n").filter(Boolean));
+      // Resolve only once the launcher is gone, so it never outlives the test.
+      void launchers.stop(child).then(() => done(out.split("\n").filter(Boolean)), fail);
     };
     // A short grace period after the expected count, so an extra (wrong) line would still be seen.
     let grace: NodeJS.Timeout | undefined;
