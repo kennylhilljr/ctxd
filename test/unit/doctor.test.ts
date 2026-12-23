@@ -262,7 +262,7 @@ describe("checkSemanticSearch with a corrupt cached model (#338)", () => {
     expect(result).toMatchObject({ name: "semantic search", ok: false, warning: true });
     expect(result.detail).not.toContain("hybrid search is active");
     expect(result.detail).toContain("Protobuf parsing failed");
-    expect(result.detail).toContain(`Delete ${modelCacheDir(dataDir)}`);
+    expect(result.detail).toContain(`delete ${modelCacheDir(dataDir)}, then run`);
     expect(result.detail).toContain("ctxd model fetch");
     expect(formatDoctorCheck(result).startsWith("WARN ")).toBe(true);
     expect(isDoctorFailure(result)).toBe(false);

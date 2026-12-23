@@ -218,7 +218,7 @@ export async function checkSemanticSearch(
     name,
     ok: false,
     warning: true,
-    detail: `the cached embedding model at ${cacheDir} fails to load (${problem}); search falls back to keyword-only. Delete ${cacheDir}, then run "ctxd model fetch".`,
+    detail: `the cached embedding model at ${cacheDir} fails to load (${problem}); search falls back to keyword-only. If the cached files are damaged, delete ${cacheDir}, then run "ctxd model fetch".`,
   };
 }
 
