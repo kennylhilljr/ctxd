@@ -183,11 +183,11 @@ interface Install {
   dataDir: string;
 }
 
-/** Spawns the CLI by absolute path, so the hook's own process cwd can be any directory (bypass patterns match the process cwd). */
+/** Spawns the CLI by absolute path, so the hook's own process cwd can be any directory; CLAUDE_PROJECT_DIR, which bypass also checks, is unset unless a test passes one. */
 function spawnCli(args: string[], stdin: string, env: Record<string, string>, cwd: string): Promise<{ stdout: string; stderr: string; status: number; ms: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
-    const proc = spawn(TSX, [CLI, ...args], { cwd, env: { ...process.env, CTXD_BYPASS: "", ...env } });
+    const proc = spawn(TSX, [CLI, ...args], { cwd, env: { ...process.env, CTXD_BYPASS: "", CLAUDE_PROJECT_DIR: "", ...env } });
     let stdout = "";
     let stderr = "";
     proc.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
@@ -495,4 +495,42 @@ describe("MI-AC-11: every ctxd hook exits 0 while mobile_inbox is off, through t
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     expect(requests.slice(before)).toEqual([]);
   }, 180_000);
+});
+
+// Issue 345: bypass also checks the session directory of LLD MCP server 8.4 step 1
+// (CLAUDE_PROJECT_DIR when set), the directory the `ctxd mcp` launcher reads.
+describe("HK-AC-7, TS-AC-9: bypass checks CLAUDE_PROJECT_DIR, the launcher's session directory, and still the working directory", () => {
+  /** A config whose bypass pattern covers a new temporary directory, and a `sample-app` directory inside it. */
+  function bypassInstall(): { config: string; inside: string } {
+    const bypassed = realpathSync(mkdtempSync(join(tmpdir(), "ctxd-bypassed-")));
+    const inside = join(bypassed, "sample-app");
+    mkdirSync(inside);
+    const config = parse(readFileSync(configPath, "utf8")) as { hooks: { bypass_patterns: string[] } };
+    config.hooks.bypass_patterns = [`${bypassed}/**`];
+    const bypassConfig = join(bypassed, "ctxd.toml");
+    writeFileSync(bypassConfig, stringify(config));
+    return { config: bypassConfig, inside };
+  }
+
+  it("a CLAUDE_PROJECT_DIR matching hooks.bypass_patterns bypasses every event even when the working directory does not match", async () => {
+    const { config, inside } = bypassInstall();
+    const results = await replayEveryEvent("bypass-project-dir", { config, dataDir }, { env: { CLAUDE_PROJECT_DIR: inside }, probe: true });
+    expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) {
+      expect(r.status, r.label).toBe(0);
+      expect(r.stdout, r.label).toBe("");
+      expect(r.storeCalls, `${r.label} used ctxd's store`).toBe(0);
+    }
+  }, 60_000);
+
+  it("a working directory matching hooks.bypass_patterns still bypasses every event when CLAUDE_PROJECT_DIR is set and does not match", async () => {
+    const { config, inside } = bypassInstall();
+    const results = await replayEveryEvent("bypass-cwd-only", { config, dataDir }, { cwd: inside, env: { CLAUDE_PROJECT_DIR: REPO_ROOT }, probe: true });
+    expect(results).toHaveLength(2 * CTXD_HOOK_EVENTS.length);
+    for (const r of results) {
+      expect(r.status, r.label).toBe(0);
+      expect(r.stdout, r.label).toBe("");
+      expect(r.storeCalls, `${r.label} used ctxd's store`).toBe(0);
+    }
+  }, 60_000);
 });

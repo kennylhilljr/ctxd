@@ -7,7 +7,7 @@
 | **Supersedes** | [v6](PRD-hooks-v6.md) |
 | **Parent** | [ctxd PRD v10](../PRD-v10.md) |
 | **Siblings** | [Knowledge model](PRD-knowledge-model-v4.md), [Persona pools and access](PRD-pools-access-v4.md), [Claims and write intent](PRD-claims-v4.md), [Trust and safety](PRD-trust-safety-v5.md), [Context hygiene](PRD-context-hygiene-v3.md), [Replication](PRD-replication-v10.md), [Briefs and search](PRD-briefs-search-v5.md), [Filesystem view](PRD-filesystem-view-v3.md), [Skills](PRD-skills-v3.md), [Memory and journal](PRD-memory-journal-v2.md), [Feature flags](PRD-feature-flags-v5.md), [Mobile inbox](PRD-mobile-inbox-v2.md) |
-| **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 3.3, 8.1, 8.3, 8.4 and 9; detail in [LLD: Hooks](../../lld/LLD-hooks-v6.md), [LLD: MCP server](../../lld/LLD-mcp-server-v4.md) |
+| **Spec** | [Spec v12](../../spec/SPEC-v12.md) (HLD) sections 3.3, 8.1, 8.3, 8.4 and 9; detail in [LLD: Hooks](../../lld/LLD-hooks-v7.md), [LLD: MCP server](../../lld/LLD-mcp-server-v4.md) |
 | **Acceptance tests** | [Test plan v57](../../test/test-plan-v57.md), HK section |
 | **Parent requirements elaborated** | FR-7, FR-8, FR-9, FR-27, FR-50, FR-51; NFR-3, NFR-9, NFR-10 |
 | **Adapted from** | claude-mem lifecycle hooks; [coordinate-agents](https://github.com/hogancv/coordinate-agents) adapter conformance kit; [OpenWork](https://github.com/different-ai/openwork) task-recovery checkpoints and session activity states; [OpenViking](https://github.com/volcengine/OpenViking) Claude Code and Codex memory plugins (hook timing facts, crash sweep, workspace identity, bypass, path guard, source cards) |

@@ -24,7 +24,7 @@ import { isBypassed, resolveScope } from "../hooks/scope.js";
 import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
-import { personaScope, resolveSessionPersona } from "../access/persona.js";
+import { personaScope, resolveSessionPersona, sessionDir } from "../access/persona.js";
 import { recordSessionPersona } from "../hooks/sessionPersona.js";
 
 export interface HookContext {
@@ -282,7 +282,11 @@ export async function run(argv: string[]): Promise<number> {
   });
 
   // Bypass is checked first, before reading stdin fully or opening the database (SPEC 9.9): a
-  // bypassed session never touches the store.
+  // bypassed session never touches the store. It checks the session directory of LLD MCP server
+  // 8.4 step 1 (CLAUDE_PROJECT_DIR when the client sets it), the directory the `ctxd mcp` launcher
+  // reads, so a bypassed project bypasses its hooks wherever they run (issue 345), and still the
+  // working directory, so a session that moves into a bypassed directory leaves no trace there
+  // (HK-AC-7, TS 3.1).
   const cwd = process.cwd();
   let config: CtxdConfig | undefined;
   try {
@@ -290,7 +294,8 @@ export async function run(argv: string[]): Promise<number> {
   } catch {
     config = undefined; // no config yet (e.g. before `ctxd init`): bypass still works with no patterns configured
   }
-  if (isBypassed(cwd, config?.hooks.bypass_patterns ?? [])) return 0;
+  const bypassPatterns = config?.hooks.bypass_patterns ?? [];
+  if (isBypassed(cwd, bypassPatterns) || isBypassed(sessionDir(process.env, cwd), bypassPatterns)) return 0;
 
   // The master flag (FF-4's top of the `hooks.*` tree): off means every hook exits 0 at once,
   // before the database even opens, same as bypass above (PRD-feature-flags-v1 section 4).
