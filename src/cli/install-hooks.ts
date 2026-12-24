@@ -10,11 +10,12 @@
  * command is printed as an instruction, same as in `--dry-run`.
  *
  * Codex (`~/.codex/config.toml`, TOML, also where its MCP registration lives): no TOML parser is
- * used for the write, since round-tripping through one risks reformatting or dropping comments
- * elsewhere in the file. Instead ctxd's whole block (MCP registration plus every hook table) is
+ * used to produce the write, since round-tripping through one risks reformatting or dropping
+ * comments elsewhere in the file; install only parses the result, and refuses to write text that
+ * is not valid TOML. Instead ctxd's whole block (MCP registration plus every hook table) is
  * wrapped in two marker comment lines; install replaces the text between them (or appends a new
  * marked block if absent), and uninstall removes exactly that span. Everything outside the
- * markers is never read as structured data, only carried through as literal text.
+ * markers is carried through as literal text.
  *
  * Both paths: back up the existing file before any real change, atomically (temp file, then
  * rename), and are idempotent: recomputing the same desired state twice produces byte-identical
@@ -24,6 +25,7 @@ import { parseArgs } from "node:util";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { parse as parseToml } from "smol-toml";
 import { CLAUDE_CODE_INSTALLED_TIMEOUT_MS, type CtxdHookEvent } from "../hooks/adapters.js";
 
 export const INSTALL_HOOKS_CLIENTS = ["claude-code", "codex"] as const;
@@ -309,6 +311,19 @@ function writeCodexConfig(path: string, transform: (existingText: string) => str
   return { changed: true, path, backupPath };
 }
 
+/** The owner's text can clash with ctxd's tables (an inline `SubagentStart = [...]` array, say), which would break the whole file. */
+function assertValidToml(text: string, path: string): void {
+  try {
+    parseToml(text);
+  } catch (err) {
+    throw new Error(
+      `installing would leave ${path} as invalid TOML; refusing to touch it. ` +
+        `Fix any existing syntax error, and write your own hooks as [[hooks.<Event>]] tables ` +
+        `(for example [[hooks.SubagentStart]]), not inline arrays, then run this again.\n${(err as Error).message}`,
+    );
+  }
+}
+
 /**
  * Install's separator between existing content and ctxd's block is always normalized to exactly
  * one blank line (trailing newlines on the existing content are trimmed first, then exactly
@@ -321,10 +336,11 @@ export function installCodexHooks(path: string = codexConfigPath()): WriteOutcom
   return writeCodexConfig(path, (existingText) => {
     const split = splitOnMarkers(existingText);
     const block = ctxdBlockText();
-    if (split) return `${split.before}${block}${split.after}`;
     const trimmed = existingText.replace(/\n+$/, "");
     const prefix = trimmed === "" ? "" : `${trimmed}\n\n`;
-    return `${prefix}${block}`;
+    const nextText = split ? `${split.before}${block}${split.after}` : `${prefix}${block}`;
+    if (nextText !== existingText) assertValidToml(nextText, path);
+    return nextText;
   });
 }
 

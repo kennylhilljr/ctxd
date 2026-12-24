@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Fix: the Codex config includes the SubagentStart hook ([#376](https://github.com/kennylhilljr/ctxd/issues/376))
 
-`ctxd install-hooks --client codex` and `deploy/clients/codex-config.toml` had no `SubagentStart` entry, so Codex subagents got no brief. Both now have it. Run the install again to add it to an existing config, then approve the new hook in Codex's `/hooks` browser.
+`ctxd install-hooks --client codex` and `deploy/clients/codex-config.toml` had no `SubagentStart` entry, so Codex subagents got no brief. Both now have it. Run the install again to add it to an existing config, then approve the new hook in Codex's `/hooks` browser. The install now refuses, and leaves the file unchanged, when the result would not be valid TOML, for example when you define your own `SubagentStart` hooks as an inline array; rewrite them as `[[hooks.SubagentStart]]` tables and run it again.
 
 ### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
 

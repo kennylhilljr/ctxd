@@ -1,13 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CTXD_BLOCK_START,
   codexConfigPath,
   codexConfigToml,
   installCodexHooks,
+  run,
   uninstallCodexHooks,
 } from "../../src/cli/install-hooks.js";
 
@@ -64,5 +65,46 @@ describe("Codex config includes the SubagentStart hook (HK-2)", () => {
 
     uninstallCodexHooks(path);
     expect(readFileSync(path, "utf8")).toBe(`${before}${after}`);
+  });
+});
+
+describe("an install that would leave invalid TOML is refused (HK-2)", () => {
+  let home: string;
+  let path: string;
+  let realHome: string | undefined;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "ctxd-codex-refuse-"));
+    path = codexConfigPath(home);
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    realHome = process.env.HOME;
+    process.env.HOME = home;
+  });
+  afterEach(() => {
+    process.env.HOME = realHome;
+    vi.restoreAllMocks();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const inline = `[hooks]\nSubagentStart = [{ hooks = [{ type = "command", command = "owner-tool", timeout = 9 }] }]\n\n`;
+
+  it("HK-2: an owner's inline SubagentStart array keeps an older install byte for byte, with no backup", () => {
+    installCodexHooks(path);
+    const older = `${inline}${readFileSync(path, "utf8").replace(/\[\[hooks\.SubagentStart\]\]\n[\s\S]*?\n\n/, "")}`;
+    expect(() => parseToml(older)).not.toThrow();
+    writeFileSync(path, older);
+
+    expect(() => installCodexHooks(path)).toThrow(/invalid TOML.*\[\[hooks\.SubagentStart\]\]/s);
+    expect(readFileSync(path, "utf8")).toBe(older);
+    expect(readdirSync(join(home, ".codex"))).toEqual(["config.toml"]);
+  });
+
+  it("HK-2: a first install over an inline array exits 1, reports why, and leaves the file alone", () => {
+    writeFileSync(path, inline);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(run(["--client", "codex"])).toBe(1);
+    expect(errors.mock.calls.join("\n")).toContain("invalid TOML");
+    expect(readFileSync(path, "utf8")).toBe(inline);
+    expect(readdirSync(join(home, ".codex"))).toEqual(["config.toml"]);
   });
 });
