@@ -2,6 +2,7 @@ import { newId } from "../core/ids.js";
 import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
 import { formatRef, parseRef } from "../model/refs.js";
+import { parseSkill } from "../skills/skillmd.js";
 import { unflagEntry, type UnflagResult } from "./flag.js";
 import { addRule, listRules, resolveEntry, type ReviewRule } from "./review.js";
 import { loadClient, loadClientName } from "./snapshot.js";
@@ -91,6 +92,12 @@ export interface ReviewEditResult {
 
 /** The new title or body through the ordinary write path: same validation and redaction as any write. */
 function writeEdit(ctx: WriteContext, entry: ReviewEntry, input: { title?: string; body?: string }): string {
+  // writeEntry checks a skill's title against its SKILL.md name only when a body is given, so a
+  // title-only edit is checked against the stored body here.
+  if (entry.kind === "skill" && input.title !== undefined && input.body === undefined) {
+    const { body } = ctx.db.prepare("SELECT body FROM entries WHERE entry_id = ?").get(entry.entryId) as { body: string };
+    parseSkill(input.title, body);
+  }
   const result = writeEntry(ctx, {
     scope: entry.scopeName,
     kind: entry.kind,

@@ -137,9 +137,9 @@ export async function run(argv: string[]): Promise<number> {
     strict: true,
   });
 
-  const actions = [values.approve, values.reject, values.unflag, values.edit, values.supersede, values.archive].filter((v) => v !== undefined);
+  const actions = [values.approve, values.reject, values.unflag, values.edit, values.supersede, values.archive, values.rules, values["add-rule"], values["remove-rule"]].filter((v) => v !== undefined);
   if (actions.length > 1) {
-    console.error("ctxd review: use only one of --approve, --reject, --unflag, --edit, --supersede, --archive.");
+    console.error("ctxd review: use only one of --approve, --reject, --unflag, --edit, --supersede, --archive, --rules, --add-rule, --remove-rule.");
     return 1;
   }
   if (values.remember && values.approve === undefined) {

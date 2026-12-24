@@ -12,6 +12,7 @@ import { run } from "../../src/cli/review.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { listRules } from "../../src/store/review.js";
+import { flagEntry } from "../../src/store/flag.js";
 import { purgeEntry } from "../../src/store/purge.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { reviewApproveAndRemember, reviewEdit, reviewReject } from "../../src/store/review-actions.js";
@@ -125,6 +126,21 @@ describe("TS-5 FR-11 review actions on proposed entries (#371)", () => {
     const e = proposed(f, "decision", "Use SQLite");
     expect(codeOf(() => reviewEdit(human(f), e.ref, { body: "New." }))).toBe("IMMUTABLE_KIND");
     expect(entry(f, e.id).status).toBe("proposed");
+  });
+
+  it("a title-only edit that breaks a skill's name match is refused, for a proposed or flagged skill", () => {
+    const f = setup();
+    const body = "---\nname: build-helper\ndescription: Builds things.\n---\n\nRun the build.";
+    const r = writeEntry(agent(f), { scope: "sample-app", kind: "skill", title: "build-helper", body, request_id: newId() } as never);
+    if ("held" in r) throw new Error("unexpected hold");
+    const before = eventCount(f);
+    expect(codeOf(() => reviewEdit(human(f), r.ref, { title: "deploy-helper" }))).toBe("VALIDATION");
+    expect(entry(f, r.id)).toEqual({ status: "proposed", title: "build-helper", body });
+    expect(eventCount(f)).toBe(before);
+
+    flagEntry(human(f), { ref: r.ref, problem: "wrong", reason: "x", request_id: newId() });
+    expect(codeOf(() => reviewEdit(human(f), r.ref, { title: "deploy-helper" }))).toBe("VALIDATION");
+    expect(entry(f, r.id)).toEqual({ status: "flagged", title: "build-helper", body });
   });
 
   it("approve and remember approves and adds one narrow rule", () => {
@@ -289,5 +305,27 @@ describe("TS-5 FR-11 ctxd review options for proposed entries (#371)", () => {
     expect(await s.review("--reject", e.ref, "--remember")).toBe(1);
     expect(await s.review("--reject", e.ref, "--approve", e.ref)).toBe(1);
     expect(s.read(e.id)).toEqual({ status: "proposed", body: "Old.", rules: 0 });
+  });
+
+  it("refuses an entry action mixed with rule management, and changes neither", async () => {
+    const s = sandbox();
+    const e = s.entry();
+    expect(await s.review("--add-rule", "--scope", "_me", "--kind", "fact", "--client", "agent-a")).toBe(0);
+    const removeRule = ["--remove-rule", "--scope", "_me", "--index", "0"];
+    const addRule = ["--add-rule", "--scope", "_me", "--kind", "note", "--client", "agent-a"];
+    for (const flags of [
+      ["--reject", e.ref, ...removeRule],
+      ["--reject", e.ref, ...addRule],
+      ["--reject", e.ref, "--rules", "--scope", "_me"],
+      ["--approve", e.ref, ...removeRule],
+      ["--approve", e.ref, "--remember", "--add-rule"],
+      ["--edit", e.ref, "--body", "New.", ...addRule],
+      [...addRule, "--remove-rule", "--index", "0"],
+    ]) {
+      s.out.length = 0;
+      expect(await s.review(...flags), flags.join(" ")).toBe(1);
+      expect(s.out.join("\n")).toContain("use only one of");
+      expect(s.read(e.id)).toEqual({ status: "proposed", body: "Old.", rules: 1 });
+    }
   });
 });
