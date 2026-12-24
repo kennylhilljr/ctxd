@@ -107,9 +107,9 @@ export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
   return fitBrief(ctx, input).result;
 }
 
-/** assembleBrief plus whether the size's budget cut anything, for metering hook briefs (BS-20). */
+/** assembleBrief plus whether a section's or the whole brief's budget cut anything, for metering hook briefs (BS-20). */
 export function fitBrief(ctx: RequestContext, input: BriefInput): { result: { brief: string } & Record<string, unknown>; truncated: boolean } {
-  const { notices, sections, ...header } = assembleBriefParts(ctx, input);
+  const { notices, sections, truncated, ...header } = assembleBriefParts(ctx, input);
   const budget = BASE_CHARS[input.size];
   const kept = dropSectionsToFit(notices, sections, budget);
   recordBriefed(ctx.db, kept);
@@ -117,18 +117,19 @@ export function fitBrief(ctx: RequestContext, input: BriefInput): { result: { br
   const room = budget - (noticeText ? noticeText.length + 2 : 0);
   const body = kept.map((s) => s.text).join("\n\n");
   const brief = cutToFit(body, Math.max(0, room));
-  return { result: { ...header, brief, notices }, truncated: kept.length < sections.length || brief !== body };
+  return { result: { ...header, brief, notices }, truncated: truncated || kept.length < sections.length || brief !== body };
 }
 
 /**
  * The brief with its body still split into prioritized sections, so a caller with a hard
  * character cap (the SessionStart hook, SPEC 11.1) can drop whole sections instead of cutting text.
- * Records nothing: the caller passes the sections it keeps to `recordBriefed`.
+ * Records nothing: the caller passes the sections it keeps to `recordBriefed`. `truncated` says
+ * whether any section's own budget already cut it, which its text alone does not tell the caller.
  */
 export function assembleBriefParts(
   ctx: RequestContext,
   input: BriefInput,
-): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; sections: BriefSection[] } {
+): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; sections: BriefSection[]; truncated: boolean } {
   const { db } = ctx;
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
@@ -160,6 +161,13 @@ export function assembleBriefParts(
   const push = (priority: number, text: string): void => {
     sections.push({ priority, text, entryIds: briefed });
     briefed = [];
+  };
+
+  let truncated = false;
+  const fitSection = (lines: readonly string[], maxChars: number, moreHint?: string): ReturnType<typeof fitLines> => {
+    const fit = fitLines(lines, maxChars, moreHint);
+    if (fit.shown < lines.length) truncated = true;
+    return fit;
   };
 
   // 2. Notices (section 1, the header, is the scope/as_of/node/sync/session fields returned
@@ -256,7 +264,7 @@ export function assembleBriefParts(
       .all(named.row.scope_id) as EntryRow[];
     if (rows.length) {
       const lines = rows.map((r) => `- ${r.summary}${r.status === "proposed" ? " (proposed)" : ""}`);
-      const fit = fitLines(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`);
+      const fit = fitSection(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`);
       rows.slice(0, fit.shown).forEach((r) => touchBriefed(r.entry_id));
       push(4, ["Latest status:", ...fit.lines].join("\n"));
     }
@@ -276,8 +284,9 @@ export function assembleBriefParts(
     const picked = [...perClient.values()].slice(0, take);
     if (picked.length) {
       const items = picked.map((r) => ({ head: `- ${clientName(db, r.updated_by)}: ${r.summary}`, body: r.body }));
-      const { lines, shown } = fitHandoffs(items, cap(base, micro ? 40 : 20), `ctxd://${input.scope}/handoffs/`);
+      const { lines, shown, cut } = fitHandoffs(items, cap(base, micro ? 40 : 20), `ctxd://${input.scope}/handoffs/`);
       picked.slice(0, shown).forEach((r) => touchBriefed(r.entry_id));
+      if (cut) truncated = true;
       if (shown > 0) push(5, ["Latest handoff:", ...lines].join("\n"));
     }
   }
@@ -290,7 +299,9 @@ export function assembleBriefParts(
     if (row) {
       touchBriefed(row.entry_id);
       const text = `Pinned brief: ${row.title}\n${row.body}`;
-      push(6, trimSection(text, cap(base, 20)));
+      const trimmed = trimSection(text, cap(base, 20));
+      if (trimmed !== text) truncated = true;
+      push(6, trimmed);
     }
   }
 
@@ -325,7 +336,9 @@ export function assembleBriefParts(
       const head = `- claimed by ${clip(clientName(db, c.holder), n)}: ${clip(c.title, n)} (${ageDays(hlcToMs(c.claim_hlc), now)}, writes: ${writeIntent(c.paths, n)}`;
       // Cut the head, never the overlap tail: CL-10 needs every claim line to show its overlaps.
       const room = claimLineMax - tail.length;
-      return head.length > room ? `${head.slice(0, room - 1)}…${tail}` : `${head}${tail}`;
+      if (head.length <= room) return `${head}${tail}`;
+      truncated = true;
+      return `${head.slice(0, room - 1)}…${tail}`;
     };
     const tasks = db
       .prepare(
@@ -338,7 +351,7 @@ export function assembleBriefParts(
       ...tasks.map((t) => (micro ? `- ${t.title}` : `- ${t.summary}`)),
     ];
     if (lines.length) {
-      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`);
+      const fit = fitSection(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`);
       // Claim lines (each showing its task's title) come first, then task lines; only the lines
       // that survived the cut count. A task both claimed and ready is counted once by recordBriefed.
       claims.slice(0, fit.shown).forEach((c) => touchBriefed(c.task_id));
@@ -355,7 +368,7 @@ export function assembleBriefParts(
     const ranked = byImportanceReviewLast(db, rows, now, importanceOn);
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
-      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`);
+      const fit = fitSection(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`);
       ranked.slice(0, fit.shown).forEach(({ row }) => touchBriefed(row.entry_id));
       push(8, ["Active conventions:", ...fit.lines].join("\n"));
     }
@@ -373,7 +386,7 @@ export function assembleBriefParts(
     const picked = rows.slice(0, 5);
     if (picked.length) {
       const lines = picked.map((r) => `- ${r.title}: ${r.summary}`);
-      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`);
+      const fit = fitSection(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`);
       picked.slice(0, fit.shown).forEach((r) => touchBriefed(r.entry_id));
       push(9, ["Recent decisions:", ...fit.lines].join("\n"));
     }
@@ -392,7 +405,7 @@ export function assembleBriefParts(
     const ranked = byImportanceReviewLast(db, rows, now, importanceOn);
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
-      const fit = fitLines(lines, cap(base, micro ? 10 : 5));
+      const fit = fitSection(lines, cap(base, micro ? 10 : 5));
       ranked.slice(0, fit.shown).forEach(({ row }) => touchBriefed(row.entry_id));
       push(10, ["From your preferences:", ...fit.lines].join("\n"));
     }
@@ -421,6 +434,7 @@ export function assembleBriefParts(
       .filter((l): l is string => l !== null);
     if (lines.length) {
       const { text, omitted } = buildCatalog(lines, cap(base, 5));
+      if (omitted > 0) truncated = true;
       if (text) {
         // `listed` lines up with `lines`; skills cut by the budget are not briefed.
         listed.slice(0, lines.length - omitted).forEach(touchBriefed);
@@ -489,6 +503,7 @@ export function assembleBriefParts(
     session: null,
     notices,
     sections,
+    truncated,
   };
 }
 
@@ -498,9 +513,9 @@ export function assembleBriefParts(
  * trimSection marker; nothing after it is shown. When anything is cut or left out, the section
  * ends with the folder to browse (SPEC 11.1), and that hint is paid for inside the budget.
  */
-function fitHandoffs(items: readonly { head: string; body: string }[], maxChars: number, moreHint: string): { lines: string[]; shown: number } {
+function fitHandoffs(items: readonly { head: string; body: string }[], maxChars: number, moreHint: string): { lines: string[]; shown: number; cut: boolean } {
   const whole = items.reduce((used, { head, body }) => used + head.length + body.length + 2, 0);
-  if (whole <= maxChars) return { lines: items.map(({ head, body }) => `${head}\n${body}`), shown: items.length };
+  if (whole <= maxChars) return { lines: items.map(({ head, body }) => `${head}\n${body}`), shown: items.length, cut: false };
   const hint = `(more: ${moreHint})`;
   const budget = maxChars - hint.length - 1;
   const lines: string[] = [];
@@ -519,7 +534,7 @@ function fitHandoffs(items: readonly { head: string; body: string }[], maxChars:
   }
   const shown = lines.length;
   if (shown > 0) lines.push(hint);
-  return { lines, shown };
+  return { lines, shown, cut: true };
 }
 
 const CLIP_CHARS = 80;

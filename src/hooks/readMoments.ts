@@ -29,7 +29,7 @@ import { assembleBriefParts, fitBrief, recordBriefed, type BriefInput, type Brie
 import { composeBriefText, cutToFit, dropSectionsToFit } from "../brief/budget.js";
 import { runSearch } from "../search/fts.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
-import { clientInfoOf, entryColumns, isHiddenProposedSkill, loadScopeInfos, sessionWorkingSet, type EntryRow } from "../tools/support.js";
+import { clientInfoOf, isHiddenProposedSkill, loadScopeInfos, sessionWorkingSet, type EntryRow } from "../tools/support.js";
 import { estimateTokens } from "../core/tokens.js";
 import { nowIso } from "../core/time.js";
 import { formatRef } from "../model/refs.js";
@@ -83,8 +83,10 @@ const CHANGES_PRIORITY = 5;
 
 /**
  * R2: the working set's entries changed after `since`, newest first, as ref, kind, status and
- * title. Lists only what this client may read, and, like search, no purged, retired, quarantined,
- * unsafe or hidden proposed skill entry. `section` is absent when nothing changed or no line fits.
+ * title. Lists only what this client may read, and no purged, retired, quarantined or hidden
+ * proposed skill entry. A flagged entry stays out until a human unflags it, even after an edit
+ * (#284); its open signal is what names it. `section` is absent when nothing changed or no line
+ * fits; `cut` is true when a line was left out or a title shortened.
  */
 function changesSection(rc: RequestContext, scopeName: string, since: string, maxChars: number): { section?: BriefSection; cut: boolean } {
   const scopes = loadScopeInfos(rc.db);
@@ -99,35 +101,44 @@ function changesSection(rc: RequestContext, scopeName: string, since: string, ma
   );
   const ids = sessionWorkingSet(rc.db, rc, named.row.scope_id).filter((id) => names.has(id));
   if (ids.length === 0) return { cut: false };
-  const rows = (
-    rc.db
-      .prepare(
-        `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${ids.map(() => "?").join(",")})
-         AND e.updated_hlc > ? AND e.purged_at IS NULL AND e.status NOT IN ('superseded','archived','deleted','quarantined')
-         AND NOT EXISTS (SELECT 1 FROM flags f WHERE f.entry_id = e.entry_id AND f.problem = 'unsafe' AND f.resolved IS NULL)
-         ORDER BY e.updated_hlc DESC`,
-      )
-      .all(...ids, since) as EntryRow[]
-  ).filter((row) => !isHiddenProposedSkill(rc, row));
-  if (rows.length === 0) return { cut: false };
+  // Candidates come newest first from the entries_scope_kind index alone, and each one's title is
+  // read only when it is reached, so a large import costs neither its bodies nor its every title.
+  const candidates = rc.db
+    .prepare(
+      `SELECT e.rowid AS row_id, e.scope_id, e.kind, e.status FROM entries e WHERE e.scope_id IN (${ids.map(() => "?").join(",")})
+       AND e.updated_hlc > ? AND e.status NOT IN ('flagged','superseded','archived','deleted','quarantined')
+       ORDER BY e.updated_hlc DESC`,
+    )
+    .iterate(...ids, since) as IterableIterator<Pick<EntryRow, "scope_id" | "kind" | "status"> & { row_id: number }>;
+  const detail = rc.db.prepare(
+    `SELECT e.entry_id, e.title, e.created_by, e.purged_at,
+       EXISTS (SELECT 1 FROM flags f WHERE f.entry_id = e.entry_id AND f.problem = 'unsafe' AND f.resolved IS NULL) AS unsafe
+     FROM entries e WHERE e.rowid = ?`,
+  );
 
   const heading = "Changed since your last read:";
   const more = "(more: older changes not shown; use context_search)";
-  const lines = rows.map((row) => {
-    const title = row.title.replace(/\s+/g, " ");
-    const short = title.length > CHANGES_TITLE_CHARS ? `${title.slice(0, CHANGES_TITLE_CHARS - 1)}…` : title;
-    return `- ${formatRef(names.get(row.scope_id)!, row.entry_id)} | ${row.kind} | ${row.status} | ${short}`;
-  });
-  const cut = [heading, ...lines].join("\n").length > maxChars;
-  let shown = lines.length;
-  if (cut) {
-    let used = heading.length + more.length + 1;
-    shown = 0;
-    while (shown < lines.length && used + lines[shown]!.length + 1 <= maxChars) used += lines[shown++]!.length + 1;
+  const shown: { id: string; line: string }[] = [];
+  let used = heading.length;
+  let cut = false;
+  for (const candidate of candidates) {
+    const row = detail.get(candidate.row_id) as Pick<EntryRow, "entry_id" | "title" | "created_by" | "purged_at"> & { unsafe: number };
+    if (row.purged_at !== null || row.unsafe || isHiddenProposedSkill(rc, { ...candidate, created_by: row.created_by })) continue;
+    let title = row.title.replace(/\s+/g, " ");
+    if (title.length > CHANGES_TITLE_CHARS) {
+      title = `${title.slice(0, CHANGES_TITLE_CHARS - 1)}…`;
+      cut = true;
+    }
+    const line = `- ${formatRef(names.get(candidate.scope_id)!, row.entry_id)} | ${candidate.kind} | ${candidate.status} | ${title}`;
+    shown.push({ id: row.entry_id, line });
+    used += line.length + 1;
+    if (used > maxChars) break; // one line too many: enough to know the list is cut
   }
-  if (shown === 0) return { cut };
-  const text = [heading, ...lines.slice(0, shown), ...(cut ? [more] : [])].join("\n");
-  return { section: { priority: CHANGES_PRIORITY, text, entryIds: rows.slice(0, shown).map((row) => row.entry_id) }, cut };
+  const over = used > maxChars;
+  while (over && shown.length > 0 && used + more.length + 1 > maxChars) used -= shown.pop()!.line.length + 1;
+  if (shown.length === 0) return { cut: cut || over };
+  const text = [heading, ...shown.map(({ line }) => line), ...(over ? [more] : [])].join("\n");
+  return { section: { priority: CHANGES_PRIORITY, text, entryIds: shown.map(({ id }) => id) }, cut: cut || over };
 }
 
 /**
@@ -199,7 +210,7 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
       }
       scope = meName;
     }
-    const { notices, sections } = assembleBriefParts(rc, { scope, size });
+    const { notices, sections, truncated } = assembleBriefParts(rc, { scope, size });
     let changes: ReturnType<typeof changesSection> = { cut: false };
     try {
       if (ctx.lastReadHlc) changes = changesSection(rc, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
@@ -208,7 +219,7 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
     }
     const all = changes.section ? [...sections, changes.section].sort((a, b) => a.priority - b.priority) : sections;
     const { text, kept } = fitSessionStartBrief([...lead, ...notices], all, maxChars);
-    recordBriefMetric(ctx, scope, text, changes.cut || text !== composeBriefText([...lead, ...notices], all));
+    recordBriefMetric(ctx, scope, text, truncated || changes.cut || text !== composeBriefText([...lead, ...notices], all));
     recordBriefed(ctx.db, kept);
     for (const section of kept) briefedOut?.push(...section.entryIds);
     return { text };

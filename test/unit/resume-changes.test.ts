@@ -2,11 +2,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { resolveFlags } from "../../src/config/flags.js";
 import { openDatabase } from "../../src/store/db.js";
+import { flagEntry } from "../../src/store/flag.js";
 import { writeEntry } from "../../src/store/write.js";
 import { dispatchWithDb } from "../../src/cli/hook.js";
 import { CLAUDE_CODE_ADAPTER, type CtxdHookEvent } from "../../src/hooks/adapters.js";
@@ -168,6 +169,61 @@ describe("HK-2: a resumed session sees what changed since its last read", () => 
     for (const title of ["Unreadable fact", "Purged fact", "Quarantined fact", "Unsafe fact", "Hidden skill"]) expect(section).not.toContain(title);
   });
 
+  it("leaves out a flagged entry, also after an edit closes its flags, until a human unflags it", async () => {
+    const f = setup();
+    const flagged = await write(f, "Flagged note");
+    const edited = await write(f, "Edited note");
+    await start(f, "startup");
+    await tick();
+    const ctx = { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.otherClientId };
+    for (const id of [flagged, edited]) flagEntry(ctx, { ref: `ctxd:notes/${id}`, problem: "wrong", reason: "Out of date" } as never);
+    const { content_rev } = f.db.prepare("SELECT content_rev FROM entries WHERE entry_id = ?").get(edited) as { content_rev: string };
+    writeEntry(ctx, { scope: "notes", kind: "note", id: edited, title: "Edited note again", body: "Edited.", expected_rev: content_rev, request_id: newId() } as never);
+    expect(f.db.prepare("SELECT status, title FROM entries WHERE entry_id = ?").get(edited)).toEqual({ status: "flagged", title: "Edited note again" });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM flags WHERE entry_id = ? AND resolved IS NULL").get(edited)).toEqual({ n: 0 });
+
+    expect(await start(f, "resume")).not.toContain(HEADING);
+  });
+
+  it("does not let hidden entries crowd out a readable one", async () => {
+    const f = setup();
+    await start(f, "startup");
+    const visible = await write(f, "Readable note");
+    for (let i = 0; i < 30; i++) await write(f, `Hidden skill ${i}`);
+    f.db.prepare("UPDATE entries SET kind = 'skill', status = 'proposed' WHERE entry_id != ?").run(visible);
+
+    expect(changedSection(await start(f, "resume")).split("\n")).toEqual([HEADING, `- ctxd:notes/${visible} | note | active | Readable note`]);
+    expect(metrics(f).at(-1)!.truncated).toBe(0);
+  });
+
+  it("loads only the entries it can show, and never their bodies", async () => {
+    const f = setup();
+    await start(f, "startup");
+    for (let i = 0; i < 60; i++) await write(f, `Change number ${i}`);
+
+    let titlesRead = 0;
+    const changeQueries: string[] = [];
+    const prepare = f.db.prepare.bind(f.db);
+    const spy = vi.spyOn(f.db, "prepare").mockImplementation(((sql: string) => {
+      const statement = prepare(sql);
+      if (sql.includes("updated_hlc > ?")) changeQueries.push(sql);
+      if (sql.includes("WHERE e.rowid = ?")) {
+        changeQueries.push(sql);
+        const get = statement.get.bind(statement);
+        statement.get = ((...args: unknown[]) => (titlesRead++, get(...args))) as typeof statement.get;
+      }
+      return statement;
+    }) as typeof f.db.prepare);
+    const section = changedSection(await start(f, "resume"));
+    spy.mockRestore();
+
+    expect(section).toContain("Change number 59");
+    expect(changeQueries).toHaveLength(2);
+    for (const sql of changeQueries) expect(sql).not.toMatch(/\bbody\b/);
+    expect(titlesRead).toBeGreaterThan(0);
+    expect(titlesRead).toBeLessThan(20);
+  });
+
   it("gives the normal brief when the session row is missing", async () => {
     const f = setup();
     await write(f, "Some fact");
@@ -224,6 +280,29 @@ describe("BS-20: hook-injected briefs are metered", () => {
     const text = await hook(f, "subagent-start", {});
     expect(text).not.toBe("");
     expect(metrics(f)).toMatchObject([{ tool: "hook:subagent-start", chars: text.length, truncated: 0 }]);
+  });
+
+  it("records a brief as cut when only a section inside it was cut", async () => {
+    const f = setup();
+    writeEntry(
+      { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.otherClientId },
+      { scope: "notes", kind: "handoff", title: "Long handoff", body: "word ".repeat(400), request_id: newId() } as never,
+    );
+    const subagent = await hook(f, "subagent-start", {});
+    const resume = await start(f, "resume");
+    for (const text of [subagent, resume]) {
+      expect(text).toContain("(more: ctxd://notes/handoffs/)");
+      expect(text.length).toBeLessThan(3000);
+    }
+    expect(metrics(f).map((m) => m.truncated)).toEqual([1, 1]);
+  });
+
+  it("records a brief as cut when a changed title is shortened", async () => {
+    const f = setup();
+    await start(f, "startup");
+    await write(f, "Long title ".repeat(10).trim());
+    expect(changedSection(await start(f, "resume"))).toContain("…");
+    expect(metrics(f).at(-1)!.truncated).toBe(1);
   });
 
   it("records nothing when no brief is injected or metering is off", async () => {
