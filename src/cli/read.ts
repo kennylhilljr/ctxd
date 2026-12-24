@@ -31,15 +31,16 @@ export function printRead(db: Database.Database, path: string): number {
       console.log("");
       console.log(e.body);
     });
-    return 0;
   }
   if (result.folders?.length) {
+    // brief.md returns its stored entry and the assembled brief: print both.
+    if (result.entries.length) console.log("");
     const folder = result.folders[0]!;
     console.log(`${folder.path}  (${folder.abstract})`);
     console.log("");
     console.log(folder.overview);
-    return 0;
   }
+  if (result.entries.length || result.folders?.length) return 0;
   throw new CtxdError("NOT_FOUND", `Nothing found at ${path}`);
 }
 

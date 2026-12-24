@@ -163,8 +163,39 @@ describe("brief and skill paths (FS-1, FS-2, KM-17, #366)", () => {
       expect(assembled.brief).toContain("finish the parser");
       const result = contextGet(f.codex, { ids: ["ctxd://notes/brief.md"], related: false, max_tokens }) as Result;
       expect(result.entries).toEqual([]);
-      expect(result.folders).toEqual([{ path: "ctxd://notes/brief.md", abstract: "Assembled brief for notes; no brief entry is stored", overview: assembled.brief, children: [] }]);
+      expect(result.folders).toEqual([{ path: "ctxd://notes/brief.md", abstract: "Assembled brief for notes", overview: assembled.brief, children: [] }]);
     }
+  });
+
+  it("serves the assembled brief alongside a stored brief entry, and ctxd read prints both (FS-1, KM-17)", () => {
+    const f = setup();
+    const stored = f.write({ kind: "brief", title: "Project brief", body: "An old description." });
+    f.write({ kind: "handoff", title: "Parser half done", body: "Next: finish the parser." });
+    const path = "ctxd://notes/brief.md";
+    for (const [max_tokens, size] of [[8000, "normal"], [3000, "micro"]] as const) {
+      const assembled = assembleBrief(f.codex, { scope: "notes", size }) as { brief: string };
+      expect(assembled.brief).toContain("finish the parser");
+      const result = contextGet(f.codex, { ids: [path], related: false, max_tokens }) as Result;
+      expect(result.entries).toEqual(get(f.codex, stored.id).entries);
+      expect(result.folders).toHaveLength(1);
+      expect(result.folders![0]).toMatchObject({ path, abstract: "Assembled brief for notes", overview: assembled.brief });
+      expect(result.folders![0]!.children.map((c) => c.ref)).toEqual([`ctxd:notes/${stored.id}`]);
+    }
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    printRead(f.db, path);
+    const out = log.mock.calls.flat().join("\n");
+    expect(out).toContain("Title: Project brief");
+    expect(out).toContain("finish the parser");
+  });
+
+  it("lists every stored brief entry when there are several, with the assembled brief (FS-1, KM-17)", () => {
+    const f = setup();
+    const first = f.write({ kind: "brief", title: "First brief" });
+    const second = f.write({ kind: "brief", title: "Second brief" });
+    const result = get(f.codex, "ctxd://notes/brief.md");
+    expect(result.entries).toEqual([]);
+    expect(result.folders).toHaveLength(1);
+    expect(result.folders![0]!.children.map((c) => c.ref)).toEqual([first, second].map((b) => `ctxd:notes/${b.id}`));
   });
 
   it("lists skills and hides another agent's proposed skill (FS-1, FS-2)", () => {

@@ -399,14 +399,15 @@ function resolvePath(
     // The brief entry in force; a proposed one stands in only while there is none (LLD 4.2, KM-17).
     const rows = rowsOf("brief");
     const current = rows.filter((r) => r.status === "active" || r.status === "flagged");
-    const found = current.length ? current : rows.filter((r) => r.status === "proposed");
-    if (found.length) file(`${root}brief.md`, found);
-    else {
-      // No stored brief: the assembled one, at the size that fits the caller's budget.
-      const { brief, notices } = assembleBrief(ctx, { scope: scope.row.name, size: maxTokens >= 3000 ? "normal" : "micro" }) as { brief: string; notices: string[] };
-      const overview = [notices.join(" "), brief].filter(Boolean).join("\n\n");
-      if (overview) folders.push({ path: `${root}brief.md`, abstract: `Assembled brief for ${scope.row.name}; no brief entry is stored`, overview, children: [] });
-    }
+    const stored = current.length ? current : rows.filter((r) => r.status === "proposed");
+    const entry = stored.length === 1 ? toEntryOut(db, stored[0]!, scope.row.name, scope.info.kind) : undefined;
+    if (entry) entries.push(entry);
+    // The assembled brief always comes with it, at the size that fits what is left of the budget.
+    const left = maxTokens - (entry ? estimateTokens(JSON.stringify(entry)) : 0);
+    const { brief, notices } = assembleBrief(ctx, { scope: scope.row.name, size: left >= 3000 ? "normal" : "micro" }) as { brief: string; notices: string[] };
+    const overview = [notices.join(" "), brief].filter(Boolean).join("\n\n");
+    const path = `${root}brief.md`;
+    if (overview || stored.length) folders.push({ path, abstract: `Assembled brief for ${scope.row.name}`, overview, children: stored.map((r) => child(path, r)) });
   } else if (parsed.type === "skill" || parsed.type === "skills") {
     // A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3).
     const byName = new Map<string, EntryRow>();
