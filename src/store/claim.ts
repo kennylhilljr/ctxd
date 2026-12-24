@@ -7,7 +7,7 @@ import { readCheckpoint } from "../hooks/checkpoint.js";
 import { CtxdError } from "../core/errors.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { IntentError, computeDrift, normalizeChangedPath, normalizeIntent, type OverlapPair } from "../claims/intent.js";
-import { persistOverlaps, scanOverlappingLeases, type LeaseOverlap } from "../claims/overlap.js";
+import { persistOverlaps, scanOverlappingLeases, type LeaseOverlap, type OverlapScan } from "../claims/overlap.js";
 import { syncFreshness } from "../sync/freshness.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { applyEvent } from "./materialize.js";
@@ -240,7 +240,11 @@ function claimTaskInTransaction(
       const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(existing.entry_id) as LeaseRow | undefined;
       // A purge since the original claim deleted the lease (#354); the task is gone, not claimed.
       if (!lease) throw new CtxdError("NOT_FOUND", `Task not found: ${existing.entry_id}`, {}, "task_id");
-      return { lease: toLeaseOut(db, scope, lease), overlaps: [], intent_unknown: [] };
+      // The caller may never have seen the first response, so a replay reports overlaps as they are now.
+      // Nothing is reported for a lease that is no longer the caller's live claim.
+      const live = lease.holder === ctx.clientId && lease.state === "active" && lease.suspended_at === null;
+      const paths = lease.paths !== null ? (JSON.parse(lease.paths) as string[]) : undefined;
+      return claimResult(db, scope, lease, live ? scanOverlappingLeases(db, scope.id, lease.task_id, paths) : { overlaps: [], intentUnknown: [] });
     }
   }
 
@@ -266,12 +270,9 @@ function claimTaskInTransaction(
 
   // Suspended leases (SPEC 7.6.2 step 4) no longer block other agents: overlap detection ignores them.
   const scan = scanOverlappingLeases(db, scope.id, task.id, myPaths);
-  const overlaps = scan.overlaps.map((o) => overlapOut(db, scope, o));
-  const intentUnknown = scan.intentUnknown;
-
-  const intentPolicy = (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scope.id) as { intent_policy: string }).intent_policy;
-  if (intentPolicy === "strict" && overlaps.length > 0 && !(client.vendor === "human" && input.take_over)) {
-    throw new CtxdError("CLAIM_OVERLAP", "This claim overlaps an existing one", { overlaps });
+  const policy = intentPolicy(db, scope.id);
+  if (policy === "strict" && scan.overlaps.length > 0 && !(client.vendor === "human" && input.take_over)) {
+    throw new CtxdError("CLAIM_OVERLAP", "This claim overlaps an existing one", { overlaps: scan.overlaps.map((o) => overlapOut(db, scope, o)) });
   }
 
   const eventId = newId();
@@ -324,11 +325,21 @@ function claimTaskInTransaction(
   // src/store/materialize.ts's recordClaimOverlaps): so `ctxd rebuild`, which replays every
   // event through the replicated path regardless of where it first originated, reproduces
   // these same rows instead of creating ones this live claim never wrote.
-  persistOverlaps(db, task.id, hlc, intentPolicy, scan.overlaps, "claim");
+  persistOverlaps(db, task.id, hlc, policy, scan.overlaps, "claim");
 
   const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id) as LeaseRow;
-  const warn = intentPolicy === "warn" && overlaps.length > 0;
-  return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: intentUnknown, ...(warn ? { instruction: "Tell the user before proceeding" } : {}) };
+  return claimResult(db, scope, lease, scan);
+}
+
+function intentPolicy(db: Database.Database, scopeId: string): string {
+  return (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scopeId) as { intent_policy: string }).intent_policy;
+}
+
+/** What a claim returns. Under `warn`, an overlap tells the agent to tell the user first (SPEC 7.5.3). */
+function claimResult(db: Database.Database, scope: { id: string; name: string }, lease: LeaseRow, scan: OverlapScan): unknown {
+  const overlaps = scan.overlaps.map((o) => overlapOut(db, scope, o));
+  const warn = overlaps.length > 0 && intentPolicy(db, scope.id) === "warn";
+  return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: scan.intentUnknown, ...(warn ? { instruction: "Tell the user before proceeding" } : {}) };
 }
 
 /**

@@ -111,6 +111,37 @@ describe("claim facts (CL-7, CL-8, CL-12)", () => {
     }
   });
 
+  it("CL-8: replaying a warn claim's request_id repeats the current overlaps and the instruction, writing nothing", () => {
+    const f = setup();
+    const a = f.run("agent-a", { action: "claim", title: "Task A", paths: ["src/a.ts"] }).lease.task_id;
+    const unknown = f.run("agent-a", { action: "claim", title: "Task U" }).lease.task_id;
+    const input = { action: "claim" as const, title: "Task B", paths: ["src/a.ts"], request_id: newId() };
+    const first = f.run("agent-b", input);
+    const changes = (): number => (f.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const before = changes();
+    expect(f.run("agent-b", input)).toEqual(first);
+    expect(first).toMatchObject({ overlaps: [{ task_id: a }], intent_unknown: [unknown], instruction: "Tell the user before proceeding" });
+    expect(changes()).toBe(before);
+
+    f.run("agent-a", { action: "release", task_id: a, changed_files: [] });
+    const later = f.run("agent-b", input);
+    expect(later.overlaps).toEqual([]);
+    expect(later).not.toHaveProperty("instruction");
+  });
+
+  it("CL-8: replaying a claim another client has since taken over reports no overlaps for it", () => {
+    const f = setup();
+    f.run("agent-a", { action: "claim", title: "Task A", paths: ["src/a.ts"] });
+    const input = { action: "claim" as const, title: "Task B", paths: ["src/a.ts"], request_id: newId() };
+    const id = f.run("agent-b", input).lease.task_id;
+    f.db.prepare("UPDATE leases SET expires_at = ? WHERE task_id = ?").run(new Date(Date.now() - 1000).toISOString(), id);
+    f.run("agent-a", { action: "claim", task_id: id, take_over: true });
+    const replay = f.run("agent-b", input);
+    expect(replay.lease.holder).toBe("agent-a");
+    expect(replay.overlaps).toEqual([]);
+    expect(replay).not.toHaveProperty("instruction");
+  });
+
   it("CL-7: changed and drifted files are capped at 200 with a count of the rest, on release and in the list", () => {
     const f = setup();
     const id = f.run("agent-a", { action: "claim", title: "Task A", paths: [] }).lease.task_id;
