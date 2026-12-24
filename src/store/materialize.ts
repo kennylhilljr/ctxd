@@ -460,6 +460,10 @@ interface CreatePayload {
   origin?: EntryOrigin | null; // W7's entries.origin: set by a trusted internal caller, never by an agent
 }
 
+/** The values of `scopes.intent_policy` (CL-4), matching the schema's CHECK. */
+export const INTENT_POLICIES = ["observe", "warn", "strict"] as const;
+export type IntentPolicy = (typeof INTENT_POLICIES)[number];
+
 export interface ApplyEventOptions {
   /** Skip the incremental per-event FTS sync. `ctxd rebuild` sets this and does one bulk FTS5 rebuild instead. */
   skipFts?: boolean;
@@ -968,6 +972,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
 type AclPayload =
   | { action: "scope_create"; name: string; kind: string; replication: string; vendor_policy: string; owner?: string | null }
   | { action: "scope_review_policy_set"; review_policy: unknown[] }
+  | { action: "scope_intent_policy_set"; intent_policy: string }
   | { action: "pool_create"; name: string; description: string }
   | { action: "pool_grant"; scope_id: string; level: string }
   | { action: "pool_revoke"; scope_id: string }
@@ -1008,6 +1013,12 @@ function aclGuardPasses(db: Database.Database, target: string, hlc: string): boo
   return true;
 }
 
+/** Sets a scope's intent policy (CL-4), latest HLC wins, as for its review policy. */
+function setIntentPolicy(db: Database.Database, scopeId: string, policy: string, hlc: string): void {
+  if (!aclGuardPasses(db, `scope_intent_policy:${scopeId}`, hlc)) return;
+  db.prepare("UPDATE scopes SET intent_policy = ? WHERE scope_id = ?").run(policy, scopeId);
+}
+
 /** The closed states of `access_requests.state` (schema.ts): every decision but `open`. */
 const ACCESS_REQUEST_STATES: ReadonlySet<string> = new Set(["allowed_entry", "granted", "added_to_pool", "denied"]);
 
@@ -1035,10 +1046,28 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
         `INSERT INTO scopes (scope_id, name, kind, owner, replication, vendor_policy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (scope_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, owner = excluded.owner, replication = excluded.replication, vendor_policy = excluded.vendor_policy`,
       ).run(e.entryId, p.name, p.kind, p.owner ?? null, p.replication, p.vendor_policy, createdAt);
+      // Sync does not order origins against each other, so a policy change can arrive before the
+      // create of its scope, when there was no row to update. Apply the latest stored one now.
+      const policy = db
+        .prepare(
+          `SELECT json_extract(payload, '$.intent_policy') AS intent_policy, hlc FROM events
+           WHERE entry_id = ? AND op = 'acl' AND json_extract(payload, '$.action') = 'scope_intent_policy_set'
+           ORDER BY hlc DESC, event_id DESC LIMIT 1`,
+        )
+        .get(e.entryId) as { intent_policy: string; hlc: string } | undefined;
+      if (policy) setIntentPolicy(db, e.entryId, policy.intent_policy, policy.hlc);
       return;
     case "scope_review_policy_set":
       if (!aclGuardPasses(db, `scope_review_policy:${e.entryId}`, e.hlc)) return;
       db.prepare("UPDATE scopes SET review_policy = ? WHERE scope_id = ?").run(JSON.stringify(p.review_policy), e.entryId);
+      return;
+    case "scope_intent_policy_set":
+      if (!INTENT_POLICIES.includes(p.intent_policy as IntentPolicy)) {
+        throw new CtxdError("VALIDATION", `materialize: invalid intent policy ${JSON.stringify(p.intent_policy)} for ${e.entryId}`);
+      }
+      // No scope row yet: leave the guard unset, so the create above can apply this change.
+      if (!db.prepare("SELECT 1 FROM scopes WHERE scope_id = ?").get(e.entryId)) return;
+      setIntentPolicy(db, e.entryId, p.intent_policy, e.hlc);
       return;
     case "pool_create":
       if (!aclGuardPasses(db, `pool:${e.entryId}`, e.hlc)) return;

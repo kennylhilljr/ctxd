@@ -1,4 +1,4 @@
-/** `ctxd scope add|bind|unbind|rollback`: manage scopes (SPEC v6 section 13, v8 7.6.5). */
+/** `ctxd scope add|set|bind|unbind|rollback`: manage scopes (SPEC v6 section 13, v8 7.6.5). */
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -6,10 +6,11 @@ import { resolveDataDir, resolveHumanWriteContext } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { deterministicId } from "../core/ids.js";
 import { appendAclEvent } from "../store/acl.js";
-import { REPLICATIONS, VENDOR_POLICIES, type Replication, type VendorPolicy } from "../core/kinds.js";
+import { REPLICATIONS, SYSTEM_SCOPE_ID, VENDOR_POLICIES, type Replication, type VendorPolicy } from "../core/kinds.js";
 import { bindScope, unbindScope } from "../store/scopeRepos.js";
 import { previewRollback, executeRollback } from "../store/rollback.js";
 import { CtxdError } from "../core/errors.js";
+import { INTENT_POLICIES, type IntentPolicy } from "../store/materialize.js";
 import type { WriteContext } from "../store/write.js";
 import { isValidScopeName } from "../fsview/paths.js";
 
@@ -27,6 +28,22 @@ export function addScope(ctx: WriteContext, name: string, replication: Replicati
   const scopeId = deterministicId("scope", name);
   appendAclEvent(ctx, scopeId, { action: "scope_create", name, kind: "project", replication, vendor_policy: vendorPolicy });
   console.log(`ctxd scope added: ${name} (replication: ${replication}, vendor policy: ${vendorPolicy})`);
+  return 0;
+}
+
+/** `ctxd scope set <name> --intent-policy` (CL-11): how overlapping claims behave in this scope (CL-4). */
+export function setIntentPolicyCommand(ctx: WriteContext, name: string, policy: IntentPolicy): number {
+  if (name === SYSTEM_SCOPE_ID) {
+    console.error(`ctxd scope: "${SYSTEM_SCOPE_ID}" is reserved and has no claims.`);
+    return 1;
+  }
+  const scope = ctx.db.prepare("SELECT scope_id FROM scopes WHERE name = ?").get(name) as { scope_id: string } | undefined;
+  if (!scope) {
+    console.error(`ctxd scope: "${name}" does not exist.`);
+    return 1;
+  }
+  appendAclEvent(ctx, scope.scope_id, { action: "scope_intent_policy_set", intent_policy: policy });
+  console.log(`ctxd scope set: ${name} (intent policy: ${policy})`);
   return 0;
 }
 
@@ -74,8 +91,8 @@ function rollbackCommand(db: Database.Database, scopeName: string, to: string, y
 
 export function run(argv: string[]): number {
   const [sub, ...rest] = argv;
-  if (sub !== "add" && sub !== "bind" && sub !== "unbind" && sub !== "rollback") {
-    console.error(`ctxd scope: unknown subcommand "${sub}". Use add, bind, unbind or rollback.`);
+  if (sub !== "add" && sub !== "set" && sub !== "bind" && sub !== "unbind" && sub !== "rollback") {
+    console.error(`ctxd scope: unknown subcommand "${sub}". Use add, set, bind, unbind or rollback.`);
     return 2;
   }
 
@@ -95,6 +112,28 @@ export function run(argv: string[]): number {
     const db = openDatabase(join(dataDir, "ctxd.db"));
     try {
       return rollbackCommand(db, name, values.to, values.yes);
+    } finally {
+      db.close();
+    }
+  }
+
+  if (sub === "set") {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      options: { "intent-policy": { type: "string" }, "data-dir": { type: "string" }, config: { type: "string" } },
+      allowPositionals: true,
+      strict: true,
+    });
+    const name = positionals[0];
+    const policy = values["intent-policy"] as IntentPolicy | undefined;
+    if (!name || !policy || !INTENT_POLICIES.includes(policy)) {
+      console.error(`Usage: ctxd scope set <name> --intent-policy ${INTENT_POLICIES.join("|")}`);
+      return 1;
+    }
+    const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
+    const db = openDatabase(join(dataDir, "ctxd.db"));
+    try {
+      return setIntentPolicyCommand(resolveHumanWriteContext(db), name, policy);
     } finally {
       db.close();
     }
