@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { resolveDataDir, resolveHumanRequestContext } from "./common.js";
+import { resolveDataDir, resolveHumanRequestContext, NO_TOKEN_LIMIT } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { contextGet } from "../tools/get.js";
 import { CtxdError } from "../core/errors.js";
@@ -19,7 +19,7 @@ export function formatSupersededBy(value: string | { ref: string; restricted: tr
 
 export function printRead(db: Database.Database, path: string): number {
   const ctx = resolveHumanRequestContext(db);
-  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
+  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: NO_TOKEN_LIMIT }) as GetResult;
 
   if (result.entries.length) {
     // A journal day file holds several entries.

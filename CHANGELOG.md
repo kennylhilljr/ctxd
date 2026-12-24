@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Fix: context_get serves brief, skills and journal paths, and hides unreadable scopes ([#366](https://github.com/kennylhilljr/ctxd/issues/366))
 
-`brief.md`, `skills/`, the journal folder with its year and month levels, and journal day files returned nothing; they now resolve. A path into a scope the caller cannot read now returns `NOT_FOUND`, the same as a scope that does not exist, instead of an empty result, and the denial is still recorded. In a batch where another id resolved, the unresolved path is left out instead. A path shared by several entries lists them all. `ctxd read`, `ls` and `tree` show every entry of a journal day file.
+`brief.md`, `skills/`, the journal folder with its year and month levels, and journal day files returned nothing; they now resolve. A path into a scope the caller cannot read now returns `NOT_FOUND`, the same as a scope that does not exist, instead of an empty result, and the denial is still recorded. In a batch where another id resolved, the unresolved path is left out instead. `brief.md` is the scope's brief entry, or the assembled brief when none is stored. A path shared by several entries lists them all, whatever their status. `ctxd read`, `ls` and `tree` show every entry of a journal day file and no longer cut results at 8,000 tokens.
 
 ### Fix: R7 prompt hints ignore common words ([#331](https://github.com/kennylhilljr/ctxd/issues/331))
 

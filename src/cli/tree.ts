@@ -5,7 +5,7 @@
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { resolveDataDir, resolveHumanRequestContext } from "./common.js";
+import { resolveDataDir, resolveHumanRequestContext, NO_TOKEN_LIMIT } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { contextGet } from "../tools/get.js";
 import type { RequestContext } from "../server/context.js";
@@ -32,7 +32,7 @@ function walkChildren(ctx: RequestContext, children: readonly { path: string; su
 }
 
 function walk(ctx: RequestContext, path: string, maxDepth: number, level: number): void {
-  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
+  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: NO_TOKEN_LIMIT }) as GetResult;
   if (!result.folders?.length) return; // not a folder, or not one contextGet can resolve yet; its line was already printed by the caller
   const folder = result.folders[0]!;
   if (level >= maxDepth) {
@@ -44,7 +44,7 @@ function walk(ctx: RequestContext, path: string, maxDepth: number, level: number
 
 export function printTree(db: Database.Database, path: string, depth: number): number {
   const ctx = resolveHumanRequestContext(db);
-  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
+  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: NO_TOKEN_LIMIT }) as GetResult;
   if (result.entries.length) {
     for (const e of result.entries) console.log(e.path);
     return 0;

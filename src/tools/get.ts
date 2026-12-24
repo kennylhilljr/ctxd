@@ -5,7 +5,8 @@ import { sealedPoolsForEntry, sealedPoolsForSkill } from "../sealed/lookup.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
 import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
-import { localDate } from "../core/dates.js";
+import { assembleBrief } from "../brief/assemble.js";
+import { localDate, zonedTime } from "../core/dates.js";
 import type { Kind, ScopeKind } from "../core/kinds.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { estimateTokens } from "../core/tokens.js";
@@ -117,7 +118,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       } catch (err) {
         throw err instanceof CtxdError ? err : new CtxdError("VALIDATION", "Invalid ctxd:// path", {}, "ids");
       }
-      if (!resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders)) pathNotFound = true;
+      if (!resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders, input.max_tokens)) pathNotFound = true;
       continue;
     }
     const ref = parseRef(id);
@@ -305,6 +306,7 @@ function resolvePath(
   readOrDeny: (scopeId: string) => boolean,
   entries: EntryOut[],
   folders: FolderOut[],
+  maxTokens: number,
 ): boolean {
   const { db } = ctx;
   const visible = (r: EntryRow): boolean => !isHiddenProposedSkill(ctx, r);
@@ -325,9 +327,9 @@ function resolvePath(
   const scope = scopeByName.get(target);
   if (!scope || !readOrDeny(scope.row.scope_id)) return false;
   const root = `ctxd://${scope.row.name}/`;
-  /** Rows of one kind the caller may see, oldest first. */
-  const rowsOf = (kind: Kind): EntryRow[] =>
-    (db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? ORDER BY e.created_hlc, e.entry_id`).all(scope.row.scope_id, kind) as EntryRow[]).filter(visible);
+  /** Rows of one kind the caller may see, oldest first, narrowed in SQL by `where`; listings skip the bodies. */
+  const rowsOf = (kind: Kind, where = "", params: readonly string[] = [], columns = entryColumns("e")): EntryRow[] =>
+    (db.prepare(`SELECT ${columns} FROM entries e WHERE e.scope_id = ? AND e.kind = ? ${where} ORDER BY e.created_hlc, e.entry_id`).all(scope.row.scope_id, kind, ...params) as EntryRow[]).filter(visible);
   const child = (path: string, r: EntryRow): FolderOut["children"][number] => ({
     path,
     ref: formatRef(scope.row.name, r.entry_id),
@@ -346,13 +348,6 @@ function resolvePath(
         children: rows.map((r) => child(path, r)),
       });
   };
-  /** Entries matching a slug; retired ones only count when no listed entry has it. */
-  const bySlug = (rows: EntryRow[], slug: string): EntryRow[] => {
-    const matches = rows.filter((r) => r.slug === slug);
-    const listed = matches.filter(isListed);
-    return listed.length ? listed : matches;
-  };
-
   if (parsed.type === "scope" || parsed.type === "folder") {
     if (parsed.type === "scope") {
       // Another agent's proposed skill does not count toward the listing (SK-AC-3).
@@ -399,16 +394,24 @@ function resolvePath(
     return true;
   }
   if (parsed.type === "entry") {
-    file(`${root}${parsed.folder}/${parsed.slug}.md`, bySlug(rowsOf(parsed.kind), parsed.slug));
+    file(`${root}${parsed.folder}/${parsed.slug}.md`, rowsOf(parsed.kind, "AND e.slug = ?", [parsed.slug]));
   } else if (parsed.type === "brief") {
-    // The brief entry in force; a proposed one stands in only while there is none.
+    // The brief entry in force; a proposed one stands in only while there is none (LLD 4.2, KM-17).
     const rows = rowsOf("brief");
     const current = rows.filter((r) => r.status === "active" || r.status === "flagged");
-    file(`${root}brief.md`, current.length ? current : rows.filter((r) => r.status === "proposed"));
+    const found = current.length ? current : rows.filter((r) => r.status === "proposed");
+    if (found.length) file(`${root}brief.md`, found);
+    else {
+      // No stored brief: the assembled one, at the size that fits the caller's budget.
+      const { brief, notices } = assembleBrief(ctx, { scope: scope.row.name, size: maxTokens >= 3000 ? "normal" : "micro" }) as { brief: string; notices: string[] };
+      const overview = [notices.join(" "), brief].filter(Boolean).join("\n\n");
+      if (overview) folders.push({ path: `${root}brief.md`, abstract: `Assembled brief for ${scope.row.name}; no brief entry is stored`, overview, children: [] });
+    }
   } else if (parsed.type === "skill" || parsed.type === "skills") {
     // A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3).
     const byName = new Map<string, EntryRow>();
-    for (const r of rowsOf("skill").filter(isListed)) {
+    const skillRows = parsed.type === "skill" ? rowsOf("skill", "AND e.skill_name = ?", [parsed.name]) : rowsOf("skill", "", [], LISTING_COLUMNS);
+    for (const r of skillRows.filter(isListed)) {
       const held = byName.get(r.skill_name!);
       if (!held || (held.status !== "active" && r.status === "active")) byName.set(r.skill_name!, r);
     }
@@ -425,17 +428,39 @@ function resolvePath(
       });
     }
   } else if (parsed.type === "journalDay") {
-    const onDay = rowsOf("journal").filter((r) => {
+    const bySlug = parsed.slug === undefined ? "" : "AND e.slug = ?";
+    const range = journalRange(parsed.year, parsed.month, parsed.day);
+    const onDay = rowsOf("journal", `${JOURNAL_RANGE} ${bySlug}`, parsed.slug === undefined ? range : [...range, parsed.slug]).filter((r) => {
       const d = localDate(hlcToMs(r.created_hlc));
       return d.year === parsed.year && d.month === parsed.month && d.day === parsed.day;
     });
     const path = `${root}journal/${parsed.year}/${parsed.month}/${parsed.day}.md`;
-    if (parsed.slug !== undefined) file(`${path}#${parsed.slug}`, bySlug(onDay, parsed.slug));
+    if (parsed.slug !== undefined) file(`${path}#${parsed.slug}`, onDay);
     else for (const r of onDay.filter(isListed)) entries.push(toEntryOut(db, r, scope.row.name, scope.info.kind));
   } else if (parsed.type === "journal") {
-    folders.push(journalFolder(db, root, rowsOf("journal").filter(isListed), parsed.year, parsed.month));
+    const rows = parsed.year === undefined ? rowsOf("journal", "", [], LISTING_COLUMNS) : rowsOf("journal", JOURNAL_RANGE, journalRange(parsed.year, parsed.month), LISTING_COLUMNS);
+    folders.push(journalFolder(db, root, rows.filter(isListed), parsed.year, parsed.month));
   }
   return true; // summary files inside a readable scope are not served yet
+}
+
+/** entryColumns without the body text, for listings that show only summaries. */
+const LISTING_COLUMNS = entryColumns("e").replace("e.body", "'' AS body");
+
+const JOURNAL_RANGE = "AND e.created_hlc >= ? AND e.created_hlc < ?";
+
+/**
+ * HLC bounds of a local year, month or day, for JOURNAL_RANGE. An hlc starts with its physical time
+ * as 13 hex digits, so string order is time order. Padded by two hours in case a clock change falls
+ * at midnight; callers still filter by exact local date.
+ */
+function journalRange(year: string, month?: string, day?: string): [string, string] {
+  const [y, m, d] = [Number(year), Number(month ?? 1), Number(day ?? 1)];
+  const pad = 2 * 3_600_000;
+  const from = zonedTime(y, m, d) - pad;
+  const to = zonedTime(month === undefined ? y + 1 : y, month !== undefined && day === undefined ? m + 1 : m, day === undefined ? d : d + 1) + pad;
+  const bound = (ms: number): string => Math.max(0, ms).toString(16).padStart(13, "0");
+  return [bound(from), bound(to)];
 }
 
 /** Entries a listing shows (LLD data model 4.2). */
@@ -456,7 +481,11 @@ function journalFolder(db: Database.Database, root: string, rows: EntryRow[], ye
     .filter(({ d }) => (year === undefined || d.year === year) && (month === undefined || d.month === month));
   const group = (key: (d: (typeof dated)[number]["d"]) => string): [string, EntryRow[]][] => {
     const out = new Map<string, EntryRow[]>();
-    for (const { r, d } of dated) out.set(key(d), [...(out.get(key(d)) ?? []), r]);
+    for (const { r, d } of dated) {
+      const bucket = out.get(key(d));
+      if (bucket) bucket.push(r);
+      else out.set(key(d), [r]);
+    }
     return [...out].sort(([a], [b]) => (a < b ? -1 : 1));
   };
   const counts = (list: readonly EntryRow[]): string => {

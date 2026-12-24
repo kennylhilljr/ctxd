@@ -10,7 +10,10 @@ import type { RequestContext } from "../../src/server/context.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry } from "../../src/store/write.js";
 import { contextGet } from "../../src/tools/get.js";
+import { assembleBrief } from "../../src/brief/assemble.js";
+import { printLs } from "../../src/cli/ls.js";
 import { printRead } from "../../src/cli/read.js";
+import { printTree } from "../../src/cli/tree.js";
 
 /** #366: context_get serves journal, skill and brief paths, and hides unreadable scopes (FS-1, FS-2, KM-17). */
 
@@ -125,6 +128,19 @@ describe("brief and skill paths (FS-1, FS-2, KM-17, #366)", () => {
     expect(byPath[0]!.path).toBe("ctxd://notes/brief.md");
   });
 
+  it("serves the assembled brief when the scope has no brief entry (FS-1)", () => {
+    const f = setup();
+    f.write({ kind: "convention", title: "Use tabs", body: "Indent with tabs." });
+    f.write({ kind: "handoff", title: "Parser half done", body: "Next: finish the parser." });
+    for (const [max_tokens, size] of [[8000, "normal"], [1000, "micro"]] as const) {
+      const assembled = assembleBrief(f.codex, { scope: "notes", size }) as { brief: string };
+      expect(assembled.brief).toContain("finish the parser");
+      const result = contextGet(f.codex, { ids: ["ctxd://notes/brief.md"], related: false, max_tokens }) as Result;
+      expect(result.entries).toEqual([]);
+      expect(result.folders).toEqual([{ path: "ctxd://notes/brief.md", abstract: "Assembled brief for notes; no brief entry is stored", overview: assembled.brief, children: [] }]);
+    }
+  });
+
   it("lists skills and hides another agent's proposed skill (FS-1, FS-2)", () => {
     const f = setup();
     f.write({ kind: "skill", title: "live-skill", body: skillBody("live-skill") });
@@ -187,6 +203,70 @@ describe("journal paths (FS-1, FS-2, KM-17, #366)", () => {
   });
 });
 
+describe("a journal day larger than the tool's token limit (#366)", () => {
+  it("ctxd read, ls and tree show every entry of the day (FS-1)", () => {
+    const f = setup();
+    vi.setSystemTime(noon(2026, 10, 18));
+    const titles = Array.from({ length: 60 }, (_, i) => `Event number ${i}.`);
+    for (const title of titles) f.write({ kind: "journal", title, significance: "routine", body: `${title} ${"detail ".repeat(130)}` });
+    const path = "ctxd://notes/journal/2026/10/18.md";
+    const limited = contextGet(f.human, { ids: [path], related: false, max_tokens: 8000 }) as Result & { truncated: boolean };
+    expect(limited.truncated).toBe(true);
+    expect(limited.entries.length).toBeLessThan(60);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const print of [() => printRead(f.db, path), () => printLs(f.db, path), () => printTree(f.db, path, 2)]) {
+      log.mockClear();
+      print();
+      const headers = log.mock.calls.flat().filter((l) => String(l).startsWith(`${path}#`));
+      expect(headers).toHaveLength(60);
+    }
+    expect(get(f.human, "ctxd://notes/journal/").folders![0]!.children).toEqual([{ path: "ctxd://notes/journal/2026/", summary: "60 entries; routine: 60" }]);
+  });
+});
+
+describe("lookups read only what they need (#366)", () => {
+  /** Runs `fn` and returns every entry row any query handed back. */
+  function rowsRead(db: Database.Database, fn: () => unknown): { entry_id: string; body?: string }[] {
+    const rows: { entry_id: string; body?: string }[] = [];
+    const prepare = db.prepare.bind(db);
+    const spy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      const stmt = prepare(sql);
+      const all = stmt.all.bind(stmt);
+      stmt.all = ((...args: unknown[]) => {
+        const out = all(...args) as { entry_id?: string }[];
+        rows.push(...(out.filter((r) => r.entry_id) as { entry_id: string }[]));
+        return out;
+      }) as typeof stmt.all;
+      return stmt;
+    }) as typeof db.prepare);
+    fn();
+    spy.mockRestore();
+    return rows;
+  }
+
+  it("an entry, skill or journal day path loads no unrelated entry, and a folder loads no body (FS-1, FS-2)", () => {
+    const f = setup();
+    const note = f.write({ kind: "note", title: "Wanted" });
+    f.write({ kind: "note", title: "Other" });
+    const skill = f.write({ kind: "skill", title: "wanted-skill", body: skillBody("wanted-skill") });
+    f.write({ kind: "skill", title: "other-skill", body: skillBody("other-skill") });
+    vi.setSystemTime(noon(2026, 10, 10));
+    f.write({ kind: "journal", title: "Older", significance: "routine" });
+    vi.setSystemTime(noon(2026, 10, 18));
+    const day = f.write({ kind: "journal", title: "Wanted day", significance: "routine" });
+    for (const { id } of [note, skill, day]) {
+      const { path } = get(f.codex, id).entries[0]!;
+      const file = path.split("#")[0]!;
+      expect(rowsRead(f.db, () => get(f.codex, file)).map((r) => r.entry_id), path).toEqual([id]);
+    }
+    for (const folder of ["skills/", "journal/", "journal/2026/10/"]) {
+      const rows = rowsRead(f.db, () => get(f.codex, `ctxd://notes/${folder}`));
+      expect(rows, folder).toHaveLength(2);
+      expect(rows.map((r) => r.body ?? ""), folder).toEqual(["", ""]);
+    }
+  });
+});
+
 describe("shared slugs (FS-1, KM-17, #366)", () => {
   it("lists every entry that shares a path instead of picking one (FS-1, KM-17)", () => {
     const f = setup();
@@ -196,5 +276,19 @@ describe("shared slugs (FS-1, KM-17, #366)", () => {
     const result = get(f.codex, "ctxd://notes/notes/same-abc123.md");
     expect(result.entries).toEqual([]);
     expect(result.folders![0]!.children.map((c) => c.ref)).toEqual([`ctxd:notes/${a.id}`, `ctxd:notes/${b.id}`]);
+  });
+
+  it("lists matches of every status, for entries and journal fragments (FS-1, KM-17)", () => {
+    const f = setup();
+    for (const kind of ["note", "journal"]) {
+      const extra = kind === "journal" ? { significance: "routine" } : {};
+      const active = f.write({ kind, title: "Active", ...extra });
+      const retired = f.write({ kind, title: "Retired", ...extra });
+      f.db.prepare("UPDATE entries SET slug = 'same-abc123' WHERE entry_id IN (?, ?)").run(active.id, retired.id);
+      f.db.prepare("UPDATE entries SET status = 'superseded' WHERE entry_id = ?").run(retired.id);
+      const { path } = get(f.codex, active.id).entries[0]!;
+      const { children } = get(f.codex, path).folders![0]!;
+      expect(children.map((c) => [c.ref, c.status]), kind).toEqual([[`ctxd:notes/${active.id}`, "active"], [`ctxd:notes/${retired.id}`, "superseded"]]);
+    }
   });
 });
