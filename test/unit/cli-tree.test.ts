@@ -144,7 +144,7 @@ describe("ctxd tree and ls on an empty _me (#264)", () => {
   it("ctxd ls ctxd://_me on an empty _me lists the five canonical folders (FS-AC-1)", () => {
     expect(runLs(["ctxd://_me", "--data-dir", empty.dir])).toBe(0);
     expect(out).toEqual([
-      "ctxd://_me/  (_me)",
+      "ctxd://_me/  (_me: 0 entries)",
       "  ctxd://_me/preferences/  0 preference entries",
       "  ctxd://_me/conventions/  0 convention entries",
       "  ctxd://_me/lessons/  0 lesson entries",

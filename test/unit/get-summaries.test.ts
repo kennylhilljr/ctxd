@@ -113,6 +113,26 @@ describe("folder .abstract and .overview paths (FS-4, FS-2)", () => {
     expect(summaries(f.human, "ctxd://private-a/").abstract).toBe("private-a: 1 entries; note: 1");
   });
 
+  it("says an empty scope is empty, even when it holds only a hidden proposed skill (FS-4)", () => {
+    const f = setup();
+    expect(summaries(f.cursor, "ctxd://notes/").abstract).toBe("notes: 0 entries");
+    f.write({ kind: "skill", title: "hidden-draft", body: skillBody("hidden-draft") }, f.codexId);
+    expect(summaries(f.cursor, "ctxd://notes/").abstract).toBe("notes: 0 entries");
+  });
+
+  it("serves the skills folder's summaries, matching its listing (FS-4)", () => {
+    const f = setup();
+    expect(summaries(f.human, "ctxd://notes/skills/")).toEqual({ abstract: "0 skills", overview: "" });
+    f.write({ kind: "skill", title: "live-skill", summary: "does live things", body: skillBody("live-skill") });
+    f.write({ kind: "skill", title: "hidden-draft", summary: "drafted", body: skillBody("hidden-draft") }, f.codexId);
+    expect(summaries(f.cursor, "ctxd://notes/skills/")).toEqual({ abstract: "1 skills", overview: "live-skill: does live things" });
+    expect(summaries(f.codex, "ctxd://notes/skills/")).toEqual({
+      abstract: "2 skills",
+      overview: "hidden-draft: drafted (proposed)\nlive-skill: does live things",
+    });
+    expect(get(f.codex, "ctxd://notes/skills/").abstract).toBe("2 skills");
+  });
+
   it("keeps the counts when a long brief body is clipped (FS-4)", () => {
     const f = setup();
     f.write({ kind: "brief", title: "Brief", summary: "s".repeat(150), body: "word ".repeat(1500) });
@@ -125,7 +145,7 @@ describe("folder .abstract and .overview paths (FS-4, FS-2)", () => {
     const f = setup();
     const result = summaries(f.codex, "ctxd://");
     expect(result.abstract).toBe("2 readable scopes");
-    expect(result.overview.split("\n").sort()).toEqual(["notes: notes", "sample-app: An invented sample application"]);
+    expect(result.overview.split("\n").sort()).toEqual(["notes: 0 entries", "sample-app: An invented sample application"]);
   });
 
   it("serves a skill folder's description and frontmatter (FS-4)", () => {
@@ -193,7 +213,7 @@ describe("summaries never count or name what the caller cannot read (FS-4)", () 
     f.write({ scope: "private-a", kind: "decision", title: "Hidden decision" });
     const root = JSON.stringify([get(f.codex, "ctxd://"), summaries(f.codex, "ctxd://")]);
     for (const secret of ["private-a", "hidden", "Secret"]) expect(root).not.toContain(secret);
-    for (const form of [".abstract", ".overview", "decisions/.abstract", "journal/.overview", "skills/x/.abstract"]) {
+    for (const form of [".abstract", ".overview", "decisions/.abstract", "journal/.overview", "skills/.abstract", "skills/.overview", "skills/x/.abstract"]) {
       const answer = (scope: string) => {
         try {
           return get(f.codex, `ctxd://${scope}/${form}`);

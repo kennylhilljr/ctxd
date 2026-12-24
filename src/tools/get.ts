@@ -401,13 +401,7 @@ function resolvePath(
     const row = servedSkills(rowsOf("skill", "AND e.skill_name = ?", [parsed.name]))[0];
     if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
   } else if (parsed.type === "skills") {
-    const skills = servedSkills(rowsOf("skill", "", [], LISTING_COLUMNS));
-    folders.push({
-      path: `${root}skills/`,
-      abstract: `${skills.length} skills`,
-      overview: clipOverview(skills.map((r) => `${r.skill_name}: ${labeled(r)}`)),
-      children: skills.map((r) => child(`${root}skills/${r.skill_name}/SKILL.md`, r)),
-    });
+    folders.push(skillsFolder(ctx, scope));
   } else if (parsed.type === "journalDay") {
     const bySlug = parsed.slug === undefined ? "" : "AND e.slug = ?";
     const range = journalRange(parsed.year, parsed.month, parsed.day);
@@ -476,14 +470,14 @@ function kindCounts(ctx: RequestContext, scope: ReadableScope): { kind: Kind; n:
 }
 
 /**
- * A scope's one line: its description, else its brief's summary, else what it holds. An empty scope
- * with neither has only its name. The caller has checked access.
+ * A scope's one line: its description, else its brief's summary, else what it holds.
+ * The caller has checked access.
  */
 function scopeAbstract(ctx: RequestContext, scope: ReadableScope, counts: readonly { kind: Kind; n: number }[], brief: EntryRow | undefined): string {
   const { description } = ctx.db.prepare("SELECT description FROM scopes WHERE scope_id = ?").get(scope.row.scope_id) as { description: string };
   const held = counts.filter((c) => c.n > 0);
   const total = held.reduce((sum, c) => sum + c.n, 0);
-  const holds = total ? `${scope.row.name}: ${total} entries; ${held.map((c) => `${c.kind}: ${c.n}`).join(", ")}` : scope.row.name;
+  const holds = [`${scope.row.name}: ${total} entries`, held.map((c) => `${c.kind}: ${c.n}`).join(", ")].filter(Boolean).join("; ");
   return clipAbstract(description || (brief ? labeled(brief) : holds));
 }
 
@@ -508,7 +502,8 @@ function rootFolder(ctx: RequestContext, scopeByName: Map<string, ReadableScope>
   return {
     path: "ctxd://",
     abstract: `${lines.length} readable scopes`,
-    overview: clipOverview(lines.map((l) => `${l.name}: ${l.abstract}`)),
+    // A counting abstract already starts with the scope's name.
+    overview: clipOverview(lines.map((l) => (l.abstract.startsWith(`${l.name}: `) ? l.abstract : `${l.name}: ${l.abstract}`))),
     children: lines.map((l) => ({ path: `ctxd://${l.name}/`, summary: l.abstract })),
   };
 }
@@ -532,6 +527,18 @@ function journalListing(ctx: RequestContext, scope: ReadableScope, year?: string
   const rowsOf = scopeRows(ctx, scope.row.scope_id);
   const rows = year === undefined ? rowsOf("journal", "", [], LISTING_COLUMNS) : rowsOf("journal", JOURNAL_RANGE, journalRange(year, month), LISTING_COLUMNS);
   return journalFolder(ctx.db, `ctxd://${scope.row.name}/`, rows.filter(isListed), year, month);
+}
+
+/** The `skills/` folder: every listed skill the caller may see, by name. */
+function skillsFolder(ctx: RequestContext, scope: ReadableScope): FolderOut {
+  const path = `ctxd://${scope.row.name}/skills/`;
+  const skills = servedSkills(scopeRows(ctx, scope.row.scope_id)("skill", "", [], LISTING_COLUMNS));
+  return {
+    path,
+    abstract: `${skills.length} skills`,
+    overview: clipOverview(skills.map((r) => `${r.skill_name}: ${labeled(r)}`)),
+    children: skills.map((r) => ({ path: `${path}${r.skill_name}/SKILL.md`, ref: formatRef(scope.row.name, r.entry_id), kind: r.kind, summary: labeled(r), status: r.status })),
+  };
 }
 
 /** A `skills/<name>/` folder: the skill's description and SKILL.md frontmatter, or null when there is none to see. */
@@ -561,6 +568,8 @@ function summarized(ctx: RequestContext, scope: ReadableScope, of: Exclude<Folde
       return scopeFolder(ctx, scope);
     case "kind":
       return kindFolder(ctx, scope, of.folder, of.kind);
+    case "skills":
+      return skillsFolder(ctx, scope);
     case "skill":
       return skillFolder(ctx, scope, of.name);
     case "journal":

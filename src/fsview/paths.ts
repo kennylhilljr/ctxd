@@ -128,11 +128,12 @@ export function entryPath(e: EntryPathInput): string {
 
 export type SummaryFile = ".abstract" | ".overview";
 
-/** Where a folder summary belongs: the root, a scope, a kind folder, a skill folder or a journal folder. */
+/** Where a folder summary belongs: the root, a scope, a kind folder, the skills folder, a skill folder or a journal folder. */
 export type FolderRef =
   | { at: "root" }
   | { at: "scope"; scope: string }
   | { at: "kind"; scope: string; folder: string; kind: Kind }
+  | { at: "skills"; scope: string }
   | { at: "skill"; scope: string; name: string }
   | { at: "journal"; scope: string; year?: string; month?: string };
 
@@ -206,7 +207,10 @@ function parseSegments(path: string, seg: string[]): ParsedPath {
 
   if (a === "skills") {
     if (b === undefined) return { type: "skills", scope };
-    if (isSummary(b)) throw invalid(path, "the skills folder has no summary files");
+    if (isSummary(b)) {
+      end(3);
+      return { type: "summary", of: { at: "skills", scope }, file: b };
+    }
     if (!isValidSkillName(b)) throw invalid(path, "bad skill name");
     if (c === undefined) return { type: "skill", scope, name: b, file: false };
     end(4);
