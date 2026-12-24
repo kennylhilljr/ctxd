@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: context_get serves brief, skills and journal paths, and hides unreadable scopes ([#366](https://github.com/kennylhilljr/ctxd/issues/366))
+
+`brief.md`, `skills/`, the journal folder with its year and month levels, and journal day files returned nothing; they now resolve. A path into a scope the caller cannot read now returns `NOT_FOUND`, the same as a scope that does not exist, instead of an empty result, and the denial is still recorded. In a batch where another id resolved, the unresolved path is left out instead. `brief.md` always returns the assembled brief, together with the scope's stored brief entry when there is one and `max_tokens` has room for both; otherwise the stored entry is listed by its reference. Folder results are now shortened, then left out, to fit `max_tokens`. A path shared by several entries lists them all, whatever their status. `ctxd read`, `ls` and `tree` show every entry of a journal day file and no longer cut results at 8,000 tokens.
+
 ### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
 
 A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether anything in it was cut or shortened, so `ctxd stats` counts it; the `metering` flag turns this off.

@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { resolveDataDir, resolveHumanRequestContext } from "./common.js";
+import { resolveDataDir, resolveHumanRequestContext, NO_TOKEN_LIMIT } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { contextGet } from "../tools/get.js";
 import { CtxdError } from "../core/errors.js";
@@ -14,7 +14,7 @@ interface GetResult {
 
 export function printLs(db: Database.Database, path: string): number {
   const ctx = resolveHumanRequestContext(db);
-  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
+  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: NO_TOKEN_LIMIT }) as GetResult;
 
   if (result.folders?.length) {
     const folder = result.folders[0]!;
@@ -23,8 +23,7 @@ export function printLs(db: Database.Database, path: string): number {
     return 0;
   }
   if (result.entries.length) {
-    const e = result.entries[0]!;
-    console.log(`${e.path}  (${e.kind})  ${e.summary}`);
+    for (const e of result.entries) console.log(`${e.path}  (${e.kind})  ${e.summary}`);
     return 0;
   }
   throw new CtxdError("NOT_FOUND", `Nothing found at ${path}`);

@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { resolveDataDir, resolveHumanRequestContext } from "./common.js";
+import { resolveDataDir, resolveHumanRequestContext, NO_TOKEN_LIMIT } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { contextGet } from "../tools/get.js";
 import { CtxdError } from "../core/errors.js";
@@ -19,24 +19,28 @@ export function formatSupersededBy(value: string | { ref: string; restricted: tr
 
 export function printRead(db: Database.Database, path: string): number {
   const ctx = resolveHumanRequestContext(db);
-  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
+  const result = contextGet(ctx, { ids: [path], related: false, max_tokens: NO_TOKEN_LIMIT }) as GetResult;
 
   if (result.entries.length) {
-    const e = result.entries[0]!;
-    console.log(`${e.path}  (${e.kind}, ${e.status})`);
-    console.log(`Title: ${e.title}`);
-    if (e.superseded_by) console.log(`Superseded by: ${formatSupersededBy(e.superseded_by)}`);
-    console.log("");
-    console.log(e.body);
-    return 0;
+    // A journal day file holds several entries.
+    result.entries.forEach((e, i) => {
+      if (i > 0) console.log("");
+      console.log(`${e.path}  (${e.kind}, ${e.status})`);
+      console.log(`Title: ${e.title}`);
+      if (e.superseded_by) console.log(`Superseded by: ${formatSupersededBy(e.superseded_by)}`);
+      console.log("");
+      console.log(e.body);
+    });
   }
   if (result.folders?.length) {
+    // brief.md returns its stored entry and the assembled brief: print both.
+    if (result.entries.length) console.log("");
     const folder = result.folders[0]!;
     console.log(`${folder.path}  (${folder.abstract})`);
     console.log("");
     console.log(folder.overview);
-    return 0;
   }
+  if (result.entries.length || result.folders?.length) return 0;
   throw new CtxdError("NOT_FOUND", `Nothing found at ${path}`);
 }
 

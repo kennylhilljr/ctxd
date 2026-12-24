@@ -5,6 +5,9 @@ import { sealedPoolsForEntry, sealedPoolsForSkill } from "../sealed/lookup.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
 import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
+import { assembleBrief } from "../brief/assemble.js";
+import { cutToFit } from "../brief/budget.js";
+import { localDate, zonedTime } from "../core/dates.js";
 import type { Kind, ScopeKind } from "../core/kinds.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { estimateTokens } from "../core/tokens.js";
@@ -46,6 +49,8 @@ export interface GetInput {
 
 type EntryOut = Record<string, unknown>;
 type FolderOut = { path: string; abstract: string; overview: string; children: { path: string; ref?: string; kind?: string; summary: string; status?: string }[] };
+/** What one brief.md path added: the assembled brief, and the stored entry when there is exactly one. */
+type BriefOut = { folder: FolderOut; stored?: EntryOut };
 
 export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   const { db } = ctx;
@@ -98,6 +103,8 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
 
   const entries: EntryOut[] = [];
   const folders: FolderOut[] = [];
+  const briefs: BriefOut[] = [];
+  let pathNotFound = false;
 
   for (const id of input.ids) {
     if (id.startsWith("skill:")) {
@@ -115,7 +122,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       } catch (err) {
         throw err instanceof CtxdError ? err : new CtxdError("VALIDATION", "Invalid ctxd:// path", {}, "ids");
       }
-      resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders);
+      if (!resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders, briefs, input.max_tokens)) pathNotFound = true;
       continue;
     }
     const ref = parseRef(id);
@@ -130,6 +137,11 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     const s = scopeById.get(row.scope_id)!;
     entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
   }
+
+  // LLD data model 4.2: a path into an unreadable scope answers exactly like one into a scope that
+  // does not exist. The message is constant so the two cannot be told apart. A batch that resolved
+  // something else still returns it, as unreadable ids do.
+  if (pathNotFound && !entries.length && !folders.length) throw new CtxdError("NOT_FOUND", "Path not found", {}, "ids");
 
   for (const e of entries) {
     if (e.status !== "superseded" || typeof e.id !== "string") continue;
@@ -182,9 +194,33 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   }
 
   let truncated = false;
-  if (estimateTokens(JSON.stringify({ entries, folders })) > input.max_tokens) {
+  let hint = "Fetch fewer ids, or use context_search to find what you need first.";
+  const response = () => ({ entries, ...(folders.length ? { folders } : {}), truncated, ...(truncated ? { hint } : {}) });
+  /** Characters of the whole serialized response past the budget; zero or less when it fits. */
+  const excess = (): number => JSON.stringify(response()).length - input.max_tokens * 4;
+  if (excess() > 0) {
     truncated = true;
-    while (entries.length > 1 && estimateTokens(JSON.stringify({ entries, folders })) > input.max_tokens) entries.pop();
+    // An assembled brief outranks its stored entry, whose reference stays in the folder's children.
+    for (const { stored } of briefs) {
+      if (!stored || excess() <= 0) continue;
+      entries.splice(entries.indexOf(stored), 1);
+      hint = "Fetch a stored brief by its ref in children, on its own or with a higher max_tokens.";
+    }
+    // Without a brief, the first entry is always returned, however large.
+    while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
+    // Still over: shorten folders, then leave them out, last one first and briefs after the others.
+    // The first brief is never left out, only shortened.
+    if (excess() > 0 && folders.length) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
+    const first = briefs[0]?.folder;
+    const byBrief = new Set(briefs.map((b) => b.folder));
+    for (const folder of [...folders.filter((f) => byBrief.has(f)), ...folders.filter((f) => !byBrief.has(f))].reverse()) {
+      if (excess() <= 0) break;
+      // A brief's text matters most; elsewhere the children do, and the overview only repeats them.
+      if (byBrief.has(folder)) dropChildren(folder, excess(), 1);
+      while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
+      if (folder === first || !byBrief.has(folder)) dropChildren(folder, excess(), 0);
+      if (folder !== first && excess() > 0) folders.splice(folders.indexOf(folder), 1);
+    }
   }
 
   // Bump read_stats only for entries actually returned, not ones truncation dropped.
@@ -192,12 +228,12 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     if (e.id) bumpRead(db, e.id as string);
   }
 
-  return {
-    entries,
-    ...(folders.length ? { folders } : {}),
-    truncated,
-    ...(truncated ? { hint: "Fetch fewer ids, or use context_search to find what you need first." } : {}),
-  };
+  return response();
+}
+
+/** Drop a folder's last children until `over` characters are gone or `keep` are left. */
+function dropChildren(folder: FolderOut, over: number, keep: number): void {
+  while (over > 0 && folder.children.length > keep) over -= JSON.stringify(folder.children.pop()).length;
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */
@@ -298,7 +334,9 @@ function resolvePath(
   readOrDeny: (scopeId: string) => boolean,
   entries: EntryOut[],
   folders: FolderOut[],
-): void {
+  briefs: BriefOut[],
+  maxTokens: number,
+): boolean {
   const { db } = ctx;
   const visible = (r: EntryRow): boolean => !isHiddenProposedSkill(ctx, r);
   if (parsed.type === "root") {
@@ -309,16 +347,37 @@ function resolvePath(
       overview: readableScopes.map((s) => s.row.name).join("\n"),
       children: readableScopes.map((s) => ({ path: `ctxd://${s.row.name}/`, summary: s.row.name })),
     });
-    return;
+    return true;
   }
   // Any path inside a scope the client cannot read is a denied read (PA-AC-1), including path
-  // types resolved below or not yet resolved at all (brief.md, skills/, journal, summaries).
+  // types not resolved below (summary files).
   const target = parsed.type === "summary" ? (parsed.of.at === "root" ? undefined : parsed.of.scope) : parsed.scope;
-  const targetScope = target === undefined ? undefined : scopeByName.get(target);
-  if (targetScope && !readOrDeny(targetScope.row.scope_id)) return;
+  if (target === undefined) return true; // the root's own summary files
+  const scope = scopeByName.get(target);
+  if (!scope || !readOrDeny(scope.row.scope_id)) return false;
+  const root = `ctxd://${scope.row.name}/`;
+  /** Rows of one kind the caller may see, oldest first, narrowed in SQL by `where`; listings skip the bodies. */
+  const rowsOf = (kind: Kind, where = "", params: readonly string[] = [], columns = entryColumns("e")): EntryRow[] =>
+    (db.prepare(`SELECT ${columns} FROM entries e WHERE e.scope_id = ? AND e.kind = ? ${where} ORDER BY e.created_hlc, e.entry_id`).all(scope.row.scope_id, kind, ...params) as EntryRow[]).filter(visible);
+  const child = (path: string, r: EntryRow): FolderOut["children"][number] => ({
+    path,
+    ref: formatRef(scope.row.name, r.entry_id),
+    kind: r.kind,
+    summary: r.summary,
+    status: r.status,
+  });
+  /** A file path: its entry, or, when several match, a listing of all of them (LLD 4.2 "Collisions"). */
+  const file = (path: string, rows: EntryRow[]): void => {
+    if (rows.length === 1) entries.push(toEntryOut(db, rows[0]!, scope.row.name, scope.info.kind));
+    else if (rows.length > 1)
+      folders.push({
+        path,
+        abstract: `${rows.length} entries share this path`,
+        overview: clipOverview(rows.map((r) => r.summary)),
+        children: rows.map((r) => child(path, r)),
+      });
+  };
   if (parsed.type === "scope" || parsed.type === "folder") {
-    const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return; // unreadable -> resolves to nothing
     if (parsed.type === "scope") {
       // Another agent's proposed skill does not count toward the listing (SK-AC-3).
       const queried = db
@@ -341,7 +400,7 @@ function resolvePath(
         overview: counts.map((c) => `${c.kind}: ${c.n}`).join("\n"),
         children: counts.map((c) => ({ path: childFolderPath(parsed.scope, c.kind, scope.info.kind), summary: `${c.n} ${c.kind} entries` })),
       });
-      return;
+      return true;
     }
     const kindRows = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.status IN ('active','proposed')`)
@@ -361,26 +420,126 @@ function resolvePath(
         status: r.status,
       })),
     });
-    return;
+    return true;
   }
   if (parsed.type === "entry") {
-    const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return;
-    const row = db
-      .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.slug = ?`)
-      .get(scope.row.scope_id, parsed.kind, parsed.slug) as EntryRow | undefined;
-    if (row && visible(row)) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
-    return;
+    file(`${root}${parsed.folder}/${parsed.slug}.md`, rowsOf(parsed.kind, "AND e.slug = ?", [parsed.slug]));
+  } else if (parsed.type === "brief") {
+    // The brief entry in force; a proposed one stands in only while there is none (LLD 4.2, KM-17).
+    const rows = rowsOf("brief");
+    const current = rows.filter((r) => r.status === "active" || r.status === "flagged");
+    const stored = current.length ? current : rows.filter((r) => r.status === "proposed");
+    const entry = stored.length === 1 ? toEntryOut(db, stored[0]!, scope.row.name, scope.info.kind) : undefined;
+    if (entry) entries.push(entry);
+    // The assembled brief always comes with it, sized by what is left of the budget; contextGet
+    // makes the whole response fit.
+    const left = maxTokens - estimateTokens(JSON.stringify({ entries, folders }));
+    const { brief, notices } = assembleBrief(ctx, { scope: scope.row.name, size: left >= 3000 ? "normal" : "micro" }) as { brief: string; notices: string[] };
+    const overview = [notices.join(" "), brief].filter(Boolean).join("\n\n");
+    const path = `${root}brief.md`;
+    if (overview || stored.length) {
+      const folder = { path, abstract: `Assembled brief for ${scope.row.name}`, overview, children: stored.map((r) => child(path, r)) };
+      folders.push(folder);
+      briefs.push({ folder, stored: entry });
+    }
+  } else if (parsed.type === "skill" || parsed.type === "skills") {
+    // A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3).
+    const byName = new Map<string, EntryRow>();
+    const skillRows = parsed.type === "skill" ? rowsOf("skill", "AND e.skill_name = ?", [parsed.name]) : rowsOf("skill", "", [], LISTING_COLUMNS);
+    for (const r of skillRows.filter(isListed)) {
+      const held = byName.get(r.skill_name!);
+      if (!held || (held.status !== "active" && r.status === "active")) byName.set(r.skill_name!, r);
+    }
+    if (parsed.type === "skill") {
+      const row = byName.get(parsed.name);
+      if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
+    } else {
+      const skills = [...byName.values()].sort((a, b) => (a.skill_name! < b.skill_name! ? -1 : 1));
+      folders.push({
+        path: `${root}skills/`,
+        abstract: `${skills.length} skills`,
+        overview: clipOverview(skills.map((r) => `${r.skill_name}: ${r.summary}`)),
+        children: skills.map((r) => child(`${root}skills/${r.skill_name}/SKILL.md`, r)),
+      });
+    }
+  } else if (parsed.type === "journalDay") {
+    const bySlug = parsed.slug === undefined ? "" : "AND e.slug = ?";
+    const range = journalRange(parsed.year, parsed.month, parsed.day);
+    const onDay = rowsOf("journal", `${JOURNAL_RANGE} ${bySlug}`, parsed.slug === undefined ? range : [...range, parsed.slug]).filter((r) => {
+      const d = localDate(hlcToMs(r.created_hlc));
+      return d.year === parsed.year && d.month === parsed.month && d.day === parsed.day;
+    });
+    const path = `${root}journal/${parsed.year}/${parsed.month}/${parsed.day}.md`;
+    if (parsed.slug !== undefined) file(`${path}#${parsed.slug}`, onDay);
+    else for (const r of onDay.filter(isListed)) entries.push(toEntryOut(db, r, scope.row.name, scope.info.kind));
+  } else if (parsed.type === "journal") {
+    const rows = parsed.year === undefined ? rowsOf("journal", "", [], LISTING_COLUMNS) : rowsOf("journal", JOURNAL_RANGE, journalRange(parsed.year, parsed.month), LISTING_COLUMNS);
+    folders.push(journalFolder(db, root, rows.filter(isListed), parsed.year, parsed.month));
   }
-  if (parsed.type === "skill") {
-    const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return;
-    const row = db
-      .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.skill_name = ? AND e.status = 'active'`)
-      .get(scope.row.scope_id, parsed.name) as EntryRow | undefined;
-    if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
-    return;
-  }
-  // Journal-folder and bare skills/ listings are deferred: M1 slice 5 covers root, scope,
-  // kind-folder and entry/skill resolution; journal day-buckets land with M2's journal surface.
+  return true; // summary files inside a readable scope are not served yet
+}
+
+/** entryColumns without the body text, for listings that show only summaries. */
+const LISTING_COLUMNS = entryColumns("e").replace("e.body", "'' AS body");
+
+const JOURNAL_RANGE = "AND e.created_hlc >= ? AND e.created_hlc < ?";
+
+/**
+ * HLC bounds of a local year, month or day, for JOURNAL_RANGE. An hlc starts with its physical time
+ * as 13 hex digits, so string order is time order. Padded by two hours in case a clock change falls
+ * at midnight; callers still filter by exact local date.
+ */
+function journalRange(year: string, month?: string, day?: string): [string, string] {
+  const [y, m, d] = [Number(year), Number(month ?? 1), Number(day ?? 1)];
+  const pad = 2 * 3_600_000;
+  const from = zonedTime(y, m, d) - pad;
+  const to = zonedTime(month === undefined ? y + 1 : y, month !== undefined && day === undefined ? m + 1 : m, day === undefined ? d : d + 1) + pad;
+  const bound = (ms: number): string => Math.max(0, ms).toString(16).padStart(13, "0");
+  return [bound(from), bound(to)];
+}
+
+/** Entries a listing shows (LLD data model 4.2). */
+function isListed(r: EntryRow): boolean {
+  return !r.purged_at && (r.status === "active" || r.status === "proposed" || r.status === "flagged");
+}
+
+/** LLD 4.2: an `.overview` is at most about 4,000 characters. */
+function clipOverview(lines: readonly string[]): string {
+  const text = lines.join("\n");
+  return text.length > 4000 ? `${text.slice(0, 3999)}…` : text;
+}
+
+/** `journal/`, `journal/<y>/` or `journal/<y>/<m>/`: the next level down, with counts by significance. */
+function journalFolder(db: Database.Database, root: string, rows: EntryRow[], year?: string, month?: string): FolderOut {
+  const dated = rows
+    .map((r) => ({ r, d: localDate(hlcToMs(r.created_hlc)) }))
+    .filter(({ d }) => (year === undefined || d.year === year) && (month === undefined || d.month === month));
+  const group = (key: (d: (typeof dated)[number]["d"]) => string): [string, EntryRow[]][] => {
+    const out = new Map<string, EntryRow[]>();
+    for (const { r, d } of dated) {
+      const bucket = out.get(key(d));
+      if (bucket) bucket.push(r);
+      else out.set(key(d), [r]);
+    }
+    return [...out].sort(([a], [b]) => (a < b ? -1 : 1));
+  };
+  const counts = (list: readonly EntryRow[]): string => {
+    const by = new Map<string, number>();
+    for (const r of list) by.set(r.significance ?? "routine", (by.get(r.significance ?? "routine") ?? 0) + 1);
+    return [`${list.length} entries`, [...by].sort().map(([s, n]) => `${s}: ${n}`).join(", ")].filter(Boolean).join("; ");
+  };
+  const path = `${root}journal/${year === undefined ? "" : `${year}/`}${month === undefined ? "" : `${month}/`}`;
+  const children = group((d) => (year === undefined ? d.year : month === undefined ? d.month : d.day)).map(([part, list]) => ({
+    path: `${path}${part}${month === undefined ? "/" : ".md"}`,
+    summary: counts(list),
+  }));
+  const now = Date.now();
+  // Newest day first, so the clip drops the oldest.
+  const days = group((d) => `${d.year}-${d.month}-${d.day}`)
+    .reverse()
+    .map(([day, list]) => {
+      const top = list.map((r) => ({ r, imp: entryImportance(db, r, now) })).sort((a, b) => b.imp - a.imp)[0]!.r;
+      return `${day}: ${counts(list)}; top: ${top.summary}`;
+    });
+  return { path, abstract: counts(dated.map(({ r }) => r)).slice(0, 200), overview: clipOverview(days), children };
 }
