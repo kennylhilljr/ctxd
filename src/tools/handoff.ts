@@ -3,7 +3,7 @@ import { loadAccessSnapshot } from "../store/snapshot.js";
 import { writeEntry, type WriteContext } from "../store/write.js";
 import { CtxdError } from "../core/errors.js";
 import { formatRef } from "../model/refs.js";
-import { clientInfoOf, clientName, entryColumns, hlcToMs, loadScopeInfos, type EntryRow } from "./support.js";
+import { clientInfoOf, clientName, entryColumns, hlcToMs, loadScopeInfos, provenanceLine, type EntryRow } from "./support.js";
 import type { RequestContext } from "../server/context.js";
 
 /**
@@ -67,6 +67,7 @@ function latestHandoffs(ctx: RequestContext, scopeName: string): unknown {
   const picked = [...perClient.values()].slice(0, 3);
   return {
     handoffs: picked.map((r) => ({
+      provenance: provenanceLine(db, formatRef(scope.row.name, r.entry_id), r),
       ref: formatRef(scope.row.name, r.entry_id),
       by: clientName(db, r.updated_by),
       summary: r.summary,

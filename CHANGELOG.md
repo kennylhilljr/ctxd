@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
+
+`context_search` accepted `max_tokens` but never applied it. It now returns the best-ranked results whose whole response, provenance lines included, fits the budget (default 1,000 estimated tokens), and sets `truncated` with a `hint` naming a narrower search when it cuts any. A budget too small for the first result returns none. Each search result and each `context_handoff` `latest` item has a new `provenance` field. R7 prompt hints still show up to 3 titles.
+
 ### Fix: R7 prompt hints ignore common words ([#331](https://github.com/kennylhilljr/ctxd/issues/331))
 
 R7 searched for every prompt word, so words like "the" matched unrelated entries and could fill the 8-word cap before the words that matter. It now drops a short, fixed English stop-word list first, without regard to case. A prompt made only of such words gives no hint and runs no search. `context_search` is unchanged.

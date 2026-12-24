@@ -180,7 +180,8 @@ export async function promptSearchHandler(ctx: HookContext): Promise<HookResult>
   const query = typeof promptField === "string" ? promptWords(promptField) : null;
   if (!query) return undefined;
   try {
-    const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 200, include_proposed: false, anyWord: true });
+    // The hint prints only refs and titles, so max_tokens is the schema maximum: a smaller budget, measured on full results, would drop titles.
+    const result = await runSearch(requestContextOf(ctx), { scope: ctx.scope, query, limit: 3, max_tokens: 4000, include_proposed: false, anyWord: true });
     if (result.results.length === 0) return undefined;
     // lockWaitMs 0, as at SessionStart: the hint is on the prompt's critical path, the card is not.
     if (isFlagOn(ctx.flags, "hooks.sources_card")) await recordSources(ctx.dataDir, ctx.sessionRef, kindsForRefs(ctx.db, result.results.map((r) => r.ref)), Date.now(), 0);
