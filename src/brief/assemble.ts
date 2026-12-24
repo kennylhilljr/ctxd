@@ -5,7 +5,7 @@ import { recordAccessDenied } from "../store/rejections.js";
 import { isFlagOn } from "../config/flags.js";
 import { CtxdError } from "../core/errors.js";
 import { nowIso } from "../core/time.js";
-import { syncFreshness } from "../sync/freshness.js";
+import { peerLastSyncs, syncFreshness } from "../sync/freshness.js";
 import { parseSkill, catalogLine, buildCatalog } from "../skills/skillmd.js";
 import { formatRef } from "../model/refs.js";
 import { intentOverlaps, type OverlapPair } from "../claims/intent.js";
@@ -104,24 +104,33 @@ export function recordBriefed(db: Database.Database, sections: readonly BriefSec
  * open signals are never dropped; if they alone are over, `brief` is cut, marker included.
  */
 export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
-  const { notices, sections, ...header } = assembleBriefParts(ctx, input);
+  return fitBrief(ctx, input).result;
+}
+
+/** assembleBrief plus whether anything in `brief` was cut, for metering hook briefs (BS-20); its separate `notices` do not count. */
+export function fitBrief(ctx: RequestContext, input: BriefInput): { result: { brief: string } & Record<string, unknown>; truncated: boolean } {
+  const { notices, sections, truncated, noticesTruncated: _, ...header } = assembleBriefParts(ctx, input);
   const budget = BASE_CHARS[input.size];
   const kept = dropSectionsToFit(notices, sections, budget);
   recordBriefed(ctx.db, kept);
   const noticeText = notices.join(" ");
   const room = budget - (noticeText ? noticeText.length + 2 : 0);
-  return { ...header, brief: cutToFit(kept.map((s) => s.text).join("\n\n"), Math.max(0, room)), notices };
+  const body = kept.map((s) => s.text).join("\n\n");
+  const brief = cutToFit(body, Math.max(0, room));
+  return { result: { ...header, brief, notices }, truncated: truncated || kept.length < sections.length || brief !== body };
 }
 
 /**
  * The brief with its body still split into prioritized sections, so a caller with a hard
  * character cap (the SessionStart hook, SPEC 11.1) can drop whole sections instead of cutting text.
- * Records nothing: the caller passes the sections it keeps to `recordBriefed`.
+ * Records nothing: the caller passes the sections it keeps to `recordBriefed`. `truncated` says
+ * whether anything in the sections is already shortened or left out, which their text alone does not
+ * tell the caller; `noticesTruncated` says the same of the notices, which not every caller injects.
  */
 export function assembleBriefParts(
   ctx: RequestContext,
   input: BriefInput,
-): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; sections: BriefSection[] } {
+): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; sections: BriefSection[]; truncated: boolean; noticesTruncated: boolean } {
   const { db } = ctx;
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
@@ -155,9 +164,17 @@ export function assembleBriefParts(
     briefed = [];
   };
 
+  let truncated = false;
+  const fitSection = (lines: readonly string[], maxChars: number, moreHint?: string): ReturnType<typeof fitLines> => {
+    const fit = fitLines(lines, maxChars, moreHint);
+    if (fit.shown < lines.length) truncated = true;
+    return fit;
+  };
+
   // 2. Notices (section 1, the header, is the scope/as_of/node/sync/session fields returned
   // alongside `brief`, per SPEC v6 8.2's context_brief output shape -- not text in the body).
   const notices: string[] = [];
+  const inNotices = new Shortener();
   const proposedCount = (
     db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'proposed'`).get(
       ...workingIds,
@@ -202,14 +219,23 @@ export function assembleBriefParts(
     .filter((o) => o.pairs.length > 0);
   for (const o of liveOverlaps.slice(0, 3)) {
     notices.push(
-      `Overlapping claims: ${clip(clientName(db, o.holder_a))}'s "${clip(o.title_a)}" and ${clip(clientName(db, o.holder_b))}'s "${clip(o.title_b)}" both intend to write ${formatOverlapPairs(o.pairs)} (policy ${o.policy}).`,
+      `Overlapping claims: ${inNotices.clip(clientName(db, o.holder_a))}'s "${inNotices.clip(o.title_a)}" and ${inNotices.clip(clientName(db, o.holder_b))}'s "${inNotices.clip(o.title_b)}" both intend to write ${inNotices.overlapPairs(o.pairs)} (policy ${o.policy}).`,
     );
   }
-  if (liveOverlaps.length > 3) notices.push(`Overlapping claims: ${liveOverlaps.length - 3} more overlapping pairs not shown.`);
+  if (liveOverlaps.length > 3) {
+    inNotices.cut = true;
+    notices.push(`Overlapping claims: ${liveOverlaps.length - 3} more overlapping pairs not shown.`);
+  }
   // Sync freshness (M3 slice 7): same "no successful sync in 10 minutes" rule the tentative-claim
   // check uses (Spec 7.4, src/sync/freshness.ts), surfaced here as SPEC 11.1's "stale sync warning".
   const freshness = syncFreshness(db);
   if (freshness.stale) notices.push("No successful sync in over 10 minutes; this brief may be missing recent changes from other machines.");
+  // RP-7: one fresh peer must not hide a stale one, so name each peer's own last sync.
+  const inPeers = new Shortener();
+  const peerLine = isFlagOn(ctx.flags, "sync") ? peerSyncLine(peerLastSyncs(db), inPeers) : null;
+  // A protected section, not a notice: it is information, not a warning, and is never dropped.
+  if (peerLine) push(2, peerLine);
+  if (inPeers.cut) truncated = true;
 
   // 3. Open signals (SPEC 11.4)
   const openSignals = db
@@ -235,6 +261,7 @@ export function assembleBriefParts(
       return `${label} (${ageDays(hlcToMs(s.opened_hlc), now)}): ${s.summary}, ${ref}`;
     });
     const rest = openSignals.length - shown.length;
+    if (rest > 0) truncated = true;
     shownSignals.forEach((s) => touchBriefed(s.entry_id));
     push(3, ["Open signals:", ...shown, ...(rest > 0 ? [`(+${rest} more)`] : [])].join("\n"));
   }
@@ -249,7 +276,7 @@ export function assembleBriefParts(
       .all(named.row.scope_id) as EntryRow[];
     if (rows.length) {
       const lines = rows.map((r) => `- ${r.summary}${r.status === "proposed" ? " (proposed)" : ""}`);
-      const fit = fitLines(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`);
+      const fit = fitSection(lines, cap(base, micro ? 30 : 15), `ctxd://${input.scope}/status/`);
       rows.slice(0, fit.shown).forEach((r) => touchBriefed(r.entry_id));
       push(4, ["Latest status:", ...fit.lines].join("\n"));
     }
@@ -269,8 +296,9 @@ export function assembleBriefParts(
     const picked = [...perClient.values()].slice(0, take);
     if (picked.length) {
       const items = picked.map((r) => ({ head: `- ${clientName(db, r.updated_by)}: ${r.summary}`, body: r.body }));
-      const { lines, shown } = fitHandoffs(items, cap(base, micro ? 40 : 20), `ctxd://${input.scope}/handoffs/`);
+      const { lines, shown, cut } = fitHandoffs(items, cap(base, micro ? 40 : 20), `ctxd://${input.scope}/handoffs/`);
       picked.slice(0, shown).forEach((r) => touchBriefed(r.entry_id));
+      if (cut) truncated = true;
       if (shown > 0) push(5, ["Latest handoff:", ...lines].join("\n"));
     }
   }
@@ -283,7 +311,9 @@ export function assembleBriefParts(
     if (row) {
       touchBriefed(row.entry_id);
       const text = `Pinned brief: ${row.title}\n${row.body}`;
-      push(6, trimSection(text, cap(base, 20)));
+      const trimmed = trimSection(text, cap(base, 20));
+      if (trimmed !== text) truncated = true;
+      push(6, trimmed);
     }
   }
 
@@ -308,17 +338,20 @@ export function assembleBriefParts(
     // write intent survive in its smaller budget.
     const claimLineMax = Math.floor((cap(base, 10) - 2) / 2);
     const n = micro ? 20 : CLIP_CHARS;
+    const inClaims = new Shortener();
     const claimLine = (c: (typeof claims)[number]): string => {
       // A suspended claim takes no part in overlaps (SPEC 7.6.2).
       const rows = c.suspended_at === null ? (overlapsOf.all(c.task_id, ...workingIds) as { title: string; holder: string; paths: string | null }[]) : [];
-      const overlaps = rows
-        .filter((o) => currentOverlap(c.paths, o.paths).length > 0)
-        .map((o) => `"${clip(o.title, n / 2)}" (${clip(clientName(db, o.holder), n / 2)})`);
-      const tail = `${!overlaps.length ? "" : micro ? `; overlaps ${overlaps.length}` : `; overlaps ${firstThree(overlaps)}`})`;
-      const head = `- claimed by ${clip(clientName(db, c.holder), n)}: ${clip(c.title, n)} (${ageDays(hlcToMs(c.claim_hlc), now)}, writes: ${writeIntent(c.paths, n)}`;
+      const live = rows.filter((o) => currentOverlap(c.paths, o.paths).length > 0);
+      // Micro shows only the count, so the other claims' titles are clipped (and counted as cut) only when shown.
+      const overlapList = (): string => inClaims.firstThree(live.map((o) => `"${inClaims.clip(o.title, n / 2)}" (${inClaims.clip(clientName(db, o.holder), n / 2)})`));
+      const tail = `${!live.length ? "" : `; overlaps ${micro ? live.length : overlapList()}`})`;
+      const head = `- claimed by ${inClaims.clip(clientName(db, c.holder), n)}: ${inClaims.clip(c.title, n)} (${ageDays(hlcToMs(c.claim_hlc), now)}, writes: ${inClaims.writeIntent(c.paths, n)}`;
       // Cut the head, never the overlap tail: CL-10 needs every claim line to show its overlaps.
       const room = claimLineMax - tail.length;
-      return head.length > room ? `${head.slice(0, room - 1)}…${tail}` : `${head}${tail}`;
+      if (head.length <= room) return `${head}${tail}`;
+      inClaims.cut = true;
+      return `${head.slice(0, room - 1)}…${tail}`;
     };
     const tasks = db
       .prepare(
@@ -330,8 +363,9 @@ export function assembleBriefParts(
       ...claims.map(claimLine),
       ...tasks.map((t) => (micro ? `- ${t.title}` : `- ${t.summary}`)),
     ];
+    if (inClaims.cut) truncated = true;
     if (lines.length) {
-      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`);
+      const fit = fitSection(lines, cap(base, 10), `ctxd://${input.scope}/tasks/`);
       // Claim lines (each showing its task's title) come first, then task lines; only the lines
       // that survived the cut count. A task both claimed and ready is counted once by recordBriefed.
       claims.slice(0, fit.shown).forEach((c) => touchBriefed(c.task_id));
@@ -348,7 +382,7 @@ export function assembleBriefParts(
     const ranked = byImportanceReviewLast(db, rows, now, importanceOn);
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
-      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`);
+      const fit = fitSection(lines, cap(base, 10), `ctxd://${input.scope}/conventions/`);
       ranked.slice(0, fit.shown).forEach(({ row }) => touchBriefed(row.entry_id));
       push(8, ["Active conventions:", ...fit.lines].join("\n"));
     }
@@ -366,7 +400,7 @@ export function assembleBriefParts(
     const picked = rows.slice(0, 5);
     if (picked.length) {
       const lines = picked.map((r) => `- ${r.title}: ${r.summary}`);
-      const fit = fitLines(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`);
+      const fit = fitSection(lines, cap(base, 10), `ctxd://${input.scope}/decisions/`);
       picked.slice(0, fit.shown).forEach((r) => touchBriefed(r.entry_id));
       push(9, ["Recent decisions:", ...fit.lines].join("\n"));
     }
@@ -385,7 +419,7 @@ export function assembleBriefParts(
     const ranked = byImportanceReviewLast(db, rows, now, importanceOn);
     if (ranked.length) {
       const lines = ranked.map(({ row, reviewDue }) => `- ${row.summary}${reviewDue ? " (review due)" : ""}`);
-      const fit = fitLines(lines, cap(base, micro ? 10 : 5));
+      const fit = fitSection(lines, cap(base, micro ? 10 : 5));
       ranked.slice(0, fit.shown).forEach(({ row }) => touchBriefed(row.entry_id));
       push(10, ["From your preferences:", ...fit.lines].join("\n"));
     }
@@ -406,7 +440,10 @@ export function assembleBriefParts(
         try {
           const parsed = parseSkill(r.title, r.body);
           listed.push(r.entry_id);
-          return catalogLine(parsed, clientName(db, r.created_by));
+          const line = catalogLine(parsed, clientName(db, r.created_by));
+          // catalogLine puts the description on one line and shortens a long one.
+          if (!line.includes(parsed.description.replace(/\s+/g, " ").trim())) truncated = true;
+          return line;
         } catch {
           return null; // not a well-formed SKILL.md body: leave it out of the catalog rather than fail the brief
         }
@@ -414,6 +451,7 @@ export function assembleBriefParts(
       .filter((l): l is string => l !== null);
     if (lines.length) {
       const { text, omitted } = buildCatalog(lines, cap(base, 5));
+      if (omitted > 0) truncated = true;
       if (text) {
         // `listed` lines up with `lines`; skills cut by the budget are not briefed.
         listed.slice(0, lines.length - omitted).forEach(touchBriefed);
@@ -482,6 +520,8 @@ export function assembleBriefParts(
     session: null,
     notices,
     sections,
+    truncated,
+    noticesTruncated: inNotices.cut,
   };
 }
 
@@ -491,9 +531,9 @@ export function assembleBriefParts(
  * trimSection marker; nothing after it is shown. When anything is cut or left out, the section
  * ends with the folder to browse (SPEC 11.1), and that hint is paid for inside the budget.
  */
-function fitHandoffs(items: readonly { head: string; body: string }[], maxChars: number, moreHint: string): { lines: string[]; shown: number } {
+function fitHandoffs(items: readonly { head: string; body: string }[], maxChars: number, moreHint: string): { lines: string[]; shown: number; cut: boolean } {
   const whole = items.reduce((used, { head, body }) => used + head.length + body.length + 2, 0);
-  if (whole <= maxChars) return { lines: items.map(({ head, body }) => `${head}\n${body}`), shown: items.length };
+  if (whole <= maxChars) return { lines: items.map(({ head, body }) => `${head}\n${body}`), shown: items.length, cut: false };
   const hint = `(more: ${moreHint})`;
   const budget = maxChars - hint.length - 1;
   const lines: string[] = [];
@@ -512,27 +552,41 @@ function fitHandoffs(items: readonly { head: string; body: string }[], maxChars:
   }
   const shown = lines.length;
   if (shown > 0) lines.push(hint);
-  return { lines, shown };
+  return { lines, shown, cut: true };
 }
 
 const CLIP_CHARS = 80;
 
-/** Cut one pattern or title so a single long value can't crowd out the rest of the brief. */
-function clip(text: string, max = CLIP_CHARS): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
+/** Shortens the values inside a brief's lines and remembers whether it left anything out, for BS-20's truncated flag. */
+class Shortener {
+  cut = false;
 
-/** Up to three items joined, then ", ..." when more are left out. */
-function firstThree(items: readonly string[]): string {
-  const shown = items.slice(0, 3).join(", ");
-  return items.length > 3 ? `${shown}, ...` : shown;
-}
+  /** Cut one pattern or title so a single long value can't crowd out the rest of the brief. */
+  clip(text: string, max = CLIP_CHARS): string {
+    if (text.length <= max) return text;
+    this.cut = true;
+    return `${text.slice(0, max - 1)}…`;
+  }
 
-/** A lease's write intent for the brief: "unknown" when paths is NULL, "none" when it is '[]'. */
-function writeIntent(paths: string | null, max: number): string {
-  if (paths === null) return "unknown";
-  const list = JSON.parse(paths) as string[];
-  return list.length ? firstThree(list.map((p) => clip(p, max))) : "none";
+  /** Up to three items joined, then ", ..." when more are left out. */
+  firstThree(items: readonly string[]): string {
+    const shown = items.slice(0, 3).join(", ");
+    if (items.length <= 3) return shown;
+    this.cut = true;
+    return `${shown}, ...`;
+  }
+
+  /** A lease's write intent for the brief: "unknown" when paths is NULL, "none" when it is '[]'. */
+  writeIntent(paths: string | null, max: number): string {
+    if (paths === null) return "unknown";
+    const list = JSON.parse(paths) as string[];
+    return list.length ? this.firstThree(list.map((p) => this.clip(p, max))) : "none";
+  }
+
+  /** Overlapping pattern pairs as "mine vs theirs", at most three. */
+  overlapPairs(pairs: readonly OverlapPair[]): string {
+    return this.firstThree(pairs.map((p) => `${this.clip(p.mine)} vs ${this.clip(p.theirs)}`));
+  }
 }
 
 /** The overlap between two leases' current write intents (SPEC 7.5.2); empty when either is unknown. */
@@ -541,9 +595,32 @@ function currentOverlap(a: string | null, b: string | null): OverlapPair[] {
   return intentOverlaps(JSON.parse(a) as string[], JSON.parse(b) as string[]);
 }
 
-/** Overlapping pattern pairs as "mine vs theirs", at most three. */
-function formatOverlapPairs(pairs: readonly OverlapPair[]): string {
-  return firstThree(pairs.map((p) => `${clip(p.mine)} vs ${clip(p.theirs)}`));
+const PEERS_SHOWN = 5;
+
+/** A long peer name keeps both ends, since names often share a prefix and differ in the suffix. */
+function shortPeerName(name: string): string {
+  return name.length > 40 ? `${name.slice(0, 19)}…${name.slice(-20)}` : name;
+}
+
+/** "Last successful sync: hub never, laptop 2026-01-02T03:04Z, +2 more." for peers already ordered stalest first; null with none. */
+function peerSyncLine(peers: readonly { name: string; lastSyncedAt: string | null }[], shortener: Shortener): string | null {
+  if (peers.length === 0) return null;
+  // Names that still shorten alike are numbered in name order, counting peers not shown too.
+  const names = peers.map((p) => p.name).sort();
+  const label = (name: string): string => {
+    const short = shortPeerName(name);
+    if (short !== name) shortener.cut = true;
+    const alike = names.filter((other) => shortPeerName(other) === short);
+    return alike.length > 1 ? `${short} #${alike.indexOf(name) + 1}` : short;
+  };
+  const items = peers
+    .slice(0, PEERS_SHOWN)
+    .map((p) => `${label(p.name)} ${p.lastSyncedAt === null ? "never" : `${p.lastSyncedAt.slice(0, 16)}Z`}`);
+  if (peers.length > PEERS_SHOWN) {
+    shortener.cut = true;
+    items.push(`+${peers.length - PEERS_SHOWN} more`);
+  }
+  return `Last successful sync: ${items.join(", ")}.`;
 }
 
 function trimSection(text: string, maxChars: number): string {
