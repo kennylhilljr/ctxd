@@ -5,7 +5,7 @@ import { recordAccessDenied } from "../store/rejections.js";
 import { isFlagOn } from "../config/flags.js";
 import { CtxdError } from "../core/errors.js";
 import { nowIso } from "../core/time.js";
-import { syncFreshness } from "../sync/freshness.js";
+import { peerLastSyncs, syncFreshness } from "../sync/freshness.js";
 import { parseSkill, catalogLine, buildCatalog } from "../skills/skillmd.js";
 import { formatRef } from "../model/refs.js";
 import { intentOverlaps, type OverlapPair } from "../claims/intent.js";
@@ -210,6 +210,10 @@ export function assembleBriefParts(
   // check uses (Spec 7.4, src/sync/freshness.ts), surfaced here as SPEC 11.1's "stale sync warning".
   const freshness = syncFreshness(db);
   if (freshness.stale) notices.push("No successful sync in over 10 minutes; this brief may be missing recent changes from other machines.");
+  // RP-7: one fresh peer must not hide a stale one, so name each peer's own last sync.
+  const peerLine = isFlagOn(ctx.flags, "sync") ? peerSyncLine(peerLastSyncs(db)) : null;
+  // A protected section, not a notice: it is information, not a warning, and is never dropped.
+  if (peerLine) push(2, peerLine);
 
   // 3. Open signals (SPEC 11.4)
   const openSignals = db
@@ -544,6 +548,18 @@ function currentOverlap(a: string | null, b: string | null): OverlapPair[] {
 /** Overlapping pattern pairs as "mine vs theirs", at most three. */
 function formatOverlapPairs(pairs: readonly OverlapPair[]): string {
   return firstThree(pairs.map((p) => `${clip(p.mine)} vs ${clip(p.theirs)}`));
+}
+
+const PEERS_SHOWN = 5;
+
+/** "Last successful sync: hub never, laptop 2026-01-02T03:04Z, +2 more." for peers already ordered stalest first; null with none. */
+function peerSyncLine(peers: readonly { name: string; lastSyncedAt: string | null }[]): string | null {
+  if (peers.length === 0) return null;
+  const items = peers
+    .slice(0, PEERS_SHOWN)
+    .map((p) => `${clip(p.name, 40)} ${p.lastSyncedAt === null ? "never" : `${p.lastSyncedAt.slice(0, 16)}Z`}`);
+  if (peers.length > PEERS_SHOWN) items.push(`+${peers.length - PEERS_SHOWN} more`);
+  return `Last successful sync: ${items.join(", ")}.`;
 }
 
 function trimSection(text: string, maxChars: number): string {
