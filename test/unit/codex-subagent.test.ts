@@ -71,16 +71,16 @@ describe("Codex config includes the SubagentStart hook (HK-2)", () => {
 describe("an install that would leave invalid TOML is refused (HK-2)", () => {
   let home: string;
   let path: string;
-  let realHome: string | undefined;
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "ctxd-codex-refuse-"));
     path = codexConfigPath(home);
     mkdirSync(join(home, ".codex"), { recursive: true });
-    realHome = process.env.HOME;
-    process.env.HOME = home;
+    // homedir() reads HOME on POSIX and USERPROFILE on Windows.
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
   });
   afterEach(() => {
-    process.env.HOME = realHome;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     rmSync(home, { recursive: true, force: true });
   });
@@ -102,6 +102,7 @@ describe("an install that would leave invalid TOML is refused (HK-2)", () => {
     writeFileSync(path, inline);
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 
+    expect(codexConfigPath()).toBe(path); // never let the CLI reach a real config
     expect(run(["--client", "codex"])).toBe(1);
     expect(errors.mock.calls.join("\n")).toContain("invalid TOML");
     expect(readFileSync(path, "utf8")).toBe(inline);
