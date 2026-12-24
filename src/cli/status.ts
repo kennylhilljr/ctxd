@@ -47,8 +47,8 @@ export function offFlags(config: CtxdConfig, env: NodeJS.ProcessEnv = process.en
     if (source === "config") own = config.features![def.name]!;
     if (source === "environment") own = env[envVarName(def.name)] === "1";
     if (own) off.byParent.push(def.name);
-    else if (def.default) off.byOwner.push(def.name);
-    else off.byDefault.push(def.name);
+    else if (source === "default") off.byDefault.push(def.name);
+    else off.byOwner.push(def.name);
   }
   return off;
 }

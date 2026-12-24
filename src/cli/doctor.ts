@@ -277,27 +277,50 @@ function isWithin(path: string, dir: string): boolean {
   return path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
 }
 
-/** Whether every directory is under a denied path, with no allowed path reopening any part of it (the narrower entry wins). */
-function deniesAll(dirs: string[], deny: string[], allow: string[], home: string): boolean {
+/** Directories that no denied path covers, and covered ones that an allowed path reopens in part (the narrower entry wins). */
+function sandboxGaps(dirs: string[], deny: string[], allow: string[], home: string): { uncovered: string[]; reopened: string[] } {
   const absolute = (entries: string[]) => entries.map((e) => sandboxPath(e, home)).filter((p): p is string => p !== null);
   const denied = absolute(deny);
   const allowed = absolute(allow);
-  return dirs.every((dir) => {
+  const uncovered: string[] = [];
+  const reopened: string[] = [];
+  for (const dir of dirs) {
     const covering = denied.filter((d) => isWithin(dir, d));
-    if (covering.length === 0) return false;
     const narrowest = Math.max(...covering.map((d) => d.length));
-    return !allowed.some((a) => isWithin(a, dir) || (isWithin(dir, a) && a.length > narrowest));
-  });
+    if (covering.length === 0) uncovered.push(dir);
+    else if (allowed.some((a) => isWithin(a, dir) || (isWithin(dir, a) && a.length > narrowest))) reopened.push(dir);
+  }
+  return { uncovered, reopened };
 }
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+/** What a client config says about its sandbox: whether it excludes the directories, and the setting that decides it. */
+interface SandboxFinding {
+  excluded: boolean;
+  setting: string;
+}
+
+/** A config value for the report: sanitized, one line, quoted when it is text. */
+function shown(value: unknown): string {
+  if (value === undefined) return "not set";
+  return typeof value === "string" ? `"${oneLine(value, 60)}"` : oneLine(String(value), 60);
+}
+
 /** Claude Code: `sandbox.enabled` with `sandbox.filesystem.denyRead` covering every directory. */
-function claudeCodeSandboxExcludes(text: string, dirs: string[], home: string): boolean {
-  const { sandbox } = JSON.parse(text) as { sandbox?: { enabled?: boolean; filesystem?: { denyRead?: unknown; allowRead?: unknown } } };
-  return sandbox?.enabled === true && deniesAll(dirs, strings(sandbox.filesystem?.denyRead), strings(sandbox.filesystem?.allowRead), home);
+function claudeCodeSandbox(text: string, dirs: string[], home: string): SandboxFinding {
+  const { sandbox } = JSON.parse(text) as { sandbox?: { enabled?: unknown; filesystem?: { denyRead?: unknown; allowRead?: unknown } } };
+  const gaps = sandboxGaps(dirs, strings(sandbox?.filesystem?.denyRead), strings(sandbox?.filesystem?.allowRead), home);
+  const problems = [
+    ...(gaps.uncovered.length ? [`denyRead does not cover ${gaps.uncovered.join(" and ")}`] : []),
+    ...(gaps.reopened.length ? [`allowRead reopens ${gaps.reopened.join(" and ")}`] : []),
+  ];
+  return {
+    excluded: sandbox?.enabled === true && problems.length === 0,
+    setting: [`sandbox.enabled is ${shown(sandbox?.enabled)}`, ...problems].join("; "),
+  };
 }
 
 interface CodexProfile {
@@ -306,18 +329,29 @@ interface CodexProfile {
 }
 
 /** Codex: the `default_permissions` profile (and what it extends) denies every directory. A `sandbox_mode` setting takes the profile out of use. */
-function codexSandboxExcludes(text: string, dirs: string[], home: string): boolean {
+function codexSandbox(text: string, dirs: string[], home: string): SandboxFinding {
   const config = parseToml(text) as { sandbox_mode?: unknown; default_permissions?: string; permissions?: Record<string, CodexProfile> };
-  if (config.sandbox_mode !== undefined) return false;
+  if (config.sandbox_mode !== undefined) return { excluded: false, setting: `sandbox_mode is ${shown(config.sandbox_mode)}` };
+  const selected = `default_permissions is ${shown(config.default_permissions)}`;
+  if (config.default_permissions === undefined) return { excluded: false, setting: selected };
   const filesystem: Record<string, unknown> = {};
   const seen = new Set<string>();
-  for (let name = config.default_permissions; name !== undefined && !seen.has(name); name = config.permissions?.[name]?.extends) {
+  for (let name: string | undefined = config.default_permissions; name !== undefined; name = config.permissions?.[name]?.extends) {
+    // Codex rejects a circular or dangling chain, so what was collected from one is not a sandbox.
+    if (seen.has(name)) return { excluded: false, setting: `${selected}; its extends chain is circular` };
     seen.add(name);
+    // Names starting with ":" are built in and have no table here.
+    if (!name.startsWith(":") && !config.permissions?.[name]) return { excluded: false, setting: `${selected}; profile ${shown(name)} is undefined` };
     // The child profile is read first, so its entry for a path wins over its parent's.
     for (const [path, access] of Object.entries(config.permissions?.[name]?.filesystem ?? {})) filesystem[path] ??= access;
   }
   const paths = (...access: string[]) => Object.keys(filesystem).filter((p) => access.includes(filesystem[p] as string));
-  return deniesAll(dirs, paths("deny", "none"), paths("read", "write"), home);
+  const gaps = sandboxGaps(dirs, paths("deny", "none"), paths("read", "write"), home);
+  const problems = [
+    ...(gaps.uncovered.length ? [`its deny entries do not cover ${gaps.uncovered.join(" and ")}`] : []),
+    ...(gaps.reopened.length ? [`its read or write entries reopen ${gaps.reopened.join(" and ")}`] : []),
+  ];
+  return { excluded: problems.length === 0, setting: [selected, ...problems].join("; ") };
 }
 
 /**
@@ -326,17 +360,19 @@ function codexSandboxExcludes(text: string, dirs: string[], home: string): boole
  */
 export function checkClientSandboxes(home: string, dirs: string[]): DoctorCheck[] {
   const clients = [
-    { client: "claude-code", file: claudeCodeSettingsPath(home), excludes: claudeCodeSandboxExcludes },
-    { client: "codex", file: codexConfigPath(home), excludes: codexSandboxExcludes },
+    { client: "claude-code", file: claudeCodeSettingsPath(home), inspect: claudeCodeSandbox },
+    { client: "codex", file: codexConfigPath(home), inspect: codexSandbox },
   ];
   const targets = dirs.map((d) => resolve(expandHome(d)));
   return clients
     .filter(({ file }) => existsSync(dirname(file)))
-    .map(({ client, file, excludes }) => {
+    .map(({ client, file, inspect }) => {
       const name = `${client} sandbox`;
-      let finding = `${file} does not show a sandbox that excludes them`;
+      let finding: string;
       try {
-        if (excludes(readFileSync(file, "utf8"), targets, home)) return { name, ok: true, detail: `${file} excludes ${targets.join(" and ")}` };
+        const { excluded, setting } = inspect(readFileSync(file, "utf8"), targets, home);
+        if (excluded) return { name, ok: true, detail: `${file} excludes ${targets.join(" and ")} (${setting})` };
+        finding = `${file}: ${setting}`;
       } catch {
         finding = `could not read the setting from ${file}`;
       }

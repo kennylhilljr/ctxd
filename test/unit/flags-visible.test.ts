@@ -43,6 +43,15 @@ describe("FF-5: disabled flags are visible", () => {
     expect([...off.byDefault, ...off.byOwner, ...off.byParent]).not.toContain("sync");
   });
 
+  it("FF-5: a default-off flag the owner set to false, in either layer, is turned off by the owner", () => {
+    const fromEnv = offFlags(config({ sync: true }), { CTXD_FEATURE_SYNC: "0" });
+    expect(fromEnv.byOwner).toEqual(["sync"]);
+    expect(fromEnv.byDefault).not.toContain("sync");
+    const fromConfig = offFlags(config({ mirror: false }), {});
+    expect(fromConfig.byOwner).toEqual(["mirror"]);
+    expect(fromConfig.byDefault).not.toContain("mirror");
+  });
+
   it("FF-5: status prints the names of flags that are off", async () => {
     const { dataDir } = scratch();
     const db = openDatabase(join(dataDir, "ctxd.db"), { create: true });
@@ -116,6 +125,48 @@ describe("TS-17: doctor recommends client sandboxes", () => {
     const s = scratch();
     write(codex(s.home), toml);
     expect(checkClientSandboxes(s.home, [s.dataDir, s.configDir])[0]!.ok).toBe(false);
+  });
+
+  const detailFor = (client: "claude" | "codex", content: string) => {
+    const s = scratch();
+    write(client === "claude" ? claude(s.home) : codex(s.home), content);
+    return { s, check: checkClientSandboxes(s.home, [s.dataDir, s.configDir])[0]! };
+  };
+
+  it.each([
+    ["{}", "sandbox.enabled is not set"],
+    ['{"sandbox":{"enabled":false}}', "sandbox.enabled is false"],
+    ['{"sandbox":{"enabled":true}}', "sandbox.enabled is true"],
+  ])("TS-17: doctor reports the claude-code setting it read (%s)", (content, setting) => {
+    expect(detailFor("claude", content).check.detail).toContain(setting);
+  });
+
+  it("TS-17: doctor names the missing or reopened directory and no other client setting", () => {
+    const partial = detailFor("claude", JSON.stringify({ env: { NOTE: "unrelated-value" }, sandbox: { enabled: true, filesystem: { denyRead: ["~/data/ctxd", "~/unrelated-path"] } } }));
+    expect(partial.check.detail).toContain(`denyRead does not cover ${partial.s.configDir};`);
+    expect(partial.check.detail).not.toContain("unrelated");
+    const reopened = detailFor("claude", JSON.stringify({ sandbox: { enabled: true, filesystem: { denyRead: ["~/"], allowRead: ["~/data"] } } }));
+    expect(reopened.check.detail).toContain(`allowRead reopens ${reopened.s.dataDir};`);
+  });
+
+  it.each([
+    ['sandbox_mode = "workspace-write"\n', 'sandbox_mode is "workspace-write"'],
+    ['sandbox_mode = "danger-full-access"\n', 'sandbox_mode is "danger-full-access"'],
+    ["", "default_permissions is not set"],
+    ['default_permissions = "g"\n[permissions.g]\nextends = ":workspace"\n', 'default_permissions is "g"; its deny entries do not cover'],
+  ])("TS-17: doctor reports the codex setting it read (%s)", (toml, setting) => {
+    expect(detailFor("codex", toml).check.detail).toContain(setting);
+  });
+
+  it.each([
+    ["extends itself", '[permissions.g]\nextends = "g"\n', "circular"],
+    ["extends in a loop", '[permissions.g]\nextends = "h"\n[permissions.h]\nextends = "g"\n', "circular"],
+    ["extends a missing profile", '[permissions.g]\nextends = "absent"\n', "undefined"],
+  ])("TS-17: codex warns when the profile %s, even with a deny that covers everything", (_case, profiles, problem) => {
+    const { check } = detailFor("codex", `default_permissions = "g"\n${profiles}[permissions.g.filesystem]\n"~/" = "deny"\n`);
+    expect(check.ok).toBe(false);
+    expect(check.warning).toBe(true);
+    expect(check.detail).toContain(problem);
   });
 
   it.each(["not json {", "null"])("TS-17: unreadable settings (%s) still give the recommendation", (content) => {
