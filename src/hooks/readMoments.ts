@@ -210,7 +210,7 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
       }
       scope = meName;
     }
-    const { notices, sections, truncated } = assembleBriefParts(rc, { scope, size });
+    const { notices, sections, truncated, noticesTruncated } = assembleBriefParts(rc, { scope, size });
     let changes: ReturnType<typeof changesSection> = { cut: false };
     try {
       if (ctx.lastReadHlc) changes = changesSection(rc, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
@@ -219,7 +219,7 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
     }
     const all = changes.section ? [...sections, changes.section].sort((a, b) => a.priority - b.priority) : sections;
     const { text, kept } = fitSessionStartBrief([...lead, ...notices], all, maxChars);
-    recordBriefMetric(ctx, scope, text, truncated || changes.cut || text !== composeBriefText([...lead, ...notices], all));
+    recordBriefMetric(ctx, scope, text, truncated || noticesTruncated || changes.cut || text !== composeBriefText([...lead, ...notices], all));
     recordBriefed(ctx.db, kept);
     for (const section of kept) briefedOut?.push(...section.entryIds);
     return { text };

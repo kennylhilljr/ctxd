@@ -7,6 +7,7 @@ import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { resolveFlags } from "../../src/config/flags.js";
 import { openDatabase } from "../../src/store/db.js";
+import { handleClaim } from "../../src/store/claim.js";
 import { flagEntry } from "../../src/store/flag.js";
 import { writeEntry } from "../../src/store/write.js";
 import { dispatchWithDb } from "../../src/cli/hook.js";
@@ -309,6 +310,71 @@ describe("BS-20: hook-injected briefs are metered", () => {
     write(f, "Long title ".repeat(10).trim());
     expect(changedSection(await start(f, "resume"))).toContain("…");
     expect(metrics(f).at(-1)!.truncated).toBe(1);
+  });
+
+  /** An active claim held by the other client; its title and paths are what the brief shortens. */
+  function claim(f: Fixture, title: string, paths?: string[]): void {
+    tick();
+    const ctx = { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.otherClientId };
+    handleClaim(ctx, { scope: "notes", action: "claim", title, paths, ttl_minutes: 120 } as never);
+  }
+
+  it("records a brief as cut when a claim's title is clipped but its line and section fit", async () => {
+    const f = setup();
+    claim(f, "Rewrite the importer for the new format!");
+    const text = await hook(f, "subagent-start", {});
+    expect(text).toContain("- claimed by codex: Rewrite the importe… (<1d, writes: unknown)");
+    expect(text).not.toContain("(more:");
+    expect(metrics(f).map((m) => m.truncated)).toEqual([1]);
+  });
+
+  it.each([
+    ["a path is clipped", ["src/importer/format/*.ts"], "writes: src/importer/format…"],
+    ["paths past the third are left out", ["a.md", "b.md", "c.md", "d.md"], "writes: a.md, b.md, c.md, ...)"],
+  ])("records a brief as cut when %s in a claim's write intent", async (_name, paths, shown) => {
+    const f = setup();
+    claim(f, "Importer", paths);
+    expect(await hook(f, "subagent-start", {})).toContain(shown);
+    expect(metrics(f).map((m) => m.truncated)).toEqual([1]);
+  });
+
+  it("does not record a cut for text the injected brief never shows", async () => {
+    const f = setup();
+    // A micro claim line shows only how many overlaps there are, never the other claims' clipped titles.
+    claim(f, "Importer rewrite", ["src/a.ts"]);
+    claim(f, "Exporter rewrite", ["src/a.ts"]);
+    const text = await hook(f, "subagent-start", {});
+    expect(text).toContain("Importer rewrite (<1d, writes: src/a.ts; overlaps 1)");
+    expect(metrics(f).map((m) => m.truncated)).toEqual([0]);
+  });
+
+  it("counts overlap notices left out as a cut only where notices are injected", async () => {
+    const f = setup();
+    // Four claims on one path overlap in six pairs: a notice for three, then a count. The claim lines fit whole.
+    for (const title of ["A", "B", "C", "D"]) claim(f, title, ["a.md"]);
+    expect(await start(f, "startup")).toContain("3 more overlapping pairs not shown");
+    expect(await hook(f, "subagent-start", {})).not.toContain("not shown");
+    expect(metrics(f).map((m) => [m.tool, m.truncated])).toEqual([
+      ["hook:session-start", 1],
+      ["hook:subagent-start", 0],
+    ]);
+  });
+
+  it("records a brief as cut when open signals past the fifth are only counted", async () => {
+    const f = setup();
+    const ctx = { db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.otherClientId };
+    for (let i = 0; i < 6; i++) flagEntry(ctx, { ref: `ctxd:notes/${write(f, `Note ${i}`)}`, problem: "wrong", reason: "Old" } as never);
+    expect(await hook(f, "subagent-start", {})).toContain("(+1 more)");
+    expect(metrics(f).map((m) => m.truncated)).toEqual([1]);
+  });
+
+  it("records a brief as cut when a skill's description is shortened in the catalog", async () => {
+    const f = setup();
+    const id = write(f, "import-helper");
+    const body = `---\nname: import-helper\ndescription: ${"Imports files. ".repeat(10).trim()}\n---\nSteps.\n`;
+    f.db.prepare("UPDATE entries SET kind = 'skill', body = ? WHERE entry_id = ?").run(body, id);
+    expect(await start(f, "startup")).toContain("- import-helper: Imports files.");
+    expect(metrics(f).map((m) => m.truncated)).toEqual([1]);
   });
 
   it("records nothing when no brief is injected or metering is off", async () => {

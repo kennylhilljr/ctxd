@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
 
-A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether any budget cut it, so `ctxd stats` counts it; the `metering` flag turns this off.
+A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether anything in it was cut or shortened, so `ctxd stats` counts it; the `metering` flag turns this off.
 
 ### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
 
