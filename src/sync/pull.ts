@@ -20,8 +20,10 @@ export interface PullRequest {
   limit: number;
   /** What this server's earlier responses reported `withheld` and it has not sent since. Absent from a version before #378. */
   withheld?: WithheldFrom[];
-  /** The node id the requester claims, when `node` is empty because its token pins none. Used only to recognize the requester's own events, never to authorize. */
-  claimedNode?: string;
+  /** The `late` of this server's last response: how far the requester has read its late events. */
+  late?: number;
+  /** Ids of events the requester holds of entries this server announced as `purged`: proof that it has them. */
+  have?: string[];
 }
 
 /** From `from` on, the requester has not been sent `origin`'s events in `scope`, because a pool's replication default withheld them (PA-8). */
@@ -39,6 +41,10 @@ export interface PullResponse {
   withheld?: WithheldFrom[];
   /** Progress on the request's `withheld` for scopes allowed again: `from` moves to the next event still to send, or is null when none is left. */
   resumed?: { scope: string; origin: string; from: number | null }[];
+  /** How far this response has read the server's `late_events`; the puller sends it back. */
+  late?: number;
+  /** On the last page: the entries purged in each scope a pool default withholds from the requester, as SHA-256 of the entry id. */
+  purged?: { scope: string; entries: string[] }[];
   /**
    * The serving node's own signature cutoff, signed with its key (#113, LLD replication 7.7): a
    * puller that binds this node accepts its unsigned events below it. Absent when the node has
@@ -50,13 +56,24 @@ export interface PullResponse {
 export interface EncryptedWireEvent { sealed: true; pool_id: string; event_id: string; envelope: CiphertextEnvelope }
 
 /** `EventRow` plus the one extra column only this query's own replication filter needs. */
-type PullRow = EventRow & { scope_replication: Replication; sealed_pool_id: string | null; peer_has_entry: boolean };
+type PullRow = EventRow & { scope_replication: Replication; sealed_pool_id: string | null };
 
 /** Keeps the well-formed items of an untrusted `withheld` list; undefined when there is no list. */
-export function parseWithheld(value: unknown): WithheldFrom[] | undefined {
+function parseWithheld(value: unknown): WithheldFrom[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.filter((w): w is WithheldFrom => typeof w === "object" && w !== null && typeof w.scope === "string" && typeof w.origin === "string" && Number.isSafeInteger(w.from));
 }
+
+/** The optional catch-up fields of an untrusted request, without anything malformed. */
+export function parseCatchUp(body: Partial<PullRequest>): Pick<PullRequest, "withheld" | "late" | "have"> {
+  return {
+    withheld: parseWithheld(body.withheld),
+    late: Number.isSafeInteger(body.late) ? body.late : undefined,
+    have: Array.isArray(body.have) ? body.have.filter((id) => typeof id === "string") : undefined,
+  };
+}
+
+const hashId = (entryId: string): string => createHash("sha256").update(entryId).digest("hex");
 
 const withheldKey = (scope: string, origin: string): string => JSON.stringify([scope, origin]);
 
@@ -69,9 +86,16 @@ const withheldKey = (scope: string, origin: string): string => JSON.stringify([s
  *
  * A pool's replication default can be lifted again, so what it withholds is not forgotten (PA-8,
  * Spec 7.2): the response names the first such event per scope and origin, the puller sends that
- * back, and once the scope is allowed its events from there on are served before anything new. A
- * purge is not withheld from a requester that was sent any of the entry, so tightening a default
- * never strands purged content; one that was not learns nothing of the entry.
+ * back, and once the scope is allowed its events from there on are served before anything new.
+ *
+ * An event can also reach this node after it has served later ones of the same origin (it was
+ * withheld or refused upstream at first). `late_events` lists those, and each requester reads that
+ * list with a cursor of its own, so a gap closes along a chain of relays.
+ *
+ * A purge in a withheld scope must still reach a peer that has the entry, but its payload is not
+ * for others, and neither a cursor nor a claimed node id shows who has it. So the last page only
+ * announces hashed entry ids, and the purge goes to a requester that answers with the id of one of
+ * the entry's own events, which only a node that has been sent the entry can know.
  */
 export function servePull(
   db: Database.Database,
@@ -80,14 +104,8 @@ export function servePull(
   sealedKeys?: SealedKeyProvider,
   sealedStore?: SealedPoolStore,
 ): PullResponse {
-  const requester = req.node || req.claimedNode;
-  const withheldFrom = new Map((req.withheld ?? []).map((w) => [withheldKey(w.scope, w.origin), w.from]));
-  /** Whether the requester has been sent this event, or wrote it. */
-  const received = (e: { scope_id: string; origin_node: string; origin_seq: number }): boolean =>
-    e.origin_node === requester || (e.origin_seq <= (req.vector[e.origin_node] ?? 0) && e.origin_seq < (withheldFrom.get(withheldKey(e.scope_id, e.origin_node)) ?? Infinity));
-
   const selectWhere = (source: Database.Database, where: string, args: unknown[]): PullRow[] => {
-    const rows = source.prepare(
+    return source.prepare(
       `SELECT e.event_id, e.schema_version, e.origin_node, e.origin_seq, e.hlc, e.scope_id, e.entry_id, e.op, e.part, e.parent_revs, e.rev,
               e.client_id, e.session_ref, e.request_id, e.request_hash, e.payload, e.prev, e.payload_hash, e.prev_hash, e.signature, e.public_key, e.payload_stripped,
               s.replication AS scope_replication,
@@ -96,24 +114,24 @@ export function servePull(
        FROM events e JOIN scopes s ON s.scope_id = e.scope_id
        WHERE ${where}`,
     ).all(...args) as PullRow[];
-    const others = source.prepare("SELECT scope_id, origin_node, origin_seq FROM events WHERE entry_id = ? AND op != 'purge'");
-    for (const row of rows) row.peer_has_entry = row.op === "purge" && (others.all(row.entry_id) as { scope_id: string; origin_node: string; origin_seq: number }[]).some(received);
-    return rows;
   };
-  /** Rows from the main database and from every sealed pool the requester is enrolled in, by origin and seq. */
-  const collect = (select: (source: Database.Database) => PullRow[]): PullRow[] => {
-    const rows = select(db);
+  /** What `select` finds in the main database and in every sealed pool the requester is enrolled in. */
+  const fromAll = <T>(select: (source: Database.Database, poolId: string | null) => T[]): T[] => {
+    const found = select(db, null);
     if (sealedStore && sealedKeys) {
       const pools = db.prepare(
         `SELECT p.pool_id FROM pools p JOIN pool_enrollments pe ON pe.pool_id = p.pool_id
          WHERE p.storage = 'sealed' AND pe.node_id = ? ORDER BY p.pool_id`,
       ).all(req.node) as { pool_id: string }[];
-      for (const pool of pools) {
-        for (const row of sealedStore.withPool(pool.pool_id, select)) rows.push({ ...row, sealed_pool_id: pool.pool_id });
-      }
+      for (const pool of pools) for (const item of sealedStore.withPool(pool.pool_id, (source) => select(source, pool.pool_id))) found.push(item);
     }
-    return rows.sort((a, b) => a.origin_node.localeCompare(b.origin_node) || a.origin_seq - b.origin_seq);
+    return found;
   };
+  /** Event rows from all of them, by origin and seq. */
+  const collect = (select: (source: Database.Database) => PullRow[]): PullRow[] =>
+    fromAll((source, poolId) => select(source).map((row) => (poolId === null ? row : { ...row, sealed_pool_id: poolId }))).sort(
+      (a, b) => a.origin_node.localeCompare(b.origin_node) || a.origin_seq - b.origin_seq,
+    );
 
   const events: (WireEvent | EncryptedWireEvent)[] = [];
   const send = (row: PullRow): void => {
@@ -133,6 +151,15 @@ export function servePull(
     let allowed = allowedScopes.get(scopeId);
     if (allowed === undefined) allowedScopes.set(scopeId, (allowed = mayReplicate(effectiveReplication(db, scopeId, own), requesterRole)));
     return allowed;
+  };
+
+  const withheld = new Map<string, WithheldFrom>();
+  /** Sends one row past the filter, or marks where a pool default started to withhold its scope. */
+  const offer = (row: PullRow): void => {
+    if (!mayReplicate(row.scope_replication, requesterRole)) return;
+    if (isAllowed(row.scope_id, row.scope_replication)) return send(row);
+    const key = withheldKey(row.scope_id, row.origin_node);
+    if (row.origin_seq < (withheld.get(key)?.from ?? Infinity)) withheld.set(key, { scope: row.scope_id, origin: row.origin_node, from: row.origin_seq });
   };
 
   let budget = req.limit;
@@ -164,7 +191,20 @@ export function servePull(
     resumed.push({ scope, origin, from: next ? next.origin_seq : null });
   }
 
-  // 2. Everything past the requester's vector.
+  // 2. Events that reached this node after it had served later ones. One past the requester's vector is left to step 3.
+  // A requester from before #378 sends no cursor and would be sent the same first page of them forever, so it gets none.
+  const newestLate = req.late === undefined ? 0 : ((db.prepare("SELECT MAX(id) AS id FROM late_events").get() as { id: number | null }).id ?? 0);
+  const lateFrom = req.late !== undefined && req.late <= newestLate ? req.late : 0; // a higher cursor is from before this database was restored
+  const lateRows = db.prepare("SELECT id, event_id FROM late_events WHERE id > ? ORDER BY id LIMIT ?").all(lateFrom, newestLate > 0 ? budget : 0) as { id: number; event_id: string }[];
+  const late = lateRows.at(-1)?.id ?? lateFrom;
+  if (late < newestLate) more = true;
+  if (lateRows.length > 0) {
+    const passed = collect((source) => lateRows.flatMap((l) => selectWhere(source, "e.event_id = ?", [l.event_id]))).filter((row) => row.origin_seq <= (req.vector[row.origin_node] ?? 0));
+    passed.forEach(offer);
+    budget = Math.max(0, budget - passed.length);
+  }
+
+  // 3. Everything past the requester's vector.
   const candidates = collect((source) => {
     const origins = source.prepare("SELECT origin_node, MAX(origin_seq) AS max_seq FROM events GROUP BY origin_node").all() as { origin_node: string; max_seq: number }[];
     const behind = origins.filter((origin) => origin.max_seq > (req.vector[origin.origin_node] ?? 0));
@@ -178,18 +218,43 @@ export function servePull(
   if (candidates.length > budget) more = true;
 
   const through: Record<string, number> = {};
-  const withheld = new Map<string, WithheldFrom>();
   for (const row of candidates.slice(0, budget)) {
     through[row.origin_node] = Math.max(through[row.origin_node] ?? 0, row.origin_seq);
-    if (!mayReplicate(row.scope_replication, requesterRole)) continue;
-    if (!isAllowed(row.scope_id, row.scope_replication)) {
-      const key = withheldKey(row.scope_id, row.origin_node);
-      if (!withheld.has(key)) withheld.set(key, { scope: row.scope_id, origin: row.origin_node, from: row.origin_seq });
-      if (!row.peer_has_entry) continue;
-    }
-    send(row);
+    offer(row);
   }
-  return { events, through, more, ...(withheld.size > 0 && { withheld: [...withheld.values()] }), ...(resumed.length > 0 && { resumed }) };
+
+  // 4. Purges in withheld scopes: sent for an entry the requester proved it has, announced on the last page.
+  const proven = new Set(
+    fromAll((source) => {
+      const entryOf = source.prepare("SELECT entry_id FROM events WHERE event_id = ? AND part != 'meta'");
+      return (req.have ?? []).flatMap((id) => entryOf.all(id) as { entry_id: string }[]);
+    }).map((row) => row.entry_id),
+  );
+  for (const row of collect((source) => [...proven].flatMap((id) => selectWhere(source, "e.entry_id = ? AND e.op = 'purge'", [id])))) {
+    if (mayReplicate(row.scope_replication, requesterRole)) send(row);
+  }
+  const purged = more ? [] : purgedInWithheldScopes();
+
+  return {
+    events,
+    through,
+    more,
+    ...(withheld.size > 0 && { withheld: [...withheld.values()] }),
+    ...(resumed.length > 0 && { resumed }),
+    ...(late !== (req.late ?? 0) && { late }),
+    ...(purged.length > 0 && { purged }),
+  };
+
+  function purgedInWithheldScopes(): { scope: string; entries: string[] }[] {
+    const scopes = (db.prepare("SELECT scope_id, replication FROM scopes WHERE scope_id IN (SELECT scope_id FROM pool_grants)").all() as { scope_id: string; replication: Replication }[]).filter(
+      (s) => mayReplicate(s.replication, requesterRole) && !isAllowed(s.scope_id, s.replication),
+    );
+    if (scopes.length === 0) return [];
+    return fromAll((source) => {
+      const select = source.prepare("SELECT entry_id FROM entries WHERE scope_id = ? AND purged_at IS NOT NULL ORDER BY entry_id");
+      return scopes.map((s) => ({ scope: s.scope_id, entries: (select.all(s.scope_id) as { entry_id: string }[]).map((e) => hashId(e.entry_id)) }));
+    }).filter((s) => s.entries.length > 0);
+  }
 }
 
 export interface PullOutcome {
@@ -255,7 +320,6 @@ export async function pullFromPeer(
       // Best effort: never blocks the pull. Not marked done, so the next pull tries again (a busy database, for example).
     }
   }
-  const vector = currentVector(db, peer.name);
   // A row with only one of the two identity columns set still counts as key-bound (fail closed).
   const peerIdentity = db.prepare("SELECT remote_node_id, remote_public_key FROM peers WHERE peer_id = ?").get(peer.peerId) as
     | { remote_node_id: string | null; remote_public_key: string | null }
@@ -274,7 +338,10 @@ export async function pullFromPeer(
     let event: WireEvent | undefined;
     try {
       event = decodeIncoming(incoming, sealedKeys);
-      count(applyDecoded(db, peer.name, binding, incoming, event, signalScopes, sealedStore));
+      const result = applyDecoded(db, peer.name, binding, incoming, event, signalScopes, sealedStore);
+      count(result);
+      // A sealed pool commits before this database does, so its event may be stored already without having been listed.
+      if (result.outcome !== "already-known" || isSealedItem(incoming)) recordIfLate(db, event);
       if (event.op === "purge" && !isSealedItem(incoming)) purgedMain = true;
       // A purge applied inside a sealed pool can't reach this table in the main database itself.
       if (event.op === "purge") db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(event.entryId);
@@ -333,25 +400,36 @@ export async function pullFromPeer(
     };
 
     let more = true;
-    while (more) {
-      const withheld = loadWithheld(db, peer.name);
+    let have: string[] = [];
+    let proved = false;
+    while (more || have.length > 0) {
+      const cursor = loadCursor(db, peer.name);
       const res = await fetchImpl(new URL("/v1/pull", peer.url), {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${peer.outgoingToken}` },
-        body: JSON.stringify({ node: selfNodeId, vector, limit: 500, withheld } satisfies PullRequest),
+        body: JSON.stringify({ node: selfNodeId, limit: 500, ...cursor, ...(have.length > 0 && { have }) } satisfies PullRequest),
       });
       if (!res.ok) throw new Error(`pull from ${peer.name} failed: HTTP ${res.status}`);
       const body = (await res.json()) as PullResponse;
 
+      let stale = false;
       inBatch((signalScopes) => {
         adoptSigningCutoff(body.signing, signalScopes);
         for (const incoming of body.events) attempt(incoming, signalScopes);
-        storeThrough(db, peer.name, body.through);
-        storeWithheld(db, peer.name, withheld, body);
+        // Another pull from this peer (a notify, `ctxd sync`) may have moved the cursor since this
+        // page was requested. Its events are good to keep, but its progress describes a state that is
+        // gone, so it is dropped and the loop goes on from the current one. The cursor never returns
+        // to an earlier state (seqs and ids only rise), so equal means untouched.
+        stale = JSON.stringify(loadCursor(db, peer.name)) !== JSON.stringify(cursor);
+        if (!stale) storeCursor(db, peer.name, body);
       });
-      Object.assign(vector, body.through);
-      lastThrough = body.through;
-      more = body.more;
+      if (!stale) lastThrough = body.through;
+      more = stale || body.more;
+      have = [];
+      if (!more && !proved) {
+        proved = true; // once per pull: a purge that is refused here must not be asked for forever
+        have = proofOfPurged(db, body.purged, sealedStore);
+      }
     }
   } finally {
     // LLD context hygiene v3 7.6.6 step 6: once per pull that applied a purge to the main database,
@@ -528,7 +606,7 @@ function adoptedCutoff(db: Database.Database, binding: PeerBinding, signing: unk
 }
 
 function currentVector(db: Database.Database, peerName: string): Record<string, number> {
-  const rows = db.prepare("SELECT origin_node, through_seq FROM sync_state WHERE peer_node = ?").all(peerName) as {
+  const rows = db.prepare("SELECT origin_node, through_seq FROM sync_state WHERE peer_node = ? ORDER BY origin_node").all(peerName) as {
     origin_node: string;
     through_seq: number;
   }[];
@@ -545,29 +623,85 @@ function storeThrough(db: Database.Database, peerName: string, through: Record<s
   })();
 }
 
-function loadWithheld(db: Database.Database, peerName: string): WithheldFrom[] {
-  return db.prepare('SELECT scope_id AS scope, origin_node AS origin, from_seq AS "from" FROM sync_withheld WHERE peer_node = ? ORDER BY scope_id, origin_node').all(peerName) as WithheldFrom[];
+/** Where this node stands with a peer: everything a pull request is built from. */
+type PullCursor = Required<Pick<PullRequest, "vector" | "withheld" | "late">>;
+
+function loadCursor(db: Database.Database, peerName: string): PullCursor {
+  return {
+    vector: currentVector(db, peerName),
+    withheld: db.prepare('SELECT scope_id AS scope, origin_node AS origin, from_seq AS "from" FROM sync_withheld WHERE peer_node = ? ORDER BY scope_id, origin_node').all(peerName) as WithheldFrom[],
+    late: (db.prepare("SELECT through_id FROM sync_late WHERE peer_node = ?").get(peerName) as { through_id: number } | undefined)?.through_id ?? 0,
+  };
 }
 
-/**
- * Records what this page's sender withheld and what it caught up on (PA-8), in the page's own
- * transaction, so a page that is lost or rolled back is simply asked for again. Progress applies
- * only to a mark no lower than the one sent, so it never overtakes a mark another pull just set.
- */
-function storeWithheld(db: Database.Database, peerName: string, sent: readonly WithheldFrom[], body: PullResponse): void {
-  const sentFrom = new Map(sent.map((w) => [withheldKey(w.scope, w.origin), w.from]));
+/** Stores a page's progress in the page's own transaction, so a page that is lost or rolled back is asked for again. */
+function storeCursor(db: Database.Database, peerName: string, body: PullResponse): void {
+  storeThrough(db, peerName, body.through);
   for (const r of Array.isArray(body.resumed) ? body.resumed : []) {
-    const from = sentFrom.get(withheldKey(r?.scope, r?.origin));
-    if (from === undefined) continue;
-    if (r.from === null) db.prepare("DELETE FROM sync_withheld WHERE peer_node = ? AND scope_id = ? AND origin_node = ? AND from_seq >= ?").run(peerName, r.scope, r.origin, from);
-    else if (Number.isSafeInteger(r.from))
-      db.prepare("UPDATE sync_withheld SET from_seq = ? WHERE peer_node = ? AND scope_id = ? AND origin_node = ? AND from_seq >= ?").run(r.from, peerName, r.scope, r.origin, from);
+    if (r?.from === null) db.prepare("DELETE FROM sync_withheld WHERE peer_node = ? AND scope_id = ? AND origin_node = ?").run(peerName, r.scope, r.origin);
+    else if (Number.isSafeInteger(r?.from)) db.prepare("UPDATE sync_withheld SET from_seq = ? WHERE peer_node = ? AND scope_id = ? AND origin_node = ?").run(r.from, peerName, r.scope, r.origin);
   }
-  const insert = db.prepare(
+  const mark = db.prepare(
     `INSERT INTO sync_withheld (peer_node, scope_id, origin_node, from_seq) VALUES (?, ?, ?, ?)
      ON CONFLICT (peer_node, scope_id, origin_node) DO UPDATE SET from_seq = MIN(from_seq, excluded.from_seq)`,
   );
-  for (const w of parseWithheld(body.withheld) ?? []) insert.run(peerName, w.scope, w.origin, w.from);
+  for (const w of parseWithheld(body.withheld) ?? []) mark.run(peerName, w.scope, w.origin, w.from);
+  if (Number.isSafeInteger(body.late)) {
+    db.prepare("INSERT INTO sync_late (peer_node, through_id) VALUES (?, ?) ON CONFLICT (peer_node) DO UPDATE SET through_id = excluded.through_id").run(peerName, body.late);
+  }
+}
+
+/**
+ * Lists a just-stored event in `late_events` when this node's cursor for its origin had already
+ * passed it, so nodes that pull from this one may have passed it too.
+ */
+function recordIfLate(db: Database.Database, event: WireEvent): void {
+  const { passed } = db.prepare("SELECT MAX(through_seq) AS passed FROM sync_state WHERE origin_node = ?").get(event.originNode) as { passed: number | null };
+  if (passed !== null && event.originSeq <= passed) db.prepare("INSERT OR IGNORE INTO late_events (event_id) VALUES (?)").run(event.eventId);
+}
+
+/** Keeps a request well under the sync listener's body limit. */
+const MAX_PROOF = 3000;
+
+/**
+ * Event ids that prove to the peer that this node holds content of an entry it announced as purged
+ * (`PullResponse.purged`): stored and not yet erased here, or refused and kept for a retry.
+ */
+function proofOfPurged(db: Database.Database, announced: PullResponse["purged"], sealedStore?: SealedPoolStore): string[] {
+  const proof: string[] = [];
+  for (const item of Array.isArray(announced) ? announced : []) {
+    if (typeof item?.scope !== "string" || !Array.isArray(item.entries)) continue;
+    const hashes = new Set(item.entries);
+    const prove = (source: Database.Database): string[] => {
+      const rows = source.prepare(
+        `SELECT entry_id, event_id FROM events WHERE scope_id = ? AND part != 'meta' AND payload_stripped = 0
+           AND entry_id NOT IN (SELECT entry_id FROM entries WHERE purged_at IS NOT NULL) ORDER BY entry_id, hlc`,
+      ).all(item.scope) as { entry_id: string; event_id: string }[];
+      return ofEntries(rows, hashes);
+    };
+    proof.push(...prove(db));
+    const pool = db.prepare("SELECT p.pool_id FROM pool_grants g JOIN pools p ON p.pool_id = g.pool_id WHERE g.scope_id = ? AND p.storage = 'sealed'").get(item.scope) as { pool_id: string } | undefined;
+    if (pool && sealedStore) {
+      try {
+        proof.push(...sealedStore.withPool(pool.pool_id, prove));
+      } catch (err) {
+        if (isEnvironmentalFailure(err)) throw err; // otherwise the pool cannot be opened now; the next pull is told again
+      }
+    }
+    proof.push(...ofEntries(db.prepare("SELECT entry_id, event_id FROM sync_rejections WHERE entry_id IS NOT NULL AND raw IS NOT NULL ORDER BY entry_id").all() as { entry_id: string; event_id: string }[], hashes));
+  }
+  return [...new Set(proof)].slice(0, MAX_PROOF); // the rest on later pulls, once these are erased
+}
+
+/** The first few events of each entry whose hashed id is in `hashes`: the peer may lack some, but has the oldest if it has the entry. */
+function ofEntries(rows: readonly { entry_id: string; event_id: string }[], hashes: ReadonlySet<string>): string[] {
+  const counts = new Map<string, number>();
+  return rows.flatMap(({ entry_id, event_id }) => {
+    let seen = counts.get(entry_id);
+    if (seen === undefined) seen = hashes.has(hashId(entry_id)) ? 0 : Infinity;
+    counts.set(entry_id, seen + 1);
+    return seen < 3 ? [event_id] : [];
+  });
 }
 
 /**

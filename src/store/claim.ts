@@ -304,7 +304,7 @@ function claimTaskInTransaction(
   // src/store/materialize.ts's recordClaimOverlaps): so `ctxd rebuild`, which replays every
   // event through the replicated path regardless of where it first originated, reproduces
   // these same rows instead of creating ones this live claim never wrote.
-  persistOverlaps(db, task.id, hlc, intentPolicy, scan.overlaps, "claim");
+  persistOverlaps(db, task.id, hlc, () => intentPolicy, scan.overlaps, "claim");
 
   const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id) as LeaseRow;
   return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: intentUnknown };

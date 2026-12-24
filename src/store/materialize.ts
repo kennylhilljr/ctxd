@@ -438,10 +438,9 @@ function winsLineageFork(db: Database.Database, taskId: string, headClaimEvent: 
  */
 function recordClaimOverlaps(db: Database.Database, e: EventForMaterialize): void {
   const p = e.payload as { paths: string[] | null };
-  const { overlaps } = scanOverlappingLeases(db, e.scopeId, e.entryId, p.paths ?? undefined);
+  const { overlaps } = scanOverlappingLeases(db, e.scopeId, e.entryId, p.paths ?? undefined, e.hlc);
   if (overlaps.length === 0) return;
-  const policy = intentPolicyAt(db, e.scopeId, e.hlc);
-  persistOverlaps(db, e.entryId, e.hlc, policy, overlaps, "sync");
+  persistOverlaps(db, e.entryId, e.hlc, (hlc) => intentPolicyAt(db, e.scopeId, hlc), overlaps, "sync");
 }
 
 interface CreatePayload {

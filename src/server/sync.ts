@@ -4,7 +4,7 @@ import type Database from "better-sqlite3";
 import { assertLoopback } from "../security/policy.js";
 import { resolvePeerAuth } from "./auth.js";
 import { applyServerTimeouts, extractBearerToken, HttpBodyError, logInternalError, parseListen, readJsonBody } from "./http.js";
-import { parseWithheld, servePull, pullFromPeer, recordServedThrough, type PullRequest } from "../sync/pull.js";
+import { parseCatchUp, servePull, pullFromPeer, recordServedThrough, type PullRequest } from "../sync/pull.js";
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import type { SealedPoolStore } from "../sealed/store.js";
 import { isFlagOn } from "../config/flags.js";
@@ -103,7 +103,7 @@ async function handleRequest(
       return;
     }
     const authenticatedNode = auth.remoteNodeId ?? "";
-    const response = servePull(db, auth.peerRole, { node: authenticatedNode, vector: body.vector, limit: body.limit, withheld: parseWithheld(body.withheld), claimedNode: body.node }, sealedKeys, sealedStore);
+    const response = servePull(db, auth.peerRole, { node: authenticatedNode, vector: body.vector, limit: body.limit, ...parseCatchUp(body) }, sealedKeys, sealedStore);
     recordServedThrough(db, auth.peerId, response.through);
     // This node's own signed signature cutoff, so a peer that binds it accepts its unsigned events from before it signed (#113).
     const signing = signingCutoffAttestation(db, nodeId);

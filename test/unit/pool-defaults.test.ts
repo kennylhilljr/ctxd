@@ -377,18 +377,30 @@ describe("pool_defaults_set events (PA-8)", () => {
   }, 30_000); // each run creates two databases on disk
 });
 
-/** Pulls from `hub` as its peer `name`, over persisted cursors, `limit` events a page. */
-async function pull(target: Fixture, hub: Fixture, role: NodeRole, { limit = 500, failOn = 0, before = () => {} }: { limit?: number; failOn?: number; before?: (request: number) => void } = {}) {
-  target.db.prepare("INSERT OR IGNORE INTO peers (peer_id, name, url, role, incoming_token_hash, created_at) VALUES ('hub', 'hub', 'http://127.0.0.1:1', 'home', 'h', ?)").run(now());
+interface PullOptions {
+  limit?: number;
+  /** Loses the response to this request, after the hub has served it. */
+  failOn?: number;
+  before?: (request: number) => void;
+  /** Runs once the hub has answered this request and before the puller sees the answer. */
+  answered?: (request: number) => Promise<unknown> | undefined;
+}
+
+/** Pulls from `hub` over persisted cursors, as an unbound peer, `limit` events a page. */
+async function pull(target: Fixture, hub: Fixture, role: NodeRole, { limit = 500, failOn = 0, before, answered }: PullOptions = {}) {
+  const peer = { peerId: hub.nodeId, name: hub.nodeId, url: "http://127.0.0.1:1", outgoingToken: "t" };
+  target.db.prepare("INSERT OR IGNORE INTO peers (peer_id, name, url, role, incoming_token_hash, created_at) VALUES (?, ?, ?, 'home', 'h', ?)").run(peer.peerId, peer.name, peer.url, now());
   let requests = 0;
   const transport = (async (_url: unknown, init?: RequestInit) => {
-    before(++requests);
-    const { node: claimedNode, ...req } = JSON.parse(String(init?.body)) as PullRequest;
-    const body = JSON.stringify(servePull(hub.db, role, { ...req, node: "", claimedNode, limit }));
-    if (requests === failOn) throw new TypeError("fetch failed"); // the server answered, the response was lost
+    const request = ++requests;
+    before?.(request);
+    const req = JSON.parse(String(init?.body)) as PullRequest;
+    const body = JSON.stringify(servePull(hub.db, role, { ...req, node: "", limit }));
+    await answered?.(request);
+    if (request === failOn) throw new TypeError("fetch failed");
     return new Response(body, { status: 200 });
   }) as typeof fetch;
-  const outcome = await pullFromPeer(target.db, target.nodeId, { peerId: "hub", name: "hub", url: "http://127.0.0.1:1", outgoingToken: "t" }, transport);
+  const outcome = await pullFromPeer(target.db, target.nodeId, peer, transport);
   expect(outcome.rejected).toBe(0);
   return outcome;
 }
@@ -451,6 +463,166 @@ describe("replication defaults that change over time (PA-8)", () => {
     expect(purgeEvents(author)).toBe(1);
     expect(bodies(author).join()).not.toContain("mine");
   });
+
+  it("PA-8: a restricted purge is never sent on the strength of a cursor, a missing mark or a claimed node id", async () => {
+    const hub = await setup();
+    const other = node();
+    scope(other, "add", SCOPE);
+    note(other, "written elsewhere");
+    await pool(hub, "set-defaults", POOL, "--replication", "home");
+    const ref = note(hub, "never sent");
+    await pull(hub, other, "home");
+    const ids = hub.db.prepare("SELECT entry_id, event_id FROM events WHERE part = 'content'").all() as { entry_id: string; event_id: string }[];
+    const first = servePull(hub.db, "roaming", { node: "", vector: {}, limit: 500 });
+    purgeEntry(context(hub, hub.humanId), ref, "private reason");
+    const { fingerprint } = JSON.parse((hub.db.prepare("SELECT payload FROM events WHERE op = 'purge'").get() as { payload: string }).payload) as { fingerprint: string };
+    const vector = { ...first.through };
+    const entry = ref.split("/").at(-1)!;
+    const requests: PullRequest[] = [
+      { node: "", vector, limit: 500 }, // an older client: past the create, no marks
+      { node: "", vector, limit: 500, withheld: [], late: 0 },
+      { node: "", vector: { [hub.nodeId]: 1e9 }, limit: 500, withheld: [], late: 0 },
+      { node: other.nodeId, vector, limit: 500, withheld: [], late: 0 },
+      { node: hub.nodeId, vector, limit: 500, have: [entry, `ctxd:${entry}`, newId(), createHash("sha256").update(entry).digest("hex")] },
+    ];
+    for (const request of requests) {
+      const text = JSON.stringify(servePull(hub.db, "roaming", request));
+      for (const secret of ["private reason", fingerprint, entry, ...ids.map((r) => r.event_id)]) expect(text).not.toContain(secret);
+    }
+    // Knowing an event of the entry is the proof, whoever asks.
+    const { event_id } = ids.find((r) => r.entry_id === entry)!;
+    expect(JSON.stringify(servePull(hub.db, "roaming", { node: "", vector, limit: 500, have: [event_id] }))).toContain(fingerprint);
+  });
+
+  it("PA-8: a purge reaches a peer that got the entry from a third node", async () => {
+    const hub = await setup();
+    const [relay, target] = [node(), node()];
+    const ref = note(hub, "erase me");
+    await pull(relay, hub, "home");
+    await pull(target, relay, "roaming");
+    expect(bodies(target)).toEqual(["erase me"]);
+    await pool(hub, "set-defaults", POOL, "--replication", "home");
+    purgeEntry(context(hub, hub.humanId), ref, "r");
+    await pull(target, hub, "roaming");
+    expect(bodies(target).join()).not.toContain("erase me");
+    expect(purgeEvents(target)).toBe(1);
+  });
+
+  it.each([1, 500])("PA-8: withheld history also reaches a peer behind a relay (%i events a page)", async (limit) => {
+    const [origin, relay, target, last] = [await setup(), node(), node(), node()];
+    const sync = async () => {
+      await pull(relay, origin, "home", { limit });
+      await pull(target, relay, "roaming", { limit });
+      await pull(last, target, "roaming", { limit });
+    };
+    await pool(origin, "set-defaults", POOL, "--replication", "local");
+    const ref = note(origin, "one");
+    await pool(origin, "create", "pool-ops"); // a later event that is allowed, so every cursor passes the note
+    await sync();
+    expect([relay, target, last].map(bodies)).toEqual([[], [], []]);
+    await pool(origin, "set-defaults", POOL, "--replication", "unset");
+    await sync();
+    edit(origin, ref, "one, edited");
+    await sync();
+    for (const f of [relay, target, last]) {
+      expect(bodies(f)).toEqual(["one, edited"]);
+      expect([marks(f), deferred(f)]).toEqual([0, 0]);
+      expect((await pull(target, relay, "roaming", { limit })).pulled).toBe(0);
+    }
+  });
+
+  it("PA-8: a requester without a late cursor is not kept in a loop", async () => {
+    const [origin, relay] = [await setup(), node()];
+    await pool(origin, "set-defaults", POOL, "--replication", "local");
+    for (const title of ["one", "two", "three"]) note(origin, title);
+    await pull(relay, origin, "home");
+    await pool(origin, "set-defaults", POOL, "--replication", "unset");
+    await pull(relay, origin, "home");
+    expect((relay.db.prepare("SELECT COUNT(*) AS n FROM late_events").get() as { n: number }).n).toBeGreaterThan(1);
+    const { through } = servePull(relay.db, "home", { node: "", vector: {}, limit: 500 });
+    expect(servePull(relay.db, "home", { node: "", vector: through, limit: 1 })).toEqual({ events: [], through: {}, more: false });
+  });
+
+  it("PA-8: a delayed catch-up response does not clear a mark set by a newer restriction", async () => {
+    const hub = await setup();
+    const target = node();
+    await pool(hub, "set-defaults", POOL, "--replication", "local");
+    note(hub, "one");
+    await pull(target, hub, "home");
+    await pool(hub, "set-defaults", POOL, "--replication", "unset");
+    let late: string | undefined;
+    await pull(target, hub, "home", {
+      // This response, "caught up, clear the mark", is held back while other pulls run to the end.
+      answered: (request) =>
+        request === 1
+          ? (async () => {
+              await pull(target, hub, "home");
+              expect(marks(target)).toBe(0);
+              await pool(hub, "set-defaults", POOL, "--replication", "local");
+              late = note(hub, "two");
+              await pull(target, hub, "home");
+              expect(marks(target)).toBe(1);
+            })()
+          : undefined,
+    });
+    expect(marks(target)).toBe(1);
+    await pool(hub, "set-defaults", POOL, "--replication", "unset");
+    edit(hub, late!, "two, edited");
+    await pull(target, hub, "home");
+    expect(bodies(target)).toEqual(bodies(hub));
+    expect([marks(target), deferred(target)]).toEqual([0, 0]);
+  });
+
+  it("PA-8: property: filtering, relaying, purging and lifting defaults in any order converge on three nodes", async () => {
+    const op = fc.oneof(
+      { weight: 3, arbitrary: fc.record({ do: fc.constantFrom("note", "relay note"), n: fc.nat() }) },
+      { weight: 3, arbitrary: fc.record({ do: fc.constantFrom("edit", "purge"), n: fc.nat() }) },
+      { weight: 3, arbitrary: fc.record({ do: fc.constantFrom("local", "home", "unset"), n: fc.nat() }) },
+      { weight: 6, arbitrary: fc.record({ do: fc.constantFrom("pull relay", "pull target", "pull origin"), n: fc.integer({ min: 1, max: 4 }) }) },
+    );
+    await fc.assert(
+      fc.asyncProperty(fc.array(op, { minLength: 6, maxLength: 24 }), async (ops) => {
+        const [origin, relay, target] = [node(), node(), node()];
+        const human = context(origin, origin.humanId);
+        const scopeId = deterministicId("scope", SCOPE);
+        appendAclEvent(human, scopeId, { action: "scope_create", name: SCOPE, kind: "project", replication: "all", vendor_policy: "any" });
+        appendAclEvent(human, POOL_ID, { action: "pool_create", name: POOL, description: "" });
+        appendAclEvent(human, POOL_ID, { action: "pool_grant", scope_id: scopeId, level: "write" });
+        await pull(relay, origin, "home");
+        const live: string[] = [];
+        const setDefault = (value: string | null) => appendAclEvent(human, POOL_ID, { action: "pool_defaults_set", defaults: { replication: value } });
+        for (const [i, step] of ops.entries()) {
+          const at = live.length ? step.n % live.length : -1;
+          if (step.do === "note") live.push(note(origin, `note ${i}`));
+          else if (step.do === "relay note") note(relay, `relay ${i}`);
+          else if (step.do === "edit" && at >= 0) edit(origin, live[at]!, `edit ${i}`);
+          else if (step.do === "purge" && at >= 0) purgeEntry(human, live.splice(at, 1)[0]!, "r");
+          else if (step.do === "pull relay") await pull(relay, origin, "home", { limit: step.n });
+          else if (step.do === "pull target") await pull(target, relay, "roaming", { limit: step.n });
+          else if (step.do === "pull origin") await pull(origin, relay, "home", { limit: step.n });
+          else if (["local", "home", "unset"].includes(step.do)) setDefault(step.do === "unset" ? null : step.do);
+        }
+        setDefault(null);
+        // Twice: the relay learns that the default is lifted, then the origin can get the relay's own notes.
+        for (let round = 0; round < 2; round++) {
+          await pull(relay, origin, "home");
+          await pull(origin, relay, "home");
+          await pull(target, relay, "roaming");
+        }
+        const state = (f: Fixture) => f.db.prepare("SELECT entry_id, body, status, purged_at FROM entries ORDER BY entry_id").all();
+        for (const f of [relay, target]) expect(state(f)).toEqual(state(origin));
+        for (const f of [origin, relay, target]) {
+          expect([marks(f), deferred(f)]).toEqual([0, 0]);
+          f.db.close();
+        }
+      }),
+      {
+        numRuns: 150,
+        // The shortest case the version without `late_events` failed: the relay gets the note after serving past it.
+        examples: [[[{ do: "note", n: 0 }, { do: "local", n: 0 }, { do: "pull relay", n: 1 }, { do: "local", n: 0 }, { do: "pull target", n: 1 }, { do: "pull relay", n: 1 }, { do: "pull relay", n: 1 }]]],
+      },
+    );
+  }, 30_000);
 
   it.each([1, 2, 500])("PA-8: withheld history is sent once the default is lifted, so later edits apply (%i events a page)", async (limit) => {
     const hub = await setup();
@@ -518,18 +690,23 @@ describe("replication defaults that change over time (PA-8)", () => {
       edit(hub, ref, "one, edited");
       await httpPull();
       expect(bodies(target)).toEqual(["one, edited"]);
+      await pool(hub, "set-defaults", POOL, "--replication", "home");
+      purgeEntry(context(hub, hub.humanId), ref, "r");
+      await httpPull();
+      expect(purgeEvents(target)).toBe(1);
+      expect(bodies(target).join()).not.toContain("one, edited");
     } finally {
       await server.close();
     }
   });
 
-  it("PA-8: a version 31 database gains the table that tracks withheld events", () => {
+  it("PA-8: a version 31 database gains the tables that track withheld events", () => {
     const f = node();
-    f.db.exec("DROP TABLE sync_withheld");
+    f.db.exec("DROP TABLE sync_withheld; DROP TABLE late_events; DROP TABLE sync_late;");
     f.db.pragma("user_version = 31");
     f.db.close();
     const migrated = openDatabase(join(f.dataDir, "ctxd.db"));
-    expect(migrated.prepare("SELECT COUNT(*) AS n FROM sync_withheld").get()).toEqual({ n: 0 });
+    for (const table of ["sync_withheld", "late_events", "sync_late"]) expect(migrated.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
     migrated.close();
   });
 });
@@ -551,12 +728,31 @@ describe("overlap rows and policy changes (PA-8, CL-4, RP-AC-5)", () => {
     expect(overlaps(f.db)).toEqual(before);
   });
 
-  it("PA-8: property: overlap policies converge when claims, grants and policy changes arrive in any order", async () => {
+  it("PA-8: an overlap takes the later claim's time and policy when the earlier claim arrives last", () => {
+    const f = node();
+    const scopeId = deterministicId("scope", SCOPE);
+    const send = (physical: number, entryId: string, payload: Record<string, unknown>, rest: Partial<WireEvent> = {}) => applyEvent(f.db, { ...aclEvent(payload, physical), entryId, ...rest });
+    const claim = (physical: number, taskId: string) =>
+      send(physical, taskId, { holder: taskId, paths: ["src/**"], ttl_minutes: 60, session_ref: null, base_head: null, taken_over_from: null }, { scopeId, op: "claim", part: "claim" });
+    send(1000, scopeId, { action: "scope_create", name: SCOPE, kind: "project", replication: "all", vendor_policy: "any" });
+    applyEvent(f.db, create(2000));
+    send(3000, POOL_ID, { action: "pool_grant", scope_id: scopeId, level: "write" });
+    claim(20_000, "task-b");
+    applyEvent(f.db, change({ intent_policy: "strict" }, 18_000));
+    claim(15_000, "task-a");
+    const live = overlaps(f.db);
+    expect(live).toHaveLength(2);
+    for (const row of live) expect(row).toMatchObject({ policy: "strict", detected_hlc: encodeHlc({ physical: 20_000, counter: 0, node: "node-a" }) });
+    rebuild(f.db);
+    expect(overlaps(f.db)).toEqual(live);
+  });
+
+  it("PA-8: property: complete overlap rows converge when claims, grants and policy changes arrive in any order", async () => {
     const scopeId = deterministicId("scope", SCOPE);
     const at = (physical: number, entryId: string, payload: Record<string, unknown>): WireEvent => ({ ...aclEvent(payload, physical), entryId });
-    const [early, late] = ["01AAAAAAAAAAAAAAAAAAAAAAAA", "01BBBBBBBBBBBBBBBBBBBBBBBB"];
-    const claimAt = (physical: number, taskId: string): WireEvent => ({
-      ...at(physical, taskId, { holder: taskId, paths: ["src/**"], ttl_minutes: 60, session_ref: null, base_head: null, taken_over_from: null }),
+    const tasks = ["01AAAAAAAAAAAAAAAAAAAAAAAA", "01BBBBBBBBBBBBBBBBBBBBBBBB", "01CCCCCCCCCCCCCCCCCCCCCCCC"];
+    const claimAt = (physical: number, taskId: string, paths: string[]): WireEvent => ({
+      ...at(physical, taskId, { holder: taskId, paths, ttl_minutes: 60, session_ref: null, base_head: null, taken_over_from: null }),
       scopeId,
       op: "claim",
       part: "claim",
@@ -567,14 +763,10 @@ describe("overlap rows and policy changes (PA-8, CL-4, RP-AC-5)", () => {
       fc.constantFrom("pool_grant", "pool_revoke").map((action) => ({ entryId: POOL_ID, payload: { action, scope_id: scopeId, level: "write" } })),
     );
     const scenario = fc.uniqueArray(fc.tuple(fc.integer({ min: 10, max: 30 }), policyEvent), { minLength: 1, maxLength: 6, selector: ([t]) => t }).chain((changes) => {
-      // The claims (at 15.5 and 20.5) keep their order; policy changes land anywhere around them.
-      const claims = [claimAt(15_500, early!), claimAt(20_500, late!)];
-      const events = changes.map(([t, c]) => at(t * 1000, c.entryId, c.payload));
-      const order = fc.array(fc.nat(), { minLength: events.length, maxLength: events.length }).map((slots) => {
-        const list = [...claims];
-        events.forEach((e, i) => list.splice(slots[i]! % (list.length + 1), 0, e));
-        return list;
-      });
+      // Three overlapping claims, each with patterns in its own order, before, between and after the changes.
+      const claims = [["src/**", "docs/a.md"], ["docs/**", "src/a.ts"], ["src/a.ts", "docs/a.md"]].map((paths, i) => claimAt(12_500 + i * 5000, tasks[i]!, paths));
+      const events = [...claims, ...changes.map(([t, c]) => at(t * 1000, c.entryId, c.payload))];
+      const order = fc.shuffledSubarray(events, { minLength: events.length, maxLength: events.length });
       return fc.tuple(order, order);
     });
     await fc.assert(
@@ -585,7 +777,7 @@ describe("overlap rows and policy changes (PA-8, CL-4, RP-AC-5)", () => {
           applyEvent(f.db, create(2000));
           for (const event of order) expect(applyEvent(f.db, event).outcome).not.toBe("deferred");
           const live = overlaps(f.db);
-          expect(live).toHaveLength(2);
+          expect(live).toHaveLength(6);
           rebuild(f.db);
           expect(overlaps(f.db)).toEqual(live);
           f.db.close();

@@ -66,17 +66,27 @@
  * opening the sealed file (PA-AC-1, PA-AC-7, Spec 10.6).
  * Bumped to 32 (#378): `sync_withheld` records, per peer, scope and origin, the first event a pool's
  * replication default withheld from this node, so it can be fetched once the default is lifted
- * (PA-8, Spec 7.2).
+ * (PA-8, Spec 7.2). `late_events` lists the events that reached this node below a cursor it had
+ * already passed, so a peer that pulls from it gets them too, and `sync_late` is how far this node
+ * has read each peer's list.
  */
 export const SCHEMA_VERSION = 32;
 
-/** Local only, never replicated. Cleared once the peer has sent everything from `from_seq` on. */
-export const SYNC_WITHHELD_SQL = `CREATE TABLE IF NOT EXISTS sync_withheld (
+/** Local only, never replicated. A `sync_withheld` row goes once the peer has sent everything from `from_seq` on. */
+export const SYNC_CATCH_UP_SQL = `CREATE TABLE IF NOT EXISTS sync_withheld (
   peer_node    TEXT NOT NULL,      -- peers.name, the same key sync_state uses
   scope_id     TEXT NOT NULL,
   origin_node  TEXT NOT NULL,
   from_seq     INTEGER NOT NULL,
   PRIMARY KEY (peer_node, scope_id, origin_node)
+);
+CREATE TABLE IF NOT EXISTS late_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- arrival order here; never reused
+  event_id     TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS sync_late (
+  peer_node    TEXT PRIMARY KEY,
+  through_id   INTEGER NOT NULL    -- the peer's own late_events.id
 );`;
 
 /**
@@ -545,7 +555,7 @@ CREATE TABLE sync_state (
   PRIMARY KEY (peer_node, origin_node)
 );
 
-${SYNC_WITHHELD_SQL}
+${SYNC_CATCH_UP_SQL}
 
 CREATE TABLE peer_watermarks (          -- the served-side mirror of sync_state (W3): how far we've served each peer, per origin
   peer_id      TEXT NOT NULL,
