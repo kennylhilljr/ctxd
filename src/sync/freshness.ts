@@ -58,6 +58,14 @@ export function peerSyncAges(db: Database.Database, staleHours: number, now: num
   });
 }
 
+/** Each non-revoked peer's name and last successful pull, stalest first: never synced, then oldest (RP-7). Never the URL or token. */
+export function peerLastSyncs(db: Database.Database): Pick<PeerSyncAge, "name" | "lastSyncedAt">[] {
+  // SQLite sorts NULL first in ascending order, which puts peers that never synced at the top.
+  return db
+    .prepare("SELECT name, last_synced_at AS lastSyncedAt FROM peers WHERE revoked_at IS NULL ORDER BY last_synced_at, name")
+    .all() as Pick<PeerSyncAge, "name" | "lastSyncedAt">[];
+}
+
 /**
  * How many of this node's own events at least one active peer has not yet received (W3): per
  * origin, the slowest active peer's served watermark (`peer_watermarks`, a peer with no row yet
