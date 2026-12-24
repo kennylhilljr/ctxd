@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Stop-hook nudge rules are configurable per scope ([#374](https://github.com/kennylhilljr/ctxd/issues/374))
+
+`config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid.
+
 ### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
 
 `context_search` accepted `max_tokens` but never applied it. It now returns the best-ranked results whose whole response, provenance lines included, fits the budget (default 1,000 estimated tokens), and sets `truncated` with a `hint` naming a narrower search when it cuts any. A budget too small for the first result returns none. Each search result and each `context_handoff` `latest` item has a new `provenance` field. R7 prompt hints still show up to 3 titles.

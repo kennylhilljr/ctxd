@@ -41,7 +41,7 @@ import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
 import { isSafeSessionRef, sessionStatePath, type Checkpoint } from "./checkpoint.js";
-import { evaluateStop, initialSessionState, type NudgeConfig, type SessionState, type StopObservation } from "./nudge.js";
+import { evaluateStop, initialSessionState, resolveNudgeConfig, type SessionState, type StopObservation } from "./nudge.js";
 import { gitBranch, gitChangedFiles, gitHead, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
 
 function sessionFilePath(ctx: HookContext, suffix: string): string {
@@ -112,12 +112,7 @@ export async function stopHandler(ctx: HookContext): Promise<HookResult> {
   if (!ctx.scope) return undefined; // nothing to nudge about without a scope
   if (!isFlagOn(ctx.flags, "hooks.nudge")) return undefined; // never blocks; the checkpoint above still ran
 
-  const config: NudgeConfig = {
-    enabled: ctx.config?.nudge.enabled ?? true,
-    minMinutesBetween: ctx.config?.nudge.min_minutes_between ?? 30,
-    turnsThreshold: ctx.config?.nudge.turns_threshold ?? 20,
-    completionMarkers: ctx.config?.nudge.completion_markers ?? ["done", "implemented", "merged", "complete"],
-  };
+  const config = resolveNudgeConfig(ctx.config?.nudge, ctx.scope);
   const path = sessionFilePath(ctx, ".json");
   const prev = readStateFile<SessionState>(path) ?? initialSessionState(ctx.scope, null);
   const scopeId = scopeIdOf(ctx);

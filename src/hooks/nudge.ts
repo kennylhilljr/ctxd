@@ -3,6 +3,8 @@
  * Pure function: callers load and persist SessionState and gather the observations.
  */
 
+import type { CtxdConfig } from "../config/config.js";
+
 export interface NudgeConfig {
   enabled: boolean;
   minMinutesBetween: number;
@@ -34,6 +36,21 @@ export interface NudgeDecision {
   block: boolean;
   reason?: string;
   state: SessionState;
+}
+
+/**
+ * The rules for one session's scope (FR-8): `[nudge.scopes.<scope>]` over `[nudge]`, key by key.
+ * A global `enabled = false` stays off whatever a scope says.
+ */
+export function resolveNudgeConfig(nudge: CtxdConfig["nudge"] | undefined, scope: string | null): NudgeConfig {
+  const scopes = nudge?.scopes;
+  const own = scope !== null && scopes && Object.hasOwn(scopes, scope) ? scopes[scope] : undefined;
+  return {
+    enabled: (nudge?.enabled ?? true) && (own?.enabled ?? true),
+    minMinutesBetween: own?.min_minutes_between ?? nudge?.min_minutes_between ?? 30,
+    turnsThreshold: own?.turns_threshold ?? nudge?.turns_threshold ?? 20,
+    completionMarkers: own?.completion_markers ?? nudge?.completion_markers ?? ["done", "implemented", "merged", "complete"],
+  };
 }
 
 export function nudgeReason(scope: string): string {

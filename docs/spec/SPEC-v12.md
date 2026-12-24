@@ -29,7 +29,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | Sections | Topic | Detail in |
 |---|---|---|
 | 1, 2 | Architecture, stack | This document |
-| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v7.md) (3.3 scope resolution and bypass) |
+| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v4.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v7.md) (3.3 scope resolution and bypass) |
 | 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v3.md) |
 | 6, 6.1 | Write path, sanitization pipeline | [LLD: Write path](../lld/LLD-write-path-v1.md) |
 | 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v18.md) |
@@ -53,7 +53,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 
 | Component PRD | Spec sections | LLD and contracts |
 |---|---|---|
-| [Feature flags](../prd/components/PRD-feature-flags-v5.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v3.md), [LLD: Replication](../lld/LLD-replication-v18.md) |
+| [Feature flags](../prd/components/PRD-feature-flags-v5.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v4.md), [LLD: Replication](../lld/LLD-replication-v18.md) |
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v3.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v8.md) |
@@ -124,7 +124,7 @@ Items marked **(verify)** depend on third-party behavior that must be confirmed 
 | `~/Library/Application Support/ctxd/mirror/` | Optional editable Markdown mirror (12.1); never inside a repository |
 | `~/Library/Logs/ctxd/` | Logs |
 
-Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v7.md).
+Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v4.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v7.md).
 
 ## 4. Data model
 
