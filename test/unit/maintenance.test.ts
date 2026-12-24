@@ -11,7 +11,7 @@ import { upsertSession } from "../../src/hooks/sessions.js";
 import { startServer } from "../../src/server/mcp.js";
 import { handleClaim } from "../../src/store/claim.js";
 import { openDatabase } from "../../src/store/db.js";
-import { DELETE_BATCH_SIZE, runMaintenance } from "../../src/store/maintenance.js";
+import { DELETE_BATCH_SIZE, isPid, runMaintenance } from "../../src/store/maintenance.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 
 /** Daily cleanup of local data past its retention limit (BS-20 metering and rejections, HK-12 hook session files). */
@@ -228,13 +228,18 @@ describe("hook session file retention (HK-12)", () => {
   it("HK-12: keeps files whose process id or creation time ctxd could not have written", async () => {
     const f = setup();
     const names = [
-      ...["999999999999999999999999999999", "4194305", "0", "0123"].map((pid) => `claude-code-notes.json.${pid}.tmp`),
+      ...["999999999999999999999999999999", "4194305", "4194304", "0", "0123"].map((pid) => `claude-code-notes.json.${pid}.tmp`),
       "claude-code-notes.1.ticket.json.lock",
       "skill-sync.99999999999999999999.ticket.json.lock",
     ];
     const paths = names.map((name) => addFile(join(f.sessionsDir, name), 100 * DAY));
     expect((await runMaintenance(f.db, f.dataDir, NOW)).sessionFiles).toBe(0);
     expect(paths.filter((p) => !existsSync(p))).toEqual([]);
+  });
+
+  it("HK-12: a temporary file's process id must be below the platform's exclusive limit", () => {
+    expect(["1", "4194303", "4194304"].map((pid) => isPid(pid, "linux"))).toEqual([true, true, false]);
+    expect(["1", "99998", "99999"].map((pid) => isPid(pid, "darwin"))).toEqual([true, true, false]);
   });
 
   it("HK-12: leaves a file whose lock a hook holds", async () => {

@@ -51,10 +51,12 @@ async function deleteOldRows(
   }
 }
 
-/** A pid as `process.pid` prints it, up to the platform's largest (macOS 99999, Linux 2^22). */
-const MAX_PID = process.platform === "darwin" ? 99_999 : 4_194_304;
-function isPid(text: string): boolean {
-  return /^[1-9]\d{0,6}$/.test(text) && Number(text) <= MAX_PID;
+/**
+ * A pid as `process.pid` prints it. Both kernels allocate strictly below their limit: PID_MAX
+ * (99999) on macOS, and at most 2^22 for pid_max on Linux.
+ */
+export function isPid(text: string, platform: NodeJS.Platform = process.platform): boolean {
+  return /^[1-9]\d{0,6}$/.test(text) && Number(text) < (platform === "darwin" ? 99_999 : 4_194_304);
 }
 
 /** `Date.now()` in a ticket name: 13 digits from 2001 to 2286. */
