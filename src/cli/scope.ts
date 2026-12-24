@@ -10,7 +10,7 @@ import { REPLICATIONS, SYSTEM_SCOPE_ID, VENDOR_POLICIES, type Replication, type 
 import { bindScope, unbindScope } from "../store/scopeRepos.js";
 import { previewRollback, executeRollback } from "../store/rollback.js";
 import { CtxdError } from "../core/errors.js";
-import { INTENT_POLICIES, type IntentPolicy } from "../store/materialize.js";
+import { effectiveIntentPolicy, INTENT_POLICIES, type IntentPolicy } from "../store/snapshot.js";
 import type { WriteContext } from "../store/write.js";
 import { isValidScopeName } from "../fsview/paths.js";
 
@@ -43,7 +43,8 @@ export function setIntentPolicyCommand(ctx: WriteContext, name: string, policy: 
     return 1;
   }
   appendAclEvent(ctx, scope.scope_id, { action: "scope_intent_policy_set", intent_policy: policy });
-  console.log(`ctxd scope set: ${name} (intent policy: ${policy})`);
+  const effective = effectiveIntentPolicy(ctx.db, scope.scope_id);
+  console.log(`ctxd scope set: ${name} (intent policy: ${policy}${effective === policy ? "" : `; a pool default makes it ${effective}`})`);
   return 0;
 }
 

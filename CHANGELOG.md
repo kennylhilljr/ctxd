@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Add: `ctxd pool set-defaults <pool>` and strictest-wins pool policies ([#378](https://github.com/kennylhilljr/ctxd/issues/378))
+
+A pool can now set defaults for vendor policy, replication, review policy and intent policy, and `ctxd pool show` prints them. They apply live to every scope the pool grants: the strictest of the scope's own setting and its pools' defaults wins, so a default never loosens a scope. For review policy, an agent's write is auto-accepted only when the scope's rules and every such pool's rules accept it. The change is a `pool_defaults_set` acl event, so it replicates and survives `ctxd rebuild`; the latest change to each default wins, and unknown keys or values from a peer are ignored. A node running an older version refuses the event and does not enforce the defaults until it is upgraded. The mobile inbox now honors pool defaults too, and also excludes scopes with `local` replication, which it previously let through.
+
 ### Add: `ctxd scope set <name> --intent-policy observe|warn|strict` ([#377](https://github.com/kennylhilljr/ctxd/issues/377))
 
 A scope's intent policy decides what happens when claims overlap, but nothing could change it from the default, `warn`. The new human CLI command does. It records a `scope_intent_policy_set` acl event, so the change replicates, survives `ctxd rebuild`, and the latest of two concurrent changes wins on every node. A value other than `observe`, `warn` or `strict` from a peer is not applied. A node running an older version refuses the new event and retries it after it is upgraded.

@@ -11,7 +11,7 @@ import { persistOverlaps, scanOverlappingLeases } from "../claims/overlap.js";
 import { syncFreshness } from "../sync/freshness.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { applyEvent } from "./materialize.js";
-import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
+import { effectiveIntentPolicy, loadAccessSnapshot, loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
 import { writeEntry, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
@@ -249,7 +249,7 @@ function claimTaskInTransaction(
   const overlaps: OverlapOut[] = scan.overlaps.map((o) => ({ task_id: o.taskId, ref: formatRef(scope.name, o.taskId), holder: loadClientName(db, o.holder), patterns: o.pairs }));
   const intentUnknown = scan.intentUnknown;
 
-  const intentPolicy = (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scope.id) as { intent_policy: string }).intent_policy;
+  const intentPolicy = effectiveIntentPolicy(db, scope.id);
   if (intentPolicy === "strict" && overlaps.length > 0 && !(client.vendor === "human" && input.take_over)) {
     throw new CtxdError("CLAIM_OVERLAP", "This claim overlaps an existing one", { overlaps });
   }

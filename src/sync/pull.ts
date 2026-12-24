@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import type { NodeRole, Replication } from "../core/kinds.js";
 import { nowIso } from "../core/time.js";
 import { mayReplicate } from "../security/policy.js";
+import { effectiveReplication } from "../store/snapshot.js";
 import { redactSecrets, sanitize } from "../security/redact.js";
 import { applyEvent, retryPendingEmbeddings, toWireEvent, type ApplyResult, type EventRow, type WireEvent } from "./apply.js";
 import { verifySigningCutoff, type SigningCutoff } from "../security/event-signatures.js";
@@ -88,9 +89,13 @@ export function servePull(
 
   const through: Record<string, number> = {};
   const events: (WireEvent | EncryptedWireEvent)[] = [];
+  // Pool defaults come from the main database, for sealed rows too: it holds every pool and grant.
+  const replicationOf = new Map<string, Replication>();
   for (const row of page) {
     through[row.origin_node] = Math.max(through[row.origin_node] ?? 0, row.origin_seq);
-    if (!mayReplicate(row.scope_replication, requesterRole)) continue;
+    let replication = replicationOf.get(row.scope_id);
+    if (replication === undefined) replicationOf.set(row.scope_id, (replication = effectiveReplication(db, row.scope_id, row.scope_replication)));
+    if (!mayReplicate(replication, requesterRole)) continue;
     if (row.sealed_pool_id) {
       const enrolled = db.prepare("SELECT 1 FROM pool_enrollments WHERE pool_id = ? AND node_id = ?").get(row.sealed_pool_id, req.node);
       if (!enrolled || !sealedKeys) continue;

@@ -1,4 +1,4 @@
-/** `ctxd pool create|show|grant|revoke|add-member|remove-member|seal|enroll|approve-key-transfer|lock` (SPEC v6 section 13). */
+/** `ctxd pool create|show|set-defaults|grant|revoke|add-member|remove-member|seal|enroll|approve-key-transfer|lock` (SPEC v6 section 13). */
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { join } from "node:path";
@@ -7,7 +7,8 @@ import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./c
 import { openDatabase } from "../store/db.js";
 import { deterministicId } from "../core/ids.js";
 import { appendAclEvent } from "../store/acl.js";
-import { GRANT_LEVELS, type AccessLevel } from "../core/kinds.js";
+import { GRANT_LEVELS, REPLICATIONS, VENDOR_POLICIES, type AccessLevel } from "../core/kinds.js";
+import { INTENT_POLICIES, isPoolDefault, loadClient, parsePoolDefaults, POOL_DEFAULT_KEYS } from "../store/snapshot.js";
 import type { WriteContext } from "../store/write.js";
 import { loadConfig, type CtxdConfig } from "../config/config.js";
 import { isFlagOn, requireFlag, resolveFlags } from "../config/flags.js";
@@ -19,8 +20,8 @@ import { approveKeyTransfer, completeKeyTransfer, type SignedPrekey } from "../s
 import type { CiphertextEnvelope } from "../sealed/crypto.js";
 import { migratePeerOutgoingTokensQuietly, readPeerOutgoingToken } from "../sync/peer-token.js";
 
-function findPool(db: Database.Database, name: string): { pool_id: string } | undefined {
-  return db.prepare("SELECT pool_id FROM pools WHERE name = ?").get(name) as { pool_id: string } | undefined;
+function findPool(db: Database.Database, name: string): { pool_id: string; defaults: string } | undefined {
+  return db.prepare("SELECT pool_id, defaults FROM pools WHERE name = ?").get(name) as { pool_id: string; defaults: string } | undefined;
 }
 
 // Excludes the reserved `_system` scope (kind 'system'): it holds acl events only, never
@@ -56,6 +57,66 @@ export function showPool(db: Database.Database, name: string): number {
   console.log(`pool: ${name}`);
   console.log(`  grants: ${grants.length ? grants.map((g) => `${g.scope}:${g.level}`).join(", ") : "(none)"}`);
   console.log(`  members: ${members.length ? members.map((m) => m.principal).join(", ") : "(none)"}`);
+  console.log(`  defaults: ${formatDefaults(parsePoolDefaults(pool.defaults))}`);
+  return 0;
+}
+
+type DefaultKey = (typeof POOL_DEFAULT_KEYS)[number];
+const optionOf = (key: DefaultKey) => key.replace("_", "-") as "vendor-policy" | "replication" | "review-policy" | "intent-policy";
+
+function formatDefaults(defaults: Partial<Record<DefaultKey, unknown>>): string {
+  const set = POOL_DEFAULT_KEYS.filter((key) => defaults[key] !== undefined);
+  if (set.length === 0) return "(none)";
+  return set.map((key) => `${key.replace("_", " ")}: ${defaults[key] === null ? "unset" : typeof defaults[key] === "string" ? defaults[key] : JSON.stringify(defaults[key])}`).join(", ");
+}
+
+const SET_DEFAULTS_USAGE = `Usage: ctxd pool set-defaults <pool> [--vendor-policy ${VENDOR_POLICIES.join("|")}] [--replication ${REPLICATIONS.join("|")}] [--review-policy <JSON list of rules>] [--intent-policy ${INTENT_POLICIES.join("|")}]
+  At least one option; "unset" clears that default. A review policy of [] auto-accepts nothing.`;
+
+/**
+ * `ctxd pool set-defaults <pool>` (PA-8, human only). Only the given defaults change. They apply
+ * live to every scope the pool grants, where the strictest of the scope's own setting and its
+ * pools' defaults wins, so a default never loosens a scope.
+ */
+export function setPoolDefaults(ctx: WriteContext, pool: string, options: Partial<Record<ReturnType<typeof optionOf>, string>>): number {
+  if (loadClient(ctx.db, ctx.clientId)?.vendor !== "human") {
+    console.error("ctxd pool: only the human client can change a pool's defaults.");
+    return 1;
+  }
+  const poolRow = findPool(ctx.db, pool);
+  if (!poolRow) {
+    console.error(`ctxd pool: "${pool}" not found.`);
+    return 1;
+  }
+  const change: Partial<Record<DefaultKey, unknown>> = {};
+  for (const key of POOL_DEFAULT_KEYS) {
+    const raw = options[optionOf(key)];
+    if (raw === undefined) continue;
+    let value: unknown = raw;
+    if (raw === "unset") value = null;
+    else if (key === "review_policy") {
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        value = undefined;
+      }
+    }
+    if (value !== null && !isPoolDefault(key, value)) {
+      console.error(
+        key === "review_policy"
+          ? 'ctxd pool: --review-policy must be a JSON list of auto-accept rules, such as [{"kind":"decision","confirmed_by_user":true,"action":"auto-accept"}]. Each rule names a kind other than skill or preference, and a client or "confirmed_by_user": true.'
+          : `ctxd pool: "${raw}" is not a valid --${optionOf(key)}.\n${SET_DEFAULTS_USAGE}`,
+      );
+      return 1;
+    }
+    change[key] = value;
+  }
+  if (Object.keys(change).length === 0) {
+    console.error(SET_DEFAULTS_USAGE);
+    return 1;
+  }
+  appendAclEvent(ctx, poolRow.pool_id, { action: "pool_defaults_set", defaults: change });
+  console.log(`ctxd pool set-defaults: ${pool} (${formatDefaults(change)})`);
   return 0;
 }
 
@@ -319,12 +380,21 @@ export async function run(argv: string[]): Promise<number> {
       tag: { type: "boolean" },
       "transfer-id": { type: "string" },
       yes: { type: "boolean" },
+      "vendor-policy": { type: "string" },
+      replication: { type: "string" },
+      "review-policy": { type: "string" },
+      "intent-policy": { type: "string" },
       "data-dir": { type: "string" },
       config: { type: "string" },
     },
     allowPositionals: true,
     strict: true,
   });
+  const strayDefault = sub === "set-defaults" ? undefined : POOL_DEFAULT_KEYS.map(optionOf).find((option) => values[option] !== undefined);
+  if (strayDefault) {
+    console.error(`ctxd pool: --${strayDefault} applies only to set-defaults.`);
+    return 1;
+  }
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const config = loadConfig(resolveConfigPath({ configPath: values.config }));
   const flags = resolveFlags(config);
@@ -351,6 +421,14 @@ export async function run(argv: string[]): Promise<number> {
           return 1;
         }
         return showPool(db, name);
+      }
+      case "set-defaults": {
+        const name = positionals[0];
+        if (!name) {
+          console.error(SET_DEFAULTS_USAGE);
+          return 1;
+        }
+        return setPoolDefaults(humanContext(), name, values);
       }
       case "grant": {
         const [pool, scope] = positionals;
@@ -454,7 +532,7 @@ export async function run(argv: string[]): Promise<number> {
         return 0;
       }
       default:
-        console.error(`ctxd pool: unknown subcommand "${sub}". Use create, show, grant, revoke, add-member, remove-member, seal, enroll, approve-key-transfer, rekey or lock.`);
+        console.error(`ctxd pool: unknown subcommand "${sub}". Use create, show, set-defaults, grant, revoke, add-member, remove-member, seal, enroll, approve-key-transfer, rekey or lock.`);
         return 2;
     }
   } finally {
