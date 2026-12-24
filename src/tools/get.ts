@@ -208,10 +208,18 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     }
     // Without a brief, the first entry is always returned, however large.
     while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
-    // Still over (a small budget, or several briefs): cut the briefs themselves, last one first.
-    for (const { folder } of [...briefs].reverse()) {
-      while (folder.children.length > 1 && excess() > 0) folder.children.pop();
+    // Still over: shorten folders, then leave them out, last one first and briefs after the others.
+    // The first brief is never left out, only shortened.
+    if (excess() > 0 && folders.length) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
+    const first = briefs[0]?.folder;
+    const byBrief = new Set(briefs.map((b) => b.folder));
+    for (const folder of [...folders.filter((f) => byBrief.has(f)), ...folders.filter((f) => !byBrief.has(f))].reverse()) {
+      if (excess() <= 0) break;
+      // A brief's text matters most; elsewhere the children do, and the overview only repeats them.
+      if (byBrief.has(folder)) dropChildren(folder, excess(), 1);
       while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
+      if (folder === first || !byBrief.has(folder)) dropChildren(folder, excess(), 0);
+      if (folder !== first && excess() > 0) folders.splice(folders.indexOf(folder), 1);
     }
   }
 
@@ -221,6 +229,11 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   }
 
   return response();
+}
+
+/** Drop a folder's last children until `over` characters are gone or `keep` are left. */
+function dropChildren(folder: FolderOut, over: number, keep: number): void {
+  while (over > 0 && folder.children.length > keep) over -= JSON.stringify(folder.children.pop()).length;
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */

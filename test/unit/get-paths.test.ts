@@ -226,6 +226,49 @@ describe("brief and skill paths (FS-1, FS-2, KM-17, #366)", () => {
     }
   });
 
+  it("fits a brief batched with large folders, shortening the folders before the brief (FS-1, FS-2)", () => {
+    const f = setup();
+    f.write({ kind: "brief", title: "Project brief" });
+    f.write({ kind: "handoff", title: "Parser half done", body: "Next: finish the parser." });
+    for (let i = 10; i < 40; i++) f.write({ kind: "skill", title: `skill-${i}`, body: skillBody(`skill-${i}`) });
+    const [brief, skills] = ["ctxd://notes/brief.md", "ctxd://notes/skills/"];
+    const sized = (max_tokens: number, ...ids: string[]) => contextGet(f.codex, { ids, related: false, max_tokens }) as Result & { truncated: boolean; hint?: string };
+    const full = sized(8000, brief, skills);
+    expect(full.truncated).toBe(false);
+    expect(full.folders![1]!.children).toHaveLength(30);
+    const { brief: micro } = assembleBrief(f.codex, { scope: "notes", size: "micro" }) as { brief: string };
+    expect(micro).toContain("finish the parser");
+    for (const ids of [[brief, skills], [skills, brief], [skills, brief, skills, "ctxd://notes/", "ctxd://"], [skills]]) {
+      const result = sized(500, ...ids);
+      expect(JSON.stringify(result).length, ids.join()).toBeLessThanOrEqual(2000);
+      expect(result).toMatchObject({ truncated: true, hint: expect.stringContaining("one at a time") });
+      if (ids.includes(brief)) expect(result.folders!.find((x) => x.path === brief)!.overview).toBe(micro);
+    }
+    // What is left of the budget still goes to the listing.
+    const listed = sized(500, brief, skills).folders!.find((x) => x.path === skills)!;
+    expect(listed.abstract).toBe("30 skills");
+    expect(listed.children.length).toBeGreaterThan(0);
+  });
+
+  it("leaves out whole briefs when the metadata of many brief paths is over the budget (FS-1)", () => {
+    const f = setup();
+    const paths = Array.from({ length: 10 }, (_, i) => `sample-app-${i}-${"long-name-".repeat(4)}x`).map((name) => {
+      const id = newId();
+      f.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, ?, ?)").run(id, name, now());
+      f.write({ scope: name, kind: "brief", title: "Project brief", body: "word ".repeat(60) });
+      f.write({ scope: name, kind: "handoff", title: "Parser half done", body: "Next: finish the parser." });
+      return `ctxd://${name}/brief.md`;
+    });
+    const result = contextGet(f.human, { ids: paths, related: false, max_tokens: 500 }) as Result;
+    const bare = result.folders!.map((x) => x.path);
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(2000);
+    expect(bare).toEqual(paths.slice(0, bare.length)); // the first ones asked for stay
+    expect(bare.length).toBeGreaterThan(0);
+    expect(bare.length).toBeLessThan(10);
+    expect(result.folders![0]!.overview).toContain("finish the parser");
+    expect(result).toMatchObject({ truncated: true, hint: expect.stringContaining("left out") });
+  });
+
   it("lists every stored brief entry when there are several, with the assembled brief (FS-1, KM-17)", () => {
     const f = setup();
     const first = f.write({ kind: "brief", title: "First brief" });
