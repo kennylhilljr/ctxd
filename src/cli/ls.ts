@@ -23,8 +23,7 @@ export function printLs(db: Database.Database, path: string): number {
     return 0;
   }
   if (result.entries.length) {
-    const e = result.entries[0]!;
-    console.log(`${e.path}  (${e.kind})  ${e.summary}`);
+    for (const e of result.entries) console.log(`${e.path}  (${e.kind})  ${e.summary}`);
     return 0;
   }
   throw new CtxdError("NOT_FOUND", `Nothing found at ${path}`);

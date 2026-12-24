@@ -5,6 +5,7 @@ import { sealedPoolsForEntry, sealedPoolsForSkill } from "../sealed/lookup.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
 import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
+import { localDate } from "../core/dates.js";
 import type { Kind, ScopeKind } from "../core/kinds.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { estimateTokens } from "../core/tokens.js";
@@ -98,6 +99,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
 
   const entries: EntryOut[] = [];
   const folders: FolderOut[] = [];
+  let pathNotFound = false;
 
   for (const id of input.ids) {
     if (id.startsWith("skill:")) {
@@ -115,7 +117,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       } catch (err) {
         throw err instanceof CtxdError ? err : new CtxdError("VALIDATION", "Invalid ctxd:// path", {}, "ids");
       }
-      resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders);
+      if (!resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders)) pathNotFound = true;
       continue;
     }
     const ref = parseRef(id);
@@ -130,6 +132,11 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     const s = scopeById.get(row.scope_id)!;
     entries.push(toEntryOut(db, row, s.row.name, s.info.kind));
   }
+
+  // LLD data model 4.2: a path into an unreadable scope answers exactly like one into a scope that
+  // does not exist. The message is constant so the two cannot be told apart. A batch that resolved
+  // something else still returns it, as unreadable ids do.
+  if (pathNotFound && !entries.length && !folders.length) throw new CtxdError("NOT_FOUND", "Path not found", {}, "ids");
 
   for (const e of entries) {
     if (e.status !== "superseded" || typeof e.id !== "string") continue;
@@ -298,7 +305,7 @@ function resolvePath(
   readOrDeny: (scopeId: string) => boolean,
   entries: EntryOut[],
   folders: FolderOut[],
-): void {
+): boolean {
   const { db } = ctx;
   const visible = (r: EntryRow): boolean => !isHiddenProposedSkill(ctx, r);
   if (parsed.type === "root") {
@@ -309,16 +316,44 @@ function resolvePath(
       overview: readableScopes.map((s) => s.row.name).join("\n"),
       children: readableScopes.map((s) => ({ path: `ctxd://${s.row.name}/`, summary: s.row.name })),
     });
-    return;
+    return true;
   }
   // Any path inside a scope the client cannot read is a denied read (PA-AC-1), including path
-  // types resolved below or not yet resolved at all (brief.md, skills/, journal, summaries).
+  // types not resolved below (summary files).
   const target = parsed.type === "summary" ? (parsed.of.at === "root" ? undefined : parsed.of.scope) : parsed.scope;
-  const targetScope = target === undefined ? undefined : scopeByName.get(target);
-  if (targetScope && !readOrDeny(targetScope.row.scope_id)) return;
+  if (target === undefined) return true; // the root's own summary files
+  const scope = scopeByName.get(target);
+  if (!scope || !readOrDeny(scope.row.scope_id)) return false;
+  const root = `ctxd://${scope.row.name}/`;
+  /** Rows of one kind the caller may see, oldest first. */
+  const rowsOf = (kind: Kind): EntryRow[] =>
+    (db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? ORDER BY e.created_hlc, e.entry_id`).all(scope.row.scope_id, kind) as EntryRow[]).filter(visible);
+  const child = (path: string, r: EntryRow): FolderOut["children"][number] => ({
+    path,
+    ref: formatRef(scope.row.name, r.entry_id),
+    kind: r.kind,
+    summary: r.summary,
+    status: r.status,
+  });
+  /** A file path: its entry, or, when several match, a listing of all of them (LLD 4.2 "Collisions"). */
+  const file = (path: string, rows: EntryRow[]): void => {
+    if (rows.length === 1) entries.push(toEntryOut(db, rows[0]!, scope.row.name, scope.info.kind));
+    else if (rows.length > 1)
+      folders.push({
+        path,
+        abstract: `${rows.length} entries share this path`,
+        overview: clipOverview(rows.map((r) => r.summary)),
+        children: rows.map((r) => child(path, r)),
+      });
+  };
+  /** Entries matching a slug; retired ones only count when no listed entry has it. */
+  const bySlug = (rows: EntryRow[], slug: string): EntryRow[] => {
+    const matches = rows.filter((r) => r.slug === slug);
+    const listed = matches.filter(isListed);
+    return listed.length ? listed : matches;
+  };
+
   if (parsed.type === "scope" || parsed.type === "folder") {
-    const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return; // unreadable -> resolves to nothing
     if (parsed.type === "scope") {
       // Another agent's proposed skill does not count toward the listing (SK-AC-3).
       const queried = db
@@ -341,7 +376,7 @@ function resolvePath(
         overview: counts.map((c) => `${c.kind}: ${c.n}`).join("\n"),
         children: counts.map((c) => ({ path: childFolderPath(parsed.scope, c.kind, scope.info.kind), summary: `${c.n} ${c.kind} entries` })),
       });
-      return;
+      return true;
     }
     const kindRows = db
       .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.status IN ('active','proposed')`)
@@ -361,26 +396,86 @@ function resolvePath(
         status: r.status,
       })),
     });
-    return;
+    return true;
   }
   if (parsed.type === "entry") {
-    const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return;
-    const row = db
-      .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.slug = ?`)
-      .get(scope.row.scope_id, parsed.kind, parsed.slug) as EntryRow | undefined;
-    if (row && visible(row)) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
-    return;
+    file(`${root}${parsed.folder}/${parsed.slug}.md`, bySlug(rowsOf(parsed.kind), parsed.slug));
+  } else if (parsed.type === "brief") {
+    // The brief entry in force; a proposed one stands in only while there is none.
+    const rows = rowsOf("brief");
+    const current = rows.filter((r) => r.status === "active" || r.status === "flagged");
+    file(`${root}brief.md`, current.length ? current : rows.filter((r) => r.status === "proposed"));
+  } else if (parsed.type === "skill" || parsed.type === "skills") {
+    // A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3).
+    const byName = new Map<string, EntryRow>();
+    for (const r of rowsOf("skill").filter(isListed)) {
+      const held = byName.get(r.skill_name!);
+      if (!held || (held.status !== "active" && r.status === "active")) byName.set(r.skill_name!, r);
+    }
+    if (parsed.type === "skill") {
+      const row = byName.get(parsed.name);
+      if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
+    } else {
+      const skills = [...byName.values()].sort((a, b) => (a.skill_name! < b.skill_name! ? -1 : 1));
+      folders.push({
+        path: `${root}skills/`,
+        abstract: `${skills.length} skills`,
+        overview: clipOverview(skills.map((r) => `${r.skill_name}: ${r.summary}`)),
+        children: skills.map((r) => child(`${root}skills/${r.skill_name}/SKILL.md`, r)),
+      });
+    }
+  } else if (parsed.type === "journalDay") {
+    const onDay = rowsOf("journal").filter((r) => {
+      const d = localDate(hlcToMs(r.created_hlc));
+      return d.year === parsed.year && d.month === parsed.month && d.day === parsed.day;
+    });
+    const path = `${root}journal/${parsed.year}/${parsed.month}/${parsed.day}.md`;
+    if (parsed.slug !== undefined) file(`${path}#${parsed.slug}`, bySlug(onDay, parsed.slug));
+    else for (const r of onDay.filter(isListed)) entries.push(toEntryOut(db, r, scope.row.name, scope.info.kind));
+  } else if (parsed.type === "journal") {
+    folders.push(journalFolder(db, root, rowsOf("journal").filter(isListed), parsed.year, parsed.month));
   }
-  if (parsed.type === "skill") {
-    const scope = scopeByName.get(parsed.scope);
-    if (!scope || !canRead(scope.row.scope_id)) return;
-    const row = db
-      .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.skill_name = ? AND e.status = 'active'`)
-      .get(scope.row.scope_id, parsed.name) as EntryRow | undefined;
-    if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
-    return;
-  }
-  // Journal-folder and bare skills/ listings are deferred: M1 slice 5 covers root, scope,
-  // kind-folder and entry/skill resolution; journal day-buckets land with M2's journal surface.
+  return true; // summary files inside a readable scope are not served yet
+}
+
+/** Entries a listing shows (LLD data model 4.2). */
+function isListed(r: EntryRow): boolean {
+  return !r.purged_at && (r.status === "active" || r.status === "proposed" || r.status === "flagged");
+}
+
+/** LLD 4.2: an `.overview` is at most about 4,000 characters. */
+function clipOverview(lines: readonly string[]): string {
+  const text = lines.join("\n");
+  return text.length > 4000 ? `${text.slice(0, 3999)}…` : text;
+}
+
+/** `journal/`, `journal/<y>/` or `journal/<y>/<m>/`: the next level down, with counts by significance. */
+function journalFolder(db: Database.Database, root: string, rows: EntryRow[], year?: string, month?: string): FolderOut {
+  const dated = rows
+    .map((r) => ({ r, d: localDate(hlcToMs(r.created_hlc)) }))
+    .filter(({ d }) => (year === undefined || d.year === year) && (month === undefined || d.month === month));
+  const group = (key: (d: (typeof dated)[number]["d"]) => string): [string, EntryRow[]][] => {
+    const out = new Map<string, EntryRow[]>();
+    for (const { r, d } of dated) out.set(key(d), [...(out.get(key(d)) ?? []), r]);
+    return [...out].sort(([a], [b]) => (a < b ? -1 : 1));
+  };
+  const counts = (list: readonly EntryRow[]): string => {
+    const by = new Map<string, number>();
+    for (const r of list) by.set(r.significance ?? "routine", (by.get(r.significance ?? "routine") ?? 0) + 1);
+    return [`${list.length} entries`, [...by].sort().map(([s, n]) => `${s}: ${n}`).join(", ")].filter(Boolean).join("; ");
+  };
+  const path = `${root}journal/${year === undefined ? "" : `${year}/`}${month === undefined ? "" : `${month}/`}`;
+  const children = group((d) => (year === undefined ? d.year : month === undefined ? d.month : d.day)).map(([part, list]) => ({
+    path: `${path}${part}${month === undefined ? "/" : ".md"}`,
+    summary: counts(list),
+  }));
+  const now = Date.now();
+  // Newest day first, so the clip drops the oldest.
+  const days = group((d) => `${d.year}-${d.month}-${d.day}`)
+    .reverse()
+    .map(([day, list]) => {
+      const top = list.map((r) => ({ r, imp: entryImportance(db, r, now) })).sort((a, b) => b.imp - a.imp)[0]!.r;
+      return `${day}: ${counts(list)}; top: ${top.summary}`;
+    });
+  return { path, abstract: counts(dated.map(({ r }) => r)).slice(0, 200), overview: clipOverview(days), children };
 }

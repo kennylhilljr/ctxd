@@ -22,12 +22,15 @@ export function printRead(db: Database.Database, path: string): number {
   const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
 
   if (result.entries.length) {
-    const e = result.entries[0]!;
-    console.log(`${e.path}  (${e.kind}, ${e.status})`);
-    console.log(`Title: ${e.title}`);
-    if (e.superseded_by) console.log(`Superseded by: ${formatSupersededBy(e.superseded_by)}`);
-    console.log("");
-    console.log(e.body);
+    // A journal day file holds several entries.
+    result.entries.forEach((e, i) => {
+      if (i > 0) console.log("");
+      console.log(`${e.path}  (${e.kind}, ${e.status})`);
+      console.log(`Title: ${e.title}`);
+      if (e.superseded_by) console.log(`Superseded by: ${formatSupersededBy(e.superseded_by)}`);
+      console.log("");
+      console.log(e.body);
+    });
     return 0;
   }
   if (result.folders?.length) {

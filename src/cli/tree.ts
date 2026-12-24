@@ -20,7 +20,7 @@ const DEFAULT_DEPTH = 2;
 
 /**
  * Print every child's line unconditionally, before attempting to recurse into it -- a child
- * folder contextGet can't resolve yet (e.g. journal/, deferred past M1 per get.ts's own note)
+ * path contextGet returns no folder for (e.g. a summary file)
  * must still show up as a line, not silently vanish because its own recursive call found nothing.
  */
 function walkChildren(ctx: RequestContext, children: readonly { path: string; summary?: string }[], maxDepth: number, level: number): void {
@@ -46,7 +46,7 @@ export function printTree(db: Database.Database, path: string, depth: number): n
   const ctx = resolveHumanRequestContext(db);
   const result = contextGet(ctx, { ids: [path], related: false, max_tokens: 8000 }) as GetResult;
   if (result.entries.length) {
-    console.log(result.entries[0]!.path);
+    for (const e of result.entries) console.log(e.path);
     return 0;
   }
   if (!result.folders?.length) throw new CtxdError("NOT_FOUND", `Nothing found at ${path}`);
