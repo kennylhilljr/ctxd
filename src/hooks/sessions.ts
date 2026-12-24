@@ -5,6 +5,7 @@
 import type Database from "better-sqlite3";
 import { HlcClock } from "../core/hlc.js";
 import { nowIso } from "../core/time.js";
+import { sanitizeCapture } from "../security/redact.js";
 import type { CtxdHookEvent } from "./adapters.js";
 
 export interface RecoveryIntent {
@@ -31,7 +32,7 @@ export interface UpsertSessionInput {
   nodeId: string;
   /** SessionStart "startup" clears recovery; "resume" and "compact" keep it (SPEC 9.2). */
   clearRecovery?: boolean;
-  /** Explicit recovery to set (e.g. PreCompact's phase and summary); omit to leave the existing value alone. */
+  /** Explicit recovery to set (null clears it; see recoveryForEvent); omit to leave the existing value alone. */
   recovery?: RecoveryIntent | null;
   head?: string | null;
   /** The session's cwd, recorded only on its first upsert (SessionStart): left out of the ON CONFLICT SET below so it survives for the session's life rather than tracking whatever cwd a later event happens to report. */
@@ -49,6 +50,48 @@ export function lastSeenHlc(db: Database.Database, sessionRef: string, clientId:
     | { last_seen_hlc: string }
     | undefined;
   return row?.last_seen_hlc;
+}
+
+const PHASE_MAX_CHARS = 200;
+
+/** The session's newest active claim: not released, expired or suspended (SPEC 7.6.2). */
+function activeClaim(db: Database.Database, sessionRef: string, clientId: string): { task_id: string; title: string | null } | undefined {
+  return db
+    .prepare(
+      `SELECT l.task_id, e.title FROM leases l LEFT JOIN entries e ON e.entry_id = l.task_id
+       WHERE l.session_ref = ? AND l.holder = ? AND l.state = 'active' AND l.suspended_at IS NULL AND l.expires_at > ?
+       ORDER BY l.claim_hlc DESC LIMIT 1`,
+    )
+    .get(sessionRef, clientId, nowIso()) as { task_id: string; title: string | null } | undefined;
+}
+
+/**
+ * HK-13's `recovery` update for one event (SPEC 9.2): Stop records the claimed task, SessionEnd
+ * clears the value when no claim is held, and every other case returns undefined (keep it). The
+ * task title is the only text stored, redacted; prompt and reply text never are. PreCompact has
+ * no request summary to record (the LLD's accepted limitation), so it stays empty. Never throws.
+ */
+export function recoveryForEvent(db: Database.Database, event: CtxdHookEvent, sessionRef: string, clientId: string): RecoveryIntent | null | undefined {
+  if (event !== "stop" && event !== "session-end") return undefined;
+  try {
+    const claim = activeClaim(db, sessionRef, clientId);
+    if (event === "session-end") return claim ? undefined : null;
+    if (!claim) return undefined;
+    const phase = sanitizeCapture(claim.title ?? "", PHASE_MAX_CHARS).replace(/\s+/g, " ").trim();
+    return { task_id: claim.task_id, phase, last_request_summary: "" };
+  } catch {
+    return undefined; // recording is never worth changing what the hook does (SPEC 9.1)
+  }
+}
+
+/** Clears `recovery` once the session holds no claim, for the SessionEnd worker, whose mechanical release runs after the hook. Never throws. */
+export function clearRecoveryIfUnclaimed(db: Database.Database, sessionRef: string, clientId: string): void {
+  try {
+    if (activeClaim(db, sessionRef, clientId)) return;
+    db.prepare("UPDATE sessions SET recovery = NULL WHERE session_ref = ? AND client_id = ?").run(sessionRef, clientId);
+  } catch {
+    // A failed record is not worth failing the SessionEnd work over.
+  }
 }
 
 /** Upserts the row and returns the `last_seen_hlc` it had before, which this call overwrites (read moment R2); undefined for a new row or an event that changes no state. */

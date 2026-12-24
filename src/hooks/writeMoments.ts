@@ -17,7 +17,8 @@
  * Still deferred, not silently skipped:
  * - PreCompact's `recovery` update ("phase and last request summary from the hook input") has no
  *   reliable source: Claude Code and Codex's documented PreCompact payloads carry no such field,
- *   only `session_id`/`cwd`/`trigger`. This only writes the checkpoint file, not a recovery guess.
+ *   only `session_id`/`cwd`/`trigger`. This only writes the checkpoint file and keeps the recovery
+ *   value Stop recorded (HK-13, src/hooks/sessions.ts).
  * - The crash sweep's own mechanical release, for a session that never reaches SessionEnd at all
  *   (no ticket is ever written), still can't do this: a crashed session has no live `cwd` to
  *   check "working tree clean" against, which is exactly what a real SessionEnd's ticket carries
@@ -42,6 +43,7 @@ import type { HookContext, HookResult } from "../cli/hook.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
 import { isSafeSessionRef, sessionStatePath, type Checkpoint } from "./checkpoint.js";
 import { evaluateStop, initialSessionState, resolveNudgeConfig, stateForScope, type SessionState, type StopObservation } from "./nudge.js";
+import { clearRecoveryIfUnclaimed } from "./sessions.js";
 import { gitBranch, gitChangedFiles, gitHead, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
 
 function sessionFilePath(ctx: HookContext, suffix: string): string {
@@ -288,6 +290,7 @@ export function applySessionEndTicket(db: Database.Database, nodeId: string, tic
     flags,
     assumedPools: ticketPools(db, client.client_id, ticket.assumedPools),
   });
+  clearRecoveryIfUnclaimed(db, ticket.sessionRef, client.client_id); // the release above may have left no claim (HK-13)
 }
 
 /** `sessions/<sessionRef>.<createdAtMs>.ticket.json`: creation time in the file name (SPEC 9.10 bullet 3). */

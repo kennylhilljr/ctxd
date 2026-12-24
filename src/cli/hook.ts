@@ -21,7 +21,7 @@ import { openDatabase } from "../store/db.js";
 import { isSafeSessionRef } from "../hooks/checkpoint.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent, type HookAdapter } from "../hooks/adapters.js";
 import { isBypassed, resolveScope } from "../hooks/scope.js";
-import { eventTouchesSessionState, lastSeenHlc, upsertSession } from "../hooks/sessions.js";
+import { eventTouchesSessionState, lastSeenHlc, recoveryForEvent, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
 import { personaScope, resolveSessionPersona, sessionDir } from "../access/persona.js";
@@ -159,6 +159,7 @@ export async function dispatchWithDb(
     event,
     nodeId: node.node_id,
     clearRecovery,
+    recovery: recoveryForEvent(db, event, sessionRef, client.client_id),
     head,
     cwd,
   });
