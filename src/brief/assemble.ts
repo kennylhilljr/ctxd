@@ -104,13 +104,20 @@ export function recordBriefed(db: Database.Database, sections: readonly BriefSec
  * open signals are never dropped; if they alone are over, `brief` is cut, marker included.
  */
 export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
+  return fitBrief(ctx, input).result;
+}
+
+/** assembleBrief plus whether the size's budget cut anything, for metering hook briefs (BS-20). */
+export function fitBrief(ctx: RequestContext, input: BriefInput): { result: { brief: string } & Record<string, unknown>; truncated: boolean } {
   const { notices, sections, ...header } = assembleBriefParts(ctx, input);
   const budget = BASE_CHARS[input.size];
   const kept = dropSectionsToFit(notices, sections, budget);
   recordBriefed(ctx.db, kept);
   const noticeText = notices.join(" ");
   const room = budget - (noticeText ? noticeText.length + 2 : 0);
-  return { ...header, brief: cutToFit(kept.map((s) => s.text).join("\n\n"), Math.max(0, room)), notices };
+  const body = kept.map((s) => s.text).join("\n\n");
+  const brief = cutToFit(body, Math.max(0, room));
+  return { result: { ...header, brief, notices }, truncated: kept.length < sections.length || brief !== body };
 }
 
 /**

@@ -5,11 +5,11 @@
  * `ctxd brief` and the context_brief MCP tool, so a hook-injected brief and a manually requested
  * one are always built the same way.
  *
+ * `assembleBrief`'s `micro` size (used here for resume, fork, compact and clear) is what R2 to R4
+ * ask for, including the latest handoff (R3). R2 adds the entries changed since the session's last
+ * read (`changesSection`). Every brief injected here adds one tool_metrics row (BS-20).
+ *
  * Deferred, not silently skipped:
- * - R2's "plus anything that changed since the session last read" needs a per-session read
- *   cursor that nothing writes yet. `assembleBrief`'s `micro` size (used here for resume, fork,
- *   compact and clear) is otherwise exactly what R2 to R4 ask for, including the latest handoff
- *   (R3): its own section 5 includes that regardless of size, with no extra wiring needed here.
  * - R7 (prompt-time hints on UserPromptSubmit) now has a handler (`promptSearchHandler`, below),
  *   gated by the `hooks.prompt_search` flag (M3 slice 1, PRD-feature-flags-v1); the flag is the
  *   per-machine enable switch, still off by default since it costs tokens on every turn.
@@ -25,11 +25,14 @@
  * (PA-AC-9, PRD-pools-access-v4 PA-3).
  */
 import { HlcClock } from "../core/hlc.js";
-import { assembleBrief, assembleBriefParts, recordBriefed, type BriefInput, type BriefSection } from "../brief/assemble.js";
+import { assembleBriefParts, fitBrief, recordBriefed, type BriefInput, type BriefSection } from "../brief/assemble.js";
 import { composeBriefText, cutToFit, dropSectionsToFit } from "../brief/budget.js";
 import { runSearch } from "../search/fts.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
-import { clientInfoOf, loadScopeInfos } from "../tools/support.js";
+import { clientInfoOf, entryColumns, isHiddenProposedSkill, loadScopeInfos, sessionWorkingSet, type EntryRow } from "../tools/support.js";
+import { estimateTokens } from "../core/tokens.js";
+import { nowIso } from "../core/time.js";
+import { formatRef } from "../model/refs.js";
 import { accessLevel, atLeast, poolsOf } from "../access/level.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
@@ -72,6 +75,85 @@ function unassignedWithoutAccess(ctx: HookContext, rc: RequestContext, scopeName
   return poolsOf(client, snapshot).length === 0 && !atLeast(accessLevel(client, found.info, snapshot, Date.now(), rc.assumedPools), "read");
 }
 
+/** The changes section's own cap, so a long absence cannot crowd out the rest of the micro brief. */
+const CHANGES_MAX_CHARS = 1000;
+const CHANGES_TITLE_CHARS = 80;
+/** The handoff's priority, and placed after it, so under a tight budget the changes are dropped first. */
+const CHANGES_PRIORITY = 5;
+
+/**
+ * R2: the working set's entries changed after `since`, newest first, as ref, kind, status and
+ * title. Lists only what this client may read, and, like search, no purged, retired, quarantined,
+ * unsafe or hidden proposed skill entry. `section` is absent when nothing changed or no line fits.
+ */
+function changesSection(rc: RequestContext, scopeName: string, since: string, maxChars: number): { section?: BriefSection; cut: boolean } {
+  const scopes = loadScopeInfos(rc.db);
+  const named = scopes.find(({ row }) => row.name === scopeName);
+  if (!named) return { cut: false };
+  const client = clientInfoOf(rc);
+  const snapshot = loadAccessSnapshot(rc.db);
+  const names = new Map(
+    scopes
+      .filter(({ info }) => atLeast(accessLevel(client, info, snapshot, Date.now(), rc.assumedPools), "read"))
+      .map(({ row }) => [row.scope_id, row.name]),
+  );
+  const ids = sessionWorkingSet(rc.db, rc, named.row.scope_id).filter((id) => names.has(id));
+  if (ids.length === 0) return { cut: false };
+  const rows = (
+    rc.db
+      .prepare(
+        `SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id IN (${ids.map(() => "?").join(",")})
+         AND e.updated_hlc > ? AND e.purged_at IS NULL AND e.status NOT IN ('superseded','archived','deleted','quarantined')
+         AND NOT EXISTS (SELECT 1 FROM flags f WHERE f.entry_id = e.entry_id AND f.problem = 'unsafe' AND f.resolved IS NULL)
+         ORDER BY e.updated_hlc DESC`,
+      )
+      .all(...ids, since) as EntryRow[]
+  ).filter((row) => !isHiddenProposedSkill(rc, row));
+  if (rows.length === 0) return { cut: false };
+
+  const heading = "Changed since your last read:";
+  const more = "(more: older changes not shown; use context_search)";
+  const lines = rows.map((row) => {
+    const title = row.title.replace(/\s+/g, " ");
+    const short = title.length > CHANGES_TITLE_CHARS ? `${title.slice(0, CHANGES_TITLE_CHARS - 1)}…` : title;
+    return `- ${formatRef(names.get(row.scope_id)!, row.entry_id)} | ${row.kind} | ${row.status} | ${short}`;
+  });
+  const cut = [heading, ...lines].join("\n").length > maxChars;
+  let shown = lines.length;
+  if (cut) {
+    let used = heading.length + more.length + 1;
+    shown = 0;
+    while (shown < lines.length && used + lines[shown]!.length + 1 <= maxChars) used += lines[shown++]!.length + 1;
+  }
+  if (shown === 0) return { cut };
+  const text = [heading, ...lines.slice(0, shown), ...(cut ? [more] : [])].join("\n");
+  return { section: { priority: CHANGES_PRIORITY, text, entryIds: rows.slice(0, shown).map((row) => row.entry_id) }, cut };
+}
+
+/**
+ * BS-20: one tool_metrics row for an injected brief (contract 8.5), gated by the `metering` flag.
+ * It never waits for a write lock and never throws, so metering cannot cost the session its brief.
+ */
+function recordBriefMetric(ctx: HookContext, scopeName: string, text: string, truncated: boolean): void {
+  if (!text || !isFlagOn(ctx.flags, "metering")) return;
+  try {
+    const busyTimeout = ctx.db.pragma("busy_timeout", { simple: true }) as number;
+    ctx.db.pragma("busy_timeout = 0");
+    try {
+      ctx.db
+        .prepare(
+          `INSERT INTO tool_metrics (at, client_id, tool, scope_id, chars, est_tokens, truncated)
+           VALUES (?, ?, ?, (SELECT scope_id FROM scopes WHERE name = ?), ?, ?, ?)`,
+        )
+        .run(nowIso(), ctx.clientId, `hook:${ctx.event}`, scopeName, text.length, estimateTokens(text), truncated ? 1 : 0);
+    } finally {
+      ctx.db.pragma(`busy_timeout = ${busyTimeout}`);
+    }
+  } catch {
+    // a lost metrics row is the only cost
+  }
+}
+
 /** The client's own source/trigger field for this SessionStart call, or "startup" when absent. */
 function sessionStartVariant(ctx: HookContext): string {
   const source = ctx.adapter.fields.source ? ctx.input[ctx.adapter.fields.source] : undefined;
@@ -110,11 +192,23 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
     if (unassignedWithoutAccess(ctx, rc, ctx.scope)) {
       lead = [unassignedNotice(ctx.clientName)];
       const meName = loadScopeInfos(ctx.db).find(({ info }) => info.kind === "me")?.row.name;
-      if (!meName) return { text: fitSessionStartBrief(lead, [], maxChars).text };
+      if (!meName) {
+        const { text } = fitSessionStartBrief(lead, [], maxChars);
+        recordBriefMetric(ctx, ctx.scope, text, text !== composeBriefText(lead, []));
+        return { text };
+      }
       scope = meName;
     }
     const { notices, sections } = assembleBriefParts(rc, { scope, size });
-    const { text, kept } = fitSessionStartBrief([...lead, ...notices], sections, maxChars);
+    let changes: ReturnType<typeof changesSection> = { cut: false };
+    try {
+      if (ctx.lastReadHlc) changes = changesSection(rc, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
+    } catch {
+      // the normal brief is still worth injecting
+    }
+    const all = changes.section ? [...sections, changes.section].sort((a, b) => a.priority - b.priority) : sections;
+    const { text, kept } = fitSessionStartBrief([...lead, ...notices], all, maxChars);
+    recordBriefMetric(ctx, scope, text, changes.cut || text !== composeBriefText([...lead, ...notices], all));
     recordBriefed(ctx.db, kept);
     for (const section of kept) briefedOut?.push(...section.entryIds);
     return { text };
@@ -141,7 +235,8 @@ export async function sessionStartBriefWithSources(ctx: HookContext): Promise<Ho
 export function subagentStartBrief(ctx: HookContext): HookResult {
   if (!ctx.scope) return undefined;
   try {
-    const result = assembleBrief(requestContextOf(ctx), { scope: ctx.scope, size: "micro" }) as { brief: string };
+    const { result, truncated } = fitBrief(requestContextOf(ctx), { scope: ctx.scope, size: "micro" });
+    recordBriefMetric(ctx, ctx.scope, result.brief, truncated);
     return result.brief ? { text: result.brief } : undefined;
   } catch {
     return undefined;

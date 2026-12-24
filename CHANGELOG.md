@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
+
+A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), so `ctxd stats` counts it; the `metering` flag turns this off.
+
 ### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
 
 `context_search` accepted `max_tokens` but never applied it. It now returns the best-ranked results whose whole response, provenance lines included, fits the budget (default 1,000 estimated tokens), and sets `truncated` with a `hint` naming a narrower search when it cuts any. A budget too small for the first result returns none. Each search result and each `context_handoff` `latest` item has a new `provenance` field. R7 prompt hints still show up to 3 titles.
