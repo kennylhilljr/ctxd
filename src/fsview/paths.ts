@@ -218,6 +218,10 @@ function parseSegments(path: string, seg: string[]): ParsedPath {
   if (a === "journal") {
     end(5);
     if (b === undefined) return { type: "journal", scope };
+    if (isSummary(b)) {
+      end(3);
+      return { type: "summary", of: { at: "journal", scope }, file: b };
+    }
     if (!/^\d{4}$/.test(b)) throw invalid(path, "bad year");
     if (c === undefined) return { type: "journal", scope, year: b };
     if (isSummary(c)) {
