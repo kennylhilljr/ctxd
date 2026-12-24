@@ -59,6 +59,7 @@ function requestContextOf(ctx: HookContext): RequestContext {
     clientName: ctx.clientName,
     vendor: row?.vendor ?? "other",
     assumedPools: hookAssumedPools(ctx),
+    flags: ctx.flags,
   };
 }
 

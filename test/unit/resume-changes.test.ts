@@ -398,6 +398,20 @@ describe("BS-20: hook-injected briefs are metered", () => {
     expect(metrics(f).map((m) => m.truncated)).toEqual([truncated, truncated]);
   });
 
+  it("leaves the peer sync line out, and records no cut for it, when the sync flag is off", async () => {
+    const f = setup();
+    for (const name of ["p1", "p2", "p3", "p4", "p5", "p6"]) addPeer(f, name);
+    write(f, "Some fact");
+    f.db.prepare("UPDATE entries SET kind = 'status'").run();
+    const flags = new Map([...resolveFlags(undefined), ["sync", false]] as [string, boolean][]);
+    for (const event of ["session-start", "subagent-start"] as const) {
+      const text = await hook(f, event, { source: "startup" }, { flags });
+      expect(text).toContain("Some fact");
+      expect(text).not.toContain("Last successful sync:");
+    }
+    expect(metrics(f).map((m) => m.truncated)).toEqual([0, 0]);
+  });
+
   it("records nothing when no brief is injected or metering is off", async () => {
     const f = setup();
     await hook(f, "session-start", { source: "startup" }, { scope: "no-such-scope" });
