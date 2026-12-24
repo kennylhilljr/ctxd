@@ -29,7 +29,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | Sections | Topic | Detail in |
 |---|---|---|
 | 1, 2 | Architecture, stack | This document |
-| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v7.md) (3.3 scope resolution and bypass) |
+| 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v3.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v8.md) (3.3 scope resolution and bypass) |
 | 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v3.md) |
 | 6, 6.1 | Write path, sanitization pipeline | [LLD: Write path](../lld/LLD-write-path-v1.md) |
 | 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v18.md) |
@@ -37,7 +37,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 7.6 | Cleanup operations: flag, quarantine, revert, rollback, purge, tidy | [LLD: Context hygiene](../lld/LLD-context-hygiene-v8.md) |
 | 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
 | 8.2, 8.5 | Tools, error codes, aliases, error envelope, metering | [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
-| 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v7.md) |
+| 9 | Hooks | [LLD: Hooks](../lld/LLD-hooks-v8.md) |
 | 10.1 | Threat model | This document |
 | 10.2 to 10.7 | Tailscale exposure, detectors, review rules, access evaluation, sealed pools (and key transfer), traversal | [LLD: Security and access](../lld/LLD-security-access-v4.md) |
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md) |
@@ -57,7 +57,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v3.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v8.md) |
-| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v7.md) | 3.3 (scope resolution), 8.1, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v7.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) (8.1) |
+| [Hooks and agent lifecycle](../prd/components/PRD-hooks-v7.md) | 3.3 (scope resolution), 8.1, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v8.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) (8.1) |
 | [Claims and write intent](../prd/components/PRD-claims-v4.md) | 4 (`leases`, `claim_overlaps`, `sessions`), 7.4, 7.5, 8.2 (`context_claim`) | [LLD: Claims](../lld/LLD-claims-v2.md) |
 | [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: Operations](../lld/LLD-operations-v8.md), [LLD: Replication](../lld/LLD-replication-v18.md) |
 | [Replication and offline work](../prd/components/PRD-replication-v10.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v18.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
@@ -95,7 +95,7 @@ Items marked **(verify)** depend on third-party behavior that must be confirmed 
   - a sync endpoint (default port 7412), which `tailscale serve` exposes to the tailnet only.
 - **`ctxd stdio`** is an MCP stdio server for clients that only launch local processes (Claude Desktop). It proxies to the local `ctxd server` over HTTP, so the server stays the one long-lived writer per node.
 - **`ctxd hook <event>`** is a short-lived CLI that each client's hooks invoke. It opens the node's `ctxd.db` itself, reads and writes it in process, and prints the client-specific hook output. It never contacts `ctxd server`, so hooks keep working when the server is stopped; the only unreachable case a hook can hit is the store itself (missing, corrupt or locked), and then it exits 0 within its deadline (HK-AC-3).
-- **Writers.** Each node has one long-lived writer, the server, plus short-lived hook processes that also write. SQLite WAL lets readers run alongside a writer and serializes writers. A hook connection waits at most 100 ms (less when less of its budget is left) for another process's write lock and then gives up, skipping that work and exiting 0, so a locked store never holds up a client ([LLD: Hooks](../lld/LLD-hooks-v7.md) 9.1). The 100 ms bounds a wait for a SQLite lock; it is not a limit on other synchronous work, which the hook deadline covers.
+- **Writers.** Each node has one long-lived writer, the server, plus short-lived hook processes that also write. SQLite WAL lets readers run alongside a writer and serializes writers. A hook connection waits at most 100 ms (less when less of its budget is left) for another process's write lock and then gives up, skipping that work and exiting 0, so a locked store never holds up a client ([LLD: Hooks](../lld/LLD-hooks-v8.md) 9.1). The 100 ms bounds a wait for a SQLite lock; it is not a limit on other synchronous work, which the hook deadline covers.
 - **Replication** is pull-based: each node periodically pulls events it has not seen from each peer. Push is a lightweight "pull now" notification.
 
 ## 2. Stack
@@ -124,7 +124,7 @@ Items marked **(verify)** depend on third-party behavior that must be confirmed 
 | `~/Library/Application Support/ctxd/mirror/` | Optional editable Markdown mirror (12.1); never inside a repository |
 | `~/Library/Logs/ctxd/` | Logs |
 
-Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v7.md).
+Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuration](../lld/LLD-configuration-v3.md). Scope resolution and bypass (3.3) are in [LLD: Hooks](../lld/LLD-hooks-v8.md).
 
 ## 4. Data model
 
@@ -154,7 +154,7 @@ Seven terse tools under a fixed token budget (NFR-4), served by one server per n
 
 ## 9. Hooks
 
-One `ctxd hook <event>` entry point serves every client through frozen per-client adapters with a conformance kit; hooks never break a session (exit 0 except an intentional Stop block) and detach slow work. Detail: [LLD: Hooks](../lld/LLD-hooks-v7.md) sections 9.1 to 9.11.
+One `ctxd hook <event>` entry point serves every client through frozen per-client adapters with a conformance kit; hooks never break a session (exit 0 except an intentional Stop block) and detach slow work. Detail: [LLD: Hooks](../lld/LLD-hooks-v8.md) sections 9.1 to 9.11.
 
 ## 10. Security
 

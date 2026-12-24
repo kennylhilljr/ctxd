@@ -78,6 +78,12 @@ type = "command"
 command = "ctxd hook session-start --client codex"
 timeout = 3
 
+[[hooks.SubagentStart]]
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "ctxd hook subagent-start --client codex"
+timeout = 3
+
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"

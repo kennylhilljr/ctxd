@@ -138,14 +138,14 @@ describe("ctxd install-hooks --client codex --dry-run", () => {
 
     expect(output).toContain('env_vars = ["CTXD_POOL"]');
 
-    for (const event of ["SessionStart", "Stop", "PreCompact", "PostToolUse", "PreToolUse", "SessionEnd"]) {
+    for (const event of ["SessionStart", "SubagentStart", "Stop", "PreCompact", "PostToolUse", "PreToolUse", "SessionEnd"]) {
       expect(output).toContain(`[[hooks.${event}]]`);
       expect(output).toContain(`[[hooks.${event}.hooks]]`);
     }
     expect(output).toContain('matcher = "^Bash$"');
 
     const timeouts = [...output.matchAll(/timeout = (\d+)/g)].map((m) => Number(m[1]));
-    expect(timeouts.length).toBe(6);
+    expect(timeouts.length).toBe(7);
     for (const t of timeouts) expect(t).toBeLessThanOrEqual(3);
     // Codex ignores PostCompact output and skips async hooks outside SessionEnd (Spec v11 section 16 items 2 and 9).
     expect(output).not.toContain("PostCompact");
