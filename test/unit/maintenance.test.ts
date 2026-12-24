@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -175,6 +175,66 @@ describe("hook session file retention (HK-12)", () => {
     f.db.prepare("UPDATE leases SET state = 'released'").run();
     expect((await runMaintenance(f.db, f.dataDir, NOW)).sessionFiles).toBe(1);
     expect(existsSync(kept[4]!)).toBe(false);
+  });
+
+  // Each case swaps the directory at a later in-use check: before the lock is taken, then while it is held.
+  it.each([1, 2])("HK-12: a sessions directory replaced by a link during cleanup redirects nothing (in-use check %i)", async (swapAt) => {
+    const f = setup();
+    const name = "claude-code-old.json";
+    addFile(join(f.sessionsDir, name), 100 * DAY);
+    const outside = join(f.root, "outside");
+    mkdirSync(outside);
+    const outsideFiles = [addFile(join(outside, name), 100 * DAY), addFile(join(outside, `${name}.lock`), 100 * DAY)];
+    const moved = join(f.root, "moved");
+    let checks = 0;
+    const prepare = f.db.prepare.bind(f.db);
+    vi.spyOn(f.db, "prepare").mockImplementation(((sql: string) => {
+      if (sql.includes("FROM sessions") && ++checks === swapAt) {
+        renameSync(f.sessionsDir, moved);
+        symlinkSync(outside, f.sessionsDir);
+      }
+      return prepare(sql);
+    }) as never);
+    const result = await runMaintenance(f.db, f.dataDir, NOW);
+    expect(checks).toBe(swapAt);
+    expect(outsideFiles.filter((p) => !existsSync(p))).toEqual([]);
+    expect(readdirSync(moved)).toEqual([name]); // the file is kept, and the lock was released where it was taken
+    expect(result).toMatchObject({ sessionFiles: 0, failures: ["session files: SESSIONS_DIR_REPLACED"] });
+  });
+
+  it("HK-12: leaves the old lock files of active and claim-holding sessions untouched", async () => {
+    const f = setup();
+    setSession(f, "active", "session-start");
+    setSession(f, "holder", "session-start");
+    const task = writeEntry(f.ctx, { scope: "notes", kind: "task", title: "Held", summary: "s", body: "b", request_id: "r1" }) as { id: string };
+    handleClaim(f.ctx, { action: "claim", scope: "notes", task_id: task.id, ttl_minutes: 60, session: "claude-code:holder", request_id: "r2" });
+    setSession(f, "holder", "session-end");
+    const names = ["active", "holder"].flatMap((id) => [`claude-code-${id}.json`, `claude-code-${id}.json.lock`, `claude-code-${id}.checkpoint.json.lock`]);
+    const paths = names.map((name) => addFile(join(f.sessionsDir, name), 20 * DAY));
+    const identity = (): unknown[] => paths.map((p) => (existsSync(p) ? [lstatSync(p).ino, lstatSync(p).mtimeMs] : "removed"));
+    const before = identity();
+    expect((await runMaintenance(f.db, f.dataDir, NOW)).sessionFiles).toBe(0);
+    expect(identity()).toEqual(before);
+  });
+
+  it("HK-12: does not replace a lock that is a symbolic link", async () => {
+    const f = setup();
+    const path = addFile(join(f.sessionsDir, "claude-code-old.json"), 100 * DAY);
+    symlinkSync(addFile(join(f.root, "target"), 100 * DAY), `${path}.lock`);
+    expect((await runMaintenance(f.db, f.dataDir, NOW)).sessionFiles).toBe(0);
+    expect(lstatSync(`${path}.lock`).isSymbolicLink()).toBe(true);
+  });
+
+  it("HK-12: keeps files whose process id or creation time ctxd could not have written", async () => {
+    const f = setup();
+    const names = [
+      ...["999999999999999999999999999999", "4194305", "0", "0123"].map((pid) => `claude-code-notes.json.${pid}.tmp`),
+      "claude-code-notes.1.ticket.json.lock",
+      "skill-sync.99999999999999999999.ticket.json.lock",
+    ];
+    const paths = names.map((name) => addFile(join(f.sessionsDir, name), 100 * DAY));
+    expect((await runMaintenance(f.db, f.dataDir, NOW)).sessionFiles).toBe(0);
+    expect(paths.filter((p) => !existsSync(p))).toEqual([]);
   });
 
   it("HK-12: leaves a file whose lock a hook holds", async () => {

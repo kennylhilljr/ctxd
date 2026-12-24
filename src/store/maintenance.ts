@@ -6,7 +6,7 @@
  *
  * Nothing else is ever deleted here: no events, entries or leases, and no file ctxd did not name.
  */
-import { lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type Database from "better-sqlite3";
@@ -51,6 +51,17 @@ async function deleteOldRows(
   }
 }
 
+/** A pid as `process.pid` prints it, up to the platform's largest (macOS 99999, Linux 2^22). */
+const MAX_PID = process.platform === "darwin" ? 99_999 : 4_194_304;
+function isPid(text: string): boolean {
+  return /^[1-9]\d{0,6}$/.test(text) && Number(text) <= MAX_PID;
+}
+
+/** `Date.now()` in a ticket name: 13 digits from 2001 to 2286. */
+const CREATED_AT_MS = "[1-9]\\d{12}";
+const SKILL_SYNC_TICKET = new RegExp(`^skill-sync\\.${CREATED_AT_MS}\\.ticket\\.json$`);
+const STATE_SUFFIX = new RegExp(`(\\.checkpoint|\\.persona|\\.sources|\\.${CREATED_AT_MS}\\.ticket)$`);
+
 interface SessionFileName {
   /** The state file this is, or whose `.lock` or `.<pid>.tmp` leftover this is. */
   base: string;
@@ -66,21 +77,23 @@ interface SessionFileName {
  * (9.10) processes and removes it.
  */
 function parseSessionFileName(name: string, clientNames: readonly string[]): SessionFileName | undefined {
-  const base = name.replace(/(\.lock|\.\d+\.tmp)$/, "");
+  const leftover = /\.(?:lock|(\d+)\.tmp)$/.exec(name);
+  if (leftover?.[1] !== undefined && !isPid(leftover[1])) return undefined;
+  const base = leftover ? name.slice(0, leftover.index) : name;
   const isTicket = base.endsWith(".ticket.json");
   if (isTicket && base === name) return undefined;
   const parsed = { base, isLock: name.endsWith(".lock") };
-  if (/^skill-sync\.\d+\.ticket\.json$/.test(base)) return { ...parsed, stems: [] };
+  if (SKILL_SYNC_TICKET.test(base)) return { ...parsed, stems: [] };
 
   if (!base.endsWith(".json")) return undefined;
   const whole = base.slice(0, -".json".length);
-  const shorter = whole.replace(/(\.checkpoint|\.persona|\.sources|\.\d+\.ticket)$/, "");
+  const shorter = whole.replace(STATE_SUFFIX, "");
   if (isTicket && shorter === whole) return undefined; // a ticket name without its creation time is not ctxd's
   if (!clientNames.some((client) => shorter.startsWith(`${client}-`) && shorter.length > client.length + 1)) return undefined;
   return { ...parsed, stems: [whole, shorter] };
 }
 
-/** File name stems of sessions that have not ended or hold an active claim, lowercased since the file system may ignore case. */
+/** The stems of sessions that have not ended or hold an active claim, lowercased since the file system may ignore case. */
 function sessionStemsInUse(db: Database.Database): Set<string> {
   const refs = db
     .prepare("SELECT session_ref FROM sessions WHERE state != 'ended' UNION SELECT session_ref FROM leases WHERE state = 'active' AND session_ref IS NOT NULL")
@@ -95,6 +108,41 @@ function isOldRegularFile(path: string, cutoffMs: number): boolean {
   return stat !== undefined && stat.isFile() && stat.mtimeMs < cutoffMs;
 }
 
+const DIR_REPLACED = "SESSIONS_DIR_REPLACED";
+
+interface OpenedDirectory {
+  /** Names the opened directory itself, so replacing its pathname cannot redirect an operation through this path. */
+  anchor: string;
+  /** Throws once the pathname no longer leads to the opened directory. */
+  assertInPlace: () => void;
+  close: () => void;
+}
+
+/**
+ * Opens `dir` without following a link. Node has no `openat` or `unlinkat`, so the anchor is the
+ * kernel's own path to an open directory: by device and inode on macOS (the open descriptor keeps
+ * the inode from being reused), by descriptor on Linux. Throws where neither works.
+ */
+function openDirectory(dir: string): OpenedDirectory {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    const isOpened = (stat: { dev: bigint; ino: bigint } | undefined): boolean => stat?.dev === opened.dev && stat.ino === opened.ino;
+    const anchor = process.platform === "darwin" ? `/.vol/${opened.dev}/${opened.ino}` : `/proc/self/fd/${fd}`;
+    if (!isOpened(statSync(anchor, { bigint: true }))) throw Object.assign(new Error("no anchored path"), { code: "SESSIONS_DIR_UNANCHORED" });
+    return {
+      anchor,
+      assertInPlace: () => {
+        if (!isOpened(lstatSync(dir, { bigint: true, throwIfNoEntry: false }))) throw Object.assign(new Error("sessions directory replaced"), { code: DIR_REPLACED });
+      },
+      close: () => closeSync(fd),
+    };
+  } catch (err) {
+    closeSync(fd);
+    throw err;
+  }
+}
+
 async function deleteOldSessionFiles(
   db: Database.Database,
   dataDir: string,
@@ -107,31 +155,45 @@ async function deleteOldSessionFiles(
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return; // missing, or a link to somewhere else
   const clientNames = db.prepare("SELECT name FROM clients").pluck().all() as string[];
 
-  for (const name of readdirSync(dir)) {
-    if (signal?.aborted) return;
-    const file = parseSessionFileName(name, clientNames);
-    if (!file) continue;
-    const path = join(dir, name);
-    try {
-      if (!isOldRegularFile(path, cutoffMs)) continue;
-      // Under the state file's own lock, checked again, so a session resuming right now keeps its
-      // files. A held lock means a hook is using the file: leave it for the next run.
-      const removed = await withLock(
-        join(dir, file.base),
-        () => {
-          const inUse = sessionStemsInUse(db);
-          if (file.stems.some((stem) => inUse.has(stem.toLowerCase()))) return false;
-          if (file.isLock) return true; // taking the lock replaced the abandoned one; releasing it removes the file
-          if (!isOldRegularFile(path, cutoffMs)) return false;
-          unlinkSync(path);
-          return true;
-        },
-        0,
-      );
-      if (removed) onDeleted();
-    } catch (err) {
-      onFailure(err);
+  const { anchor, assertInPlace, close } = openDirectory(dir);
+  try {
+    for (const name of readdirSync(anchor)) {
+      if (signal?.aborted) return;
+      const file = parseSessionFileName(name, clientNames);
+      if (!file) continue;
+      const path = join(anchor, name);
+      const basePath = join(anchor, file.base);
+      const inUse = (): boolean => {
+        const stems = sessionStemsInUse(db);
+        return file.stems.some((stem) => stems.has(stem.toLowerCase()));
+      };
+      try {
+        // Checked before locking too: taking a lock replaces an abandoned one, which may itself
+        // belong to a session in use, or be a link.
+        if (!isOldRegularFile(path, cutoffMs) || inUse()) continue;
+        if (lstatSync(`${basePath}.lock`, { throwIfNoEntry: false })?.isFile() === false) continue;
+        assertInPlace();
+        // Checked again under the state file's own lock, so a session resuming right now keeps its
+        // files. A held lock means a hook is using the file: leave it for the next run.
+        const removed = await withLock(
+          basePath,
+          () => {
+            if (file.isLock) return true; // taking the lock replaced the abandoned one; releasing it removes the file
+            if (inUse() || !isOldRegularFile(path, cutoffMs)) return false;
+            assertInPlace();
+            unlinkSync(path);
+            return true;
+          },
+          0,
+        );
+        if (removed) onDeleted();
+      } catch (err) {
+        if (errorCode(err) === DIR_REPLACED) throw err; // stop here, not file by file
+        onFailure(err);
+      }
     }
+  } finally {
+    close();
   }
 }
 
