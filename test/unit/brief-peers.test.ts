@@ -102,6 +102,29 @@ describe("per-peer sync freshness in the brief (RP-7)", () => {
     expect(out.notices.join(" ").length + 2 + out.brief.length).toBeLessThanOrEqual(3000);
   });
 
+  it("RP-7: long names sharing a prefix keep their distinguishing ends", () => {
+    const { db, ctx } = setup();
+    const recent = ago(2);
+    addPeer(db, "shared-development-environment-workstation-01", null);
+    addPeer(db, "shared-development-environment-workstation-02", recent);
+    const line = peerLine(brief(ctx))!;
+    expect(line).toMatch(/workstation-01 never, /);
+    expect(line).toContain(`workstation-02 ${recent.slice(0, 16)}Z.`);
+  });
+
+  it("RP-7: long names differing only in the middle are numbered apart, even when one is not shown", () => {
+    const { db, ctx } = setup();
+    const name = (middle: string) => `${"a".repeat(30)}${middle}${"z".repeat(30)}`;
+    addPeer(db, name("1"), ago(1));
+    addPeer(db, name("2"), null);
+    for (let i = 0; i < 4; i++) addPeer(db, `peer-${i}`, ago(10 + i));
+    const clipped = `${"a".repeat(19)}…${"z".repeat(20)}`;
+    const line = peerLine(brief(ctx))!;
+    expect(line).toContain(`${clipped} #2 never`);
+    expect(line).not.toContain(`${clipped} #1`);
+    expect(line).toMatch(/\+1 more\.$/);
+  });
+
   it("RP-7: with sync off, keeps the output without the per-peer list", () => {
     const { db, ctx } = setup(new Map([["sync", false]]));
     addPeer(db, "laptop", ago(2));

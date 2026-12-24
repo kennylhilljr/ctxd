@@ -552,12 +552,24 @@ function formatOverlapPairs(pairs: readonly OverlapPair[]): string {
 
 const PEERS_SHOWN = 5;
 
+/** A long peer name keeps both ends, since names often share a prefix and differ in the suffix. */
+function shortPeerName(name: string): string {
+  return name.length > 40 ? `${name.slice(0, 19)}…${name.slice(-20)}` : name;
+}
+
 /** "Last successful sync: hub never, laptop 2026-01-02T03:04Z, +2 more." for peers already ordered stalest first; null with none. */
 function peerSyncLine(peers: readonly { name: string; lastSyncedAt: string | null }[]): string | null {
   if (peers.length === 0) return null;
+  // Names that still shorten alike are numbered in name order, counting peers not shown too.
+  const names = peers.map((p) => p.name).sort();
+  const label = (name: string): string => {
+    const short = shortPeerName(name);
+    const alike = names.filter((other) => shortPeerName(other) === short);
+    return alike.length > 1 ? `${short} #${alike.indexOf(name) + 1}` : short;
+  };
   const items = peers
     .slice(0, PEERS_SHOWN)
-    .map((p) => `${clip(p.name, 40)} ${p.lastSyncedAt === null ? "never" : `${p.lastSyncedAt.slice(0, 16)}Z`}`);
+    .map((p) => `${label(p.name)} ${p.lastSyncedAt === null ? "never" : `${p.lastSyncedAt.slice(0, 16)}Z`}`);
   if (peers.length > PEERS_SHOWN) items.push(`+${peers.length - PEERS_SHOWN} more`);
   return `Last successful sync: ${items.join(", ")}.`;
 }
