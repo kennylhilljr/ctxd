@@ -21,6 +21,11 @@ import { KeyHelperProvider } from "../sealed/key-provider.js";
 import { createSealedPurgeReplay, SealedPoolStore, SqlCipherDatabaseProvider } from "../sealed/store.js";
 import { LoopbackTextModel } from "../local-model/client.js";
 import { runLocalModelSuggestions } from "../local-model/suggestions.js";
+import { runMaintenance } from "../store/maintenance.js";
+
+/** The first cleanup waits until startup work and the first client requests are out of the way. */
+const MAINTENANCE_START_DELAY_MS = 30_000;
+const MAINTENANCE_INTERVAL_MS = 86_400_000;
 
 export async function run(argv: string[]): Promise<number> {
   const { values } = parseArgs({
@@ -205,6 +210,26 @@ export async function run(argv: string[]): Promise<number> {
     }
   }
 
+  // Retention limits for local rows and hook session files (BS-20, HK-12). Logs counts only.
+  const maintenanceAbort = new AbortController();
+  let maintenance: Promise<void> | undefined;
+  const maintenanceTick = (): void => {
+    if (maintenance) return;
+    maintenance = runMaintenance(db, dataDir, Date.now(), maintenanceAbort.signal)
+      .then(({ rejections, toolMetrics, sessionFiles, failures }) => {
+        console.log(`ctxd server: maintenance removed ${rejections} rejection rows, ${toolMetrics} metering rows, ${sessionFiles} session files`);
+        if (failures.length > 0) console.error(`ctxd server: maintenance incomplete: ${failures.join("; ")}`);
+      })
+      .catch((err: unknown) => {
+        console.error(`ctxd server: maintenance failed: ${err instanceof Error ? err.name : "unknown error"}`);
+      })
+      .finally(() => {
+        maintenance = undefined;
+      });
+  };
+  const maintenanceStart = setTimeout(maintenanceTick, MAINTENANCE_START_DELAY_MS);
+  const maintenanceInterval = setInterval(maintenanceTick, MAINTENANCE_INTERVAL_MS);
+
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;
@@ -214,7 +239,10 @@ export async function run(argv: string[]): Promise<number> {
     if (embedInterval) clearInterval(embedInterval);
     if (mirrorInterval) clearInterval(mirrorInterval);
     if (localModelInterval) clearInterval(localModelInterval);
-    void Promise.all([server.close(), syncServer?.close()]).then(() => {
+    clearTimeout(maintenanceStart);
+    clearInterval(maintenanceInterval);
+    maintenanceAbort.abort();
+    void Promise.all([server.close(), syncServer?.close(), maintenance]).then(() => {
       sealedStore?.close();
       db.close();
       process.exit(0);
