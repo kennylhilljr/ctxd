@@ -8,6 +8,14 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 The documented retention limits are now enforced. Shortly after start, and then once a day, `ctxd server` deletes `rejections` and `tool_metrics` rows older than 90 days and hook state files in `<dataDir>/sessions` older than 14 days. It keeps the files of a session that has not ended or that holds an active claim, unprocessed work tickets, symbolic links and any file ctxd did not name. The first run after an upgrade removes everything already past its limit, so `ctxd stats --since` reaches back at most 90 days. Events, entries and claims are never touched, and the log shows counts only.
 
+### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
+
+A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether anything in it was cut or shortened, so `ctxd stats` counts it; the `metering` flag turns this off.
+
+### Add: `ctxd scope set <name> --intent-policy observe|warn|strict` ([#377](https://github.com/kennylhilljr/ctxd/issues/377))
+
+A scope's intent policy decides what happens when claims overlap, but nothing could change it from the default, `warn`. The new human CLI command does. It records a `scope_intent_policy_set` acl event, so the change replicates, survives `ctxd rebuild`, and the latest of two concurrent changes wins on every node. A value other than `observe`, `warn` or `strict` from a peer is not applied. A node running an older version refuses the new event and retries it after it is upgraded.
+
 ### Stop-hook nudge rules are configurable per scope ([#374](https://github.com/kennylhilljr/ctxd/issues/374))
 
 `config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid. When a session moves to another scope, the nudge now names the new scope, and turns and the rate limit are kept per scope.
