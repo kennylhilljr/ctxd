@@ -6,6 +6,23 @@ import { z } from "zod";
 
 /** Node configuration (SPEC section 3). */
 
+const nudgeKeys = {
+  enabled: z.boolean(),
+  min_minutes_between: z.number().int().min(1),
+  turns_threshold: z.number().int().min(1),
+  completion_markers: z.array(z.string()),
+};
+
+/** `[nudge.scopes.<name>]` (FR-8): any of the `[nudge]` keys; an absent one falls back to the global value. */
+const nudgeScope = z
+  .strictObject(nudgeKeys, {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? `unknown key ${issue.keys.join(", ")} in a [nudge.scopes.<name>] table; allowed keys are ${Object.keys(nudgeKeys).join(", ")}`
+        : undefined,
+  })
+  .partial();
+
 const listen = z.string().regex(/^(\[[^\]]+\]|[^:]+):\d+$/, "host:port");
 
 export const configSchema = z.object({
@@ -32,10 +49,11 @@ export const configSchema = z.object({
     .default({ micro_tokens: 300, normal_tokens: 1500, full_tokens: 4000 }),
   nudge: z
     .object({
-      enabled: z.boolean().default(true),
-      min_minutes_between: z.number().int().min(1).default(30),
-      turns_threshold: z.number().int().min(1).default(20),
-      completion_markers: z.array(z.string()).default(["done", "implemented", "merged", "complete"]),
+      enabled: nudgeKeys.enabled.default(true),
+      min_minutes_between: nudgeKeys.min_minutes_between.default(30),
+      turns_threshold: nudgeKeys.turns_threshold.default(20),
+      completion_markers: nudgeKeys.completion_markers.default(["done", "implemented", "merged", "complete"]),
+      scopes: z.record(z.string(), nudgeScope).optional(),
     })
     .default({
       enabled: true,
