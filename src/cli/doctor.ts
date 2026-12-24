@@ -2,20 +2,22 @@
  * `ctxd doctor` (SPEC v8 section 12, PRD-trust-safety-v4 TS-17): the seven checks the spec lists
  * for diagnosing a node, each read-only. Printed as one line per check so a human can scan it;
  * exit code is 0 when no check fails. A check marked `warning` is shown as WARN when it is not ok
- * and does not count toward the exit code (#138).
+ * and does not count toward the exit code (#138). Two later checks are advice or information: a
+ * sandbox check per installed client (TS-17) and the list of flags that are off (FF-5).
  *
  * "Last sync age" (one of the spec's own bullets, under peer reachability): W3 closes this,
  * using `peers.last_synced_at` (already recorded per peer by a successful pull) rather than
  * `sync_state`, which never carried a timestamp. Fails past `sync.stale_hours` (default 24).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import type Database from "better-sqlite3";
+import { parse as parseToml } from "smol-toml";
 import { resolveConfigPath, resolveDataDir, tokensDir } from "./common.js";
-import { type CtxdConfig, loadConfig } from "../config/config.js";
+import { type CtxdConfig, expandHome, loadConfig } from "../config/config.js";
 import { isFlagOn, resolveFlags } from "../config/flags.js";
 import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { sanitizeCapture } from "../security/redact.js";
@@ -29,6 +31,7 @@ import {
   isCodexHooksInstalled,
 } from "./install-hooks.js";
 import { backupsDir } from "./backup.js";
+import { offFlags } from "./status.js";
 import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 import { HLC_AHEAD_REASON, hlcAheadPhysical } from "../sync/apply.js";
 import { MAX_MERGED_HLC_AHEAD_MS } from "../store/hlc.js";
@@ -251,6 +254,141 @@ export function checkHookInstallation(home: string = homedir()): DoctorCheck {
   };
 }
 
+/** FF-5: which flags are off. Information only, so always OK. */
+export function checkFeatureFlags(config: CtxdConfig, env: NodeJS.ProcessEnv = process.env): DoctorCheck {
+  const off = offFlags(config, env);
+  const list = (names: string[]) => (names.length === 0 ? "none" : names.join(", "));
+  return {
+    name: "feature flags",
+    ok: true,
+    detail: `off by default: ${list(off.byDefault)}; turned off by owner: ${list(off.byOwner)}; off because a parent is off: ${list(off.byParent)}`,
+  };
+}
+
+/** A client config path as an absolute path (`~/` against `home`, a trailing `/**` dropped), or null if it is relative or a special token. */
+function sandboxPath(entry: string, home: string): string | null {
+  const path = entry.replace(/\/\*\*$/, "");
+  if (path === "~") return resolve(home);
+  if (path.startsWith("~/")) return resolve(home, path.slice(2));
+  return path.startsWith("/") ? resolve(path) : null;
+}
+
+function isWithin(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+}
+
+/** Directories that no denied path covers, and covered ones that an allowed path reopens in part (the narrower entry wins). */
+function sandboxGaps(dirs: string[], deny: string[], allow: string[], home: string): { uncovered: string[]; reopened: string[] } {
+  const absolute = (entries: string[]) => entries.map((e) => sandboxPath(e, home)).filter((p): p is string => p !== null);
+  const denied = absolute(deny);
+  const allowed = absolute(allow);
+  const uncovered: string[] = [];
+  const reopened: string[] = [];
+  for (const dir of dirs) {
+    const covering = denied.filter((d) => isWithin(dir, d));
+    const narrowest = Math.max(...covering.map((d) => d.length));
+    if (covering.length === 0) uncovered.push(dir);
+    else if (allowed.some((a) => isWithin(a, dir) || (isWithin(dir, a) && a.length > narrowest))) reopened.push(dir);
+  }
+  return { uncovered, reopened };
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** What a client config says about its sandbox: whether it excludes the directories, and the setting that decides it. */
+interface SandboxFinding {
+  excluded: boolean;
+  setting: string;
+}
+
+/** A config value for the report: sanitized, one line, quoted when it is text. */
+function shown(value: unknown): string {
+  if (value === undefined) return "not set";
+  return typeof value === "string" ? `"${oneLine(value, 60)}"` : oneLine(String(value), 60);
+}
+
+/** Claude Code: `sandbox.enabled` with `sandbox.filesystem.denyRead` covering every directory. */
+function claudeCodeSandbox(text: string, dirs: string[], home: string): SandboxFinding {
+  const { sandbox } = JSON.parse(text) as { sandbox?: { enabled?: unknown; filesystem?: { denyRead?: unknown; allowRead?: unknown } } };
+  const gaps = sandboxGaps(dirs, strings(sandbox?.filesystem?.denyRead), strings(sandbox?.filesystem?.allowRead), home);
+  const problems = [
+    ...(gaps.uncovered.length ? [`denyRead does not cover ${gaps.uncovered.join(" and ")}`] : []),
+    ...(gaps.reopened.length ? [`allowRead reopens ${gaps.reopened.join(" and ")}`] : []),
+  ];
+  return {
+    excluded: sandbox?.enabled === true && problems.length === 0,
+    setting: [`sandbox.enabled is ${shown(sandbox?.enabled)}`, ...problems].join("; "),
+  };
+}
+
+interface CodexProfile {
+  extends?: string;
+  filesystem?: Record<string, unknown>;
+}
+
+/** The built-in profiles Codex accepts as a parent; it can also select `:danger-full-access` directly, but not extend it. */
+const CODEX_PARENT_BUILTINS = [":workspace", ":read-only"];
+const CODEX_SELECTABLE_BUILTINS = [...CODEX_PARENT_BUILTINS, ":danger-full-access"];
+
+/** Codex: the `default_permissions` profile (and what it extends) denies every directory. A `sandbox_mode` setting takes the profile out of use. */
+function codexSandbox(text: string, dirs: string[], home: string): SandboxFinding {
+  const config = parseToml(text) as { sandbox_mode?: unknown; default_permissions?: string; permissions?: Record<string, CodexProfile> };
+  if (config.sandbox_mode !== undefined) return { excluded: false, setting: `sandbox_mode is ${shown(config.sandbox_mode)}` };
+  const selected = `default_permissions is ${shown(config.default_permissions)}`;
+  if (config.default_permissions === undefined) return { excluded: false, setting: selected };
+  const reserved = Object.keys(config.permissions ?? {}).find((name) => name.startsWith(":"));
+  if (reserved !== undefined) return { excluded: false, setting: `${selected}; profile name ${shown(reserved)} is reserved for built-ins` };
+  const filesystem: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (let name: string | undefined = config.default_permissions; name !== undefined; name = config.permissions?.[name]?.extends) {
+    // Codex rejects a circular or dangling chain, so what was collected from one is not a sandbox.
+    if (seen.has(name)) return { excluded: false, setting: `${selected}; its extends chain is circular` };
+    seen.add(name);
+    // Names starting with ":" are built in and have no table here.
+    if (name.startsWith(":")) {
+      const supported = seen.size === 1 ? CODEX_SELECTABLE_BUILTINS : CODEX_PARENT_BUILTINS;
+      if (!supported.includes(name)) return { excluded: false, setting: `${selected}; profile ${shown(name)} is not a supported built-in` };
+    } else if (!config.permissions?.[name]) return { excluded: false, setting: `${selected}; profile ${shown(name)} is undefined` };
+    // The child profile is read first, so its entry for a path wins over its parent's.
+    for (const [path, access] of Object.entries(config.permissions?.[name]?.filesystem ?? {})) filesystem[path] ??= access;
+  }
+  const paths = (...access: string[]) => Object.keys(filesystem).filter((p) => access.includes(filesystem[p] as string));
+  const gaps = sandboxGaps(dirs, paths("deny", "none"), paths("read", "write"), home);
+  const problems = [
+    ...(gaps.uncovered.length ? [`its deny entries do not cover ${gaps.uncovered.join(" and ")}`] : []),
+    ...(gaps.reopened.length ? [`its read or write entries reopen ${gaps.reopened.join(" and ")}`] : []),
+  ];
+  return { excluded: problems.length === 0, setting: [selected, ...problems].join("; ") };
+}
+
+/**
+ * TS-17: for each installed client (its config directory exists), whether its user-level config shows
+ * a sandbox that excludes `dirs`. Advice only: always a warning at worst, and nothing is written.
+ */
+export function checkClientSandboxes(home: string, dirs: string[]): DoctorCheck[] {
+  const clients = [
+    { client: "claude-code", file: claudeCodeSettingsPath(home), inspect: claudeCodeSandbox },
+    { client: "codex", file: codexConfigPath(home), inspect: codexSandbox },
+  ];
+  const targets = dirs.map((d) => resolve(expandHome(d)));
+  return clients
+    .filter(({ file }) => existsSync(dirname(file)))
+    .map(({ client, file, inspect }) => {
+      const name = `${client} sandbox`;
+      let finding: string;
+      try {
+        const { excluded, setting } = inspect(readFileSync(file, "utf8"), targets, home);
+        if (excluded) return { name, ok: true, detail: `${file} excludes ${targets.join(" and ")} (${setting})` };
+        finding = `${file}: ${setting}`;
+      } catch {
+        finding = `could not read the setting from ${file}`;
+      }
+      return { name, ok: false, warning: true, detail: `${finding}; recommended: run ${client} in a sandbox that excludes ${targets.join(" and ")} (see deploy/clients/sandbox.md)` };
+    });
+}
+
 export interface DoctorOptions {
   configPath: string;
   dataDir: string;
@@ -371,6 +509,8 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     checkHookInstallation(opts.home),
     await checkSemanticSearch(config, opts.dataDir, opts.loadEmbedder),
     checkBackupAge(opts.dataDir, config),
+    ...checkClientSandboxes(opts.home ?? homedir(), [opts.dataDir, dirname(opts.configPath)]),
+    checkFeatureFlags(config),
   ];
 }
 

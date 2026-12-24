@@ -377,6 +377,27 @@ describe("BS-20: hook-injected briefs are metered", () => {
     expect(metrics(f).map((m) => m.truncated)).toEqual([1]);
   });
 
+  function addPeer(f: Fixture, name: string): void {
+    const at = new Date().toISOString();
+    f.db.prepare(
+      "INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, outgoing_token, created_at, last_synced_at) VALUES (?, ?, 'https://peer.example', 'home', ?, 'keychain:ref', ?, ?)",
+    ).run(newId(), name, newId(), at, at);
+  }
+
+  it.each([
+    ["is whole", ["hub"], 0],
+    ["shortens a long peer name", [`sample-node-${"x".repeat(40)}`], 1],
+    ["only counts the peers past the fifth", ["p1", "p2", "p3", "p4", "p5", "p6"], 1],
+  ])("records whether the brief is cut when its peer sync line %s", async (_name, peers, truncated) => {
+    const f = setup();
+    for (const name of peers) addPeer(f, name);
+    const flags = new Map([...resolveFlags(undefined), ["sync", true]] as [string, boolean][]);
+    for (const event of ["session-start", "subagent-start"] as const) {
+      expect(await hook(f, event, { source: "startup" }, { flags })).toContain("Last successful sync:");
+    }
+    expect(metrics(f).map((m) => m.truncated)).toEqual([truncated, truncated]);
+  });
+
   it("records nothing when no brief is injected or metering is off", async () => {
     const f = setup();
     await hook(f, "session-start", { source: "startup" }, { scope: "no-such-scope" });
