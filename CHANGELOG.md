@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
+
+A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether anything in it was cut or shortened, so `ctxd stats` counts it; the `metering` flag turns this off.
+
 ### Add: `ctxd scope set <name> --intent-policy observe|warn|strict` ([#377](https://github.com/kennylhilljr/ctxd/issues/377))
 
 A scope's intent policy decides what happens when claims overlap, but nothing could change it from the default, `warn`. The new human CLI command does. It records a `scope_intent_policy_set` acl event, so the change replicates, survives `ctxd rebuild`, and the latest of two concurrent changes wins on every node. A value other than `observe`, `warn` or `strict` from a peer is not applied. A node running an older version refuses the new event and retries it after it is upgraded.
