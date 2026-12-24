@@ -328,12 +328,18 @@ interface CodexProfile {
   filesystem?: Record<string, unknown>;
 }
 
+/** The built-in profiles Codex accepts as a parent; it can also select `:danger-full-access` directly, but not extend it. */
+const CODEX_PARENT_BUILTINS = [":workspace", ":read-only"];
+const CODEX_SELECTABLE_BUILTINS = [...CODEX_PARENT_BUILTINS, ":danger-full-access"];
+
 /** Codex: the `default_permissions` profile (and what it extends) denies every directory. A `sandbox_mode` setting takes the profile out of use. */
 function codexSandbox(text: string, dirs: string[], home: string): SandboxFinding {
   const config = parseToml(text) as { sandbox_mode?: unknown; default_permissions?: string; permissions?: Record<string, CodexProfile> };
   if (config.sandbox_mode !== undefined) return { excluded: false, setting: `sandbox_mode is ${shown(config.sandbox_mode)}` };
   const selected = `default_permissions is ${shown(config.default_permissions)}`;
   if (config.default_permissions === undefined) return { excluded: false, setting: selected };
+  const reserved = Object.keys(config.permissions ?? {}).find((name) => name.startsWith(":"));
+  if (reserved !== undefined) return { excluded: false, setting: `${selected}; profile name ${shown(reserved)} is reserved for built-ins` };
   const filesystem: Record<string, unknown> = {};
   const seen = new Set<string>();
   for (let name: string | undefined = config.default_permissions; name !== undefined; name = config.permissions?.[name]?.extends) {
@@ -341,7 +347,10 @@ function codexSandbox(text: string, dirs: string[], home: string): SandboxFindin
     if (seen.has(name)) return { excluded: false, setting: `${selected}; its extends chain is circular` };
     seen.add(name);
     // Names starting with ":" are built in and have no table here.
-    if (!name.startsWith(":") && !config.permissions?.[name]) return { excluded: false, setting: `${selected}; profile ${shown(name)} is undefined` };
+    if (name.startsWith(":")) {
+      const supported = seen.size === 1 ? CODEX_SELECTABLE_BUILTINS : CODEX_PARENT_BUILTINS;
+      if (!supported.includes(name)) return { excluded: false, setting: `${selected}; profile ${shown(name)} is not a supported built-in` };
+    } else if (!config.permissions?.[name]) return { excluded: false, setting: `${selected}; profile ${shown(name)} is undefined` };
     // The child profile is read first, so its entry for a path wins over its parent's.
     for (const [path, access] of Object.entries(config.permissions?.[name]?.filesystem ?? {})) filesystem[path] ??= access;
   }

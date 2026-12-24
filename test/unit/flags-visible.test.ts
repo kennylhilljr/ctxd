@@ -169,6 +169,28 @@ describe("TS-17: doctor recommends client sandboxes", () => {
     expect(check.detail).toContain(problem);
   });
 
+  it.each([
+    ["a misspelled built-in parent", "g", '[permissions.g]\nextends = ":workspce"\n', 'profile ":workspce" is not a supported built-in'],
+    ["a built-in that cannot be a parent", "g", '[permissions.g]\nextends = ":danger-full-access"\n', "is not a supported built-in"],
+    ["a table under a reserved name", ":workspace", "", "reserved"],
+  ])("TS-17: codex warns on %s, even with a deny that covers everything", (_case, selected, profiles, problem) => {
+    const { check } = detailFor("codex", `default_permissions = "${selected}"\n${profiles}[permissions."${selected}".filesystem]\n"~/" = "deny"\n`);
+    expect(check.ok).toBe(false);
+    expect(check.warning).toBe(true);
+    expect(check.detail).toContain(problem);
+  });
+
+  it("TS-17: codex names a misspelled built-in default as unsupported", () => {
+    const { check } = detailFor("codex", 'default_permissions = ":workspce"\n');
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain('profile ":workspce" is not a supported built-in');
+  });
+
+  it.each([":workspace", ":read-only"])("TS-17: codex accepts a profile that extends %s", (parent) => {
+    const { check } = detailFor("codex", `default_permissions = "g"\n[permissions.g]\nextends = "${parent}"\n[permissions.g.filesystem]\n"~/" = "deny"\n`);
+    expect(check.ok).toBe(true);
+  });
+
   it.each(["not json {", "null"])("TS-17: unreadable settings (%s) still give the recommendation", (content) => {
     const s = scratch();
     write(claude(s.home), content);
