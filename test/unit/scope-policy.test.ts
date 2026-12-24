@@ -188,6 +188,28 @@ describe("ctxd scope set --intent-policy (CL-4, CL-11)", () => {
     expect(policyOf(f.db)).toBe("strict");
   });
 
+  it.each(["strict", "block"])("CL-4: a purged %s policy event is skipped whether it arrives before or after the scope's create", (policy) => {
+    const skipped = aclEvent({ action: "scope_intent_policy_set", intent_policy: policy, purged: true }, 3000, "node-b");
+    for (const order of [
+      [create(), skipped],
+      [skipped, create()],
+    ]) {
+      const f = setup();
+      for (const event of order) applyEvent(f.db, event);
+      expect(policyOf(f.db)).toBe("warn");
+      rebuild(f.db);
+      expect(policyOf(f.db)).toBe("warn");
+    }
+  });
+
+  it("CL-4: a later skipped event does not hide an earlier valid change that arrived before the create", () => {
+    const f = setup();
+    applyEvent(f.db, policySet("strict", 2000, "node-b"));
+    applyEvent(f.db, aclEvent({ action: "scope_intent_policy_set", intent_policy: "observe", purged: true }, 3000, "node-b"));
+    applyEvent(f.db, create());
+    expect(policyOf(f.db)).toBe("strict");
+  });
+
   it("CL-4: property: two nodes converge on the latest policy whatever the order of events, and a rebuild agrees", () => {
     const change = fc.record({ policy: fc.constantFrom(...POLICIES), physical: fc.integer({ min: 2000, max: 2010 }), node: fc.constantFrom("node-a", "node-b") });
     const scenario = fc

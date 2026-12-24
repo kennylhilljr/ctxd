@@ -1047,14 +1047,17 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
          ON CONFLICT (scope_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, owner = excluded.owner, replication = excluded.replication, vendor_policy = excluded.vendor_policy`,
       ).run(e.entryId, p.name, p.kind, p.owner ?? null, p.replication, p.vendor_policy, createdAt);
       // Sync does not order origins against each other, so a policy change can arrive before the
-      // create of its scope, when there was no row to update. Apply the latest stored one now.
+      // create of its scope, when there was no row to update. Apply the latest stored one now,
+      // skipping what direct application skips (`isPurgedNoOp`) or refuses (an invalid value).
       const policy = db
         .prepare(
           `SELECT json_extract(payload, '$.intent_policy') AS intent_policy, hlc FROM events
            WHERE entry_id = ? AND op = 'acl' AND json_extract(payload, '$.action') = 'scope_intent_policy_set'
+             AND json_type(payload, '$.purged') IS NOT 'true'
+             AND json_extract(payload, '$.intent_policy') IN (${INTENT_POLICIES.map(() => "?").join(", ")})
            ORDER BY hlc DESC, event_id DESC LIMIT 1`,
         )
-        .get(e.entryId) as { intent_policy: string; hlc: string } | undefined;
+        .get(e.entryId, ...INTENT_POLICIES) as { intent_policy: string; hlc: string } | undefined;
       if (policy) setIntentPolicy(db, e.entryId, policy.intent_policy, policy.hlc);
       return;
     case "scope_review_policy_set":
