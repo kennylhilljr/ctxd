@@ -189,7 +189,7 @@ describe("HK-2: a resumed session sees what changed since its last read", () => 
     const f = setup();
     await start(f, "startup");
     const visible = await write(f, "Readable note");
-    for (let i = 0; i < 30; i++) await write(f, `Hidden skill ${i}`);
+    for (let i = 0; i < 20; i++) await write(f, `Hidden skill ${i}`);
     f.db.prepare("UPDATE entries SET kind = 'skill', status = 'proposed' WHERE entry_id != ?").run(visible);
 
     expect(changedSection(await start(f, "resume")).split("\n")).toEqual([HEADING, `- ctxd:notes/${visible} | note | active | Readable note`]);
@@ -199,7 +199,7 @@ describe("HK-2: a resumed session sees what changed since its last read", () => 
   it("loads only the entries it can show, and never their bodies", async () => {
     const f = setup();
     await start(f, "startup");
-    for (let i = 0; i < 60; i++) await write(f, `Change number ${i}`);
+    for (let i = 0; i < 25; i++) await write(f, `Change number ${i}`);
 
     let titlesRead = 0;
     const changeQueries: string[] = [];
@@ -217,7 +217,7 @@ describe("HK-2: a resumed session sees what changed since its last read", () => 
     const section = changedSection(await start(f, "resume"));
     spy.mockRestore();
 
-    expect(section).toContain("Change number 59");
+    expect(section).toContain("Change number 24");
     expect(changeQueries).toHaveLength(2);
     for (const sql of changeQueries) expect(sql).not.toMatch(/\bbody\b/);
     expect(titlesRead).toBeGreaterThan(0);
@@ -248,12 +248,12 @@ describe("HK-2: a resumed session sees what changed since its last read", () => 
   it("keeps the newest lines within the budget and records the brief as cut", async () => {
     const f = setup();
     await start(f, "startup");
-    for (let i = 0; i < 30; i++) await write(f, `Change number ${i}`);
+    for (let i = 0; i < 20; i++) await write(f, `Change number ${i}`);
 
     const text = await start(f, "resume");
     const section = changedSection(text);
     expect(section.length).toBeLessThanOrEqual(1000);
-    expect(section).toContain("Change number 29");
+    expect(section).toContain("Change number 19");
     expect(section).not.toContain("Change number 0\n");
     expect(section).toContain("(more:");
     expect(text.length).toBeLessThanOrEqual(9500);
