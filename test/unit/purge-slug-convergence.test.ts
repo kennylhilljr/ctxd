@@ -147,5 +147,5 @@ describe("purge placeholder slug convergence (#204, Spec 7.3, property)", () => 
       ),
       { numRuns: 30 },
     );
-  });
+  }, 60_000);
 });

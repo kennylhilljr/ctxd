@@ -116,9 +116,9 @@ describe("denied reads are recorded as rejections (PA-AC-1)", () => {
     const ctx = agentCtx(f);
     for (const id of ["ctxd://private-a/", "ctxd://private-a/notes/", "ctxd://private-a/notes/private-plan.md", "ctxd://private-a/skills/hidden-skill/SKILL.md", "ctxd://private-a/brief.md", "ctxd://private-a/skills/", "ctxd://private-a/journal/", "ctxd://private-a/notes/.overview", "ctxd://private-a/.abstract"]) {
       f.db.exec("DELETE FROM rejections");
-      const got = contextGet(ctx, { ids: [id], related: false, max_tokens: 3000 }) as { entries: unknown[]; folders: unknown[] };
-      expect(got.entries, id).toHaveLength(0);
-      expect(got.folders ?? [], id).toHaveLength(0);
+      // LLD data model 4.2 (#366): the path answers NOT_FOUND, like a scope that does not exist.
+      const get = (): unknown => contextGet(ctx, { ids: [id], related: false, max_tokens: 3000 });
+      expect(get, id).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
       expect(rejections(f), id).toEqual([denial(f, "context_get")]);
     }
     f.db.exec("DELETE FROM rejections");

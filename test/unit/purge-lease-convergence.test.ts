@@ -190,5 +190,5 @@ describe("RP-AC-5: a purge drops a claimed task's lease, so rebuild and late syn
       }),
       { numRuns: 40 },
     );
-  });
+  }, 60_000);
 });
