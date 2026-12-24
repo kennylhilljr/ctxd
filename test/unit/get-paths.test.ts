@@ -188,6 +188,44 @@ describe("brief and skill paths (FS-1, FS-2, KM-17, #366)", () => {
     expect(out).toContain("finish the parser");
   });
 
+  it("fits the whole brief.md response in max_tokens, leaving out the stored entry before the assembled brief (FS-1, KM-17)", () => {
+    const f = setup();
+    const path = "ctxd://notes/brief.md";
+    const stored = f.write({ kind: "brief", title: "Project brief", body: "word ".repeat(680) });
+    f.write({ kind: "handoff", title: "Parser half done", body: `Next: finish the parser. ${"detail ".repeat(150)}` });
+    const note = f.write({ kind: "note", title: "Large note", body: "word ".repeat(680) });
+    type Sized = Result & { truncated: boolean; hint?: string };
+    const sized = (max_tokens: number, ...ids: string[]) => contextGet(f.codex, { ids, related: false, max_tokens }) as Sized;
+    const tokens = (r: Sized) => Math.ceil(JSON.stringify(r).length / 4);
+    const { brief } = assembleBrief(f.codex, { scope: "notes", size: "micro" }) as { brief: string };
+
+    // Each part fits on its own; together they do not.
+    expect(tokens(sized(1000, stored.id))).toBeLessThanOrEqual(1000);
+    const reads = () => (f.db.prepare("SELECT reads FROM read_stats WHERE entry_id = ?").get(stored.id) as { reads: number }).reads;
+    const before = reads();
+    const result = sized(1000, path);
+    expect(tokens(result)).toBeLessThanOrEqual(1000);
+    expect(result.entries).toEqual([]);
+    expect(result.folders![0]!.overview).toBe(brief);
+    expect(result.folders![0]!.children.map((c) => c.ref)).toEqual([`ctxd:notes/${stored.id}`]);
+    expect(result).toMatchObject({ truncated: true, hint: expect.stringContaining("ref in children") });
+    expect(reads()).toBe(before); // a stored entry that was left out was not read
+
+    const whole = sized(3000, path);
+    expect(whole.truncated).toBe(false);
+    expect(whole.entries.map((e) => e.id)).toEqual([stored.id]);
+
+    // The smallest budget cuts the assembled brief itself, and a batch counts every id.
+    const smallest = sized(500, path);
+    expect(tokens(smallest)).toBeLessThanOrEqual(500);
+    expect(smallest.folders![0]!.overview).toContain("finish the parser");
+    for (const ids of [[note.id, path], [path, note.id], [path, path, path]]) {
+      const batch = sized(1000, ...ids);
+      expect(tokens(batch)).toBeLessThanOrEqual(1000);
+      expect(batch.folders![0]!.overview).toContain("finish the parser");
+    }
+  });
+
   it("lists every stored brief entry when there are several, with the assembled brief (FS-1, KM-17)", () => {
     const f = setup();
     const first = f.write({ kind: "brief", title: "First brief" });

@@ -6,6 +6,7 @@ import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
 import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
 import { assembleBrief } from "../brief/assemble.js";
+import { cutToFit } from "../brief/budget.js";
 import { localDate, zonedTime } from "../core/dates.js";
 import type { Kind, ScopeKind } from "../core/kinds.js";
 import { formatRef, parseRef } from "../model/refs.js";
@@ -48,6 +49,8 @@ export interface GetInput {
 
 type EntryOut = Record<string, unknown>;
 type FolderOut = { path: string; abstract: string; overview: string; children: { path: string; ref?: string; kind?: string; summary: string; status?: string }[] };
+/** What one brief.md path added: the assembled brief, and the stored entry when there is exactly one. */
+type BriefOut = { folder: FolderOut; stored?: EntryOut };
 
 export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   const { db } = ctx;
@@ -100,6 +103,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
 
   const entries: EntryOut[] = [];
   const folders: FolderOut[] = [];
+  const briefs: BriefOut[] = [];
   let pathNotFound = false;
 
   for (const id of input.ids) {
@@ -118,7 +122,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
       } catch (err) {
         throw err instanceof CtxdError ? err : new CtxdError("VALIDATION", "Invalid ctxd:// path", {}, "ids");
       }
-      if (!resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders, input.max_tokens)) pathNotFound = true;
+      if (!resolvePath(ctx, parsed, scopeByName, canRead, readOrDeny, entries, folders, briefs, input.max_tokens)) pathNotFound = true;
       continue;
     }
     const ref = parseRef(id);
@@ -190,9 +194,25 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   }
 
   let truncated = false;
-  if (estimateTokens(JSON.stringify({ entries, folders })) > input.max_tokens) {
+  let hint = "Fetch fewer ids, or use context_search to find what you need first.";
+  const response = () => ({ entries, ...(folders.length ? { folders } : {}), truncated, ...(truncated ? { hint } : {}) });
+  /** Characters of the whole serialized response past the budget; zero or less when it fits. */
+  const excess = (): number => JSON.stringify(response()).length - input.max_tokens * 4;
+  if (excess() > 0) {
     truncated = true;
-    while (entries.length > 1 && estimateTokens(JSON.stringify({ entries, folders })) > input.max_tokens) entries.pop();
+    // An assembled brief outranks its stored entry, whose reference stays in the folder's children.
+    for (const { stored } of briefs) {
+      if (!stored || excess() <= 0) continue;
+      entries.splice(entries.indexOf(stored), 1);
+      hint = "Fetch a stored brief by its ref in children, on its own or with a higher max_tokens.";
+    }
+    // Without a brief, the first entry is always returned, however large.
+    while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
+    // Still over (a small budget, or several briefs): cut the briefs themselves, last one first.
+    for (const { folder } of [...briefs].reverse()) {
+      while (folder.children.length > 1 && excess() > 0) folder.children.pop();
+      while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
+    }
   }
 
   // Bump read_stats only for entries actually returned, not ones truncation dropped.
@@ -200,12 +220,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     if (e.id) bumpRead(db, e.id as string);
   }
 
-  return {
-    entries,
-    ...(folders.length ? { folders } : {}),
-    truncated,
-    ...(truncated ? { hint: "Fetch fewer ids, or use context_search to find what you need first." } : {}),
-  };
+  return response();
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */
@@ -306,6 +321,7 @@ function resolvePath(
   readOrDeny: (scopeId: string) => boolean,
   entries: EntryOut[],
   folders: FolderOut[],
+  briefs: BriefOut[],
   maxTokens: number,
 ): boolean {
   const { db } = ctx;
@@ -402,12 +418,17 @@ function resolvePath(
     const stored = current.length ? current : rows.filter((r) => r.status === "proposed");
     const entry = stored.length === 1 ? toEntryOut(db, stored[0]!, scope.row.name, scope.info.kind) : undefined;
     if (entry) entries.push(entry);
-    // The assembled brief always comes with it, at the size that fits what is left of the budget.
-    const left = maxTokens - (entry ? estimateTokens(JSON.stringify(entry)) : 0);
+    // The assembled brief always comes with it, sized by what is left of the budget; contextGet
+    // makes the whole response fit.
+    const left = maxTokens - estimateTokens(JSON.stringify({ entries, folders }));
     const { brief, notices } = assembleBrief(ctx, { scope: scope.row.name, size: left >= 3000 ? "normal" : "micro" }) as { brief: string; notices: string[] };
     const overview = [notices.join(" "), brief].filter(Boolean).join("\n\n");
     const path = `${root}brief.md`;
-    if (overview || stored.length) folders.push({ path, abstract: `Assembled brief for ${scope.row.name}`, overview, children: stored.map((r) => child(path, r)) });
+    if (overview || stored.length) {
+      const folder = { path, abstract: `Assembled brief for ${scope.row.name}`, overview, children: stored.map((r) => child(path, r)) };
+      folders.push(folder);
+      briefs.push({ folder, stored: entry });
+    }
   } else if (parsed.type === "skill" || parsed.type === "skills") {
     // A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3).
     const byName = new Map<string, EntryRow>();
