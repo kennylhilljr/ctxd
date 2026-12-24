@@ -19,13 +19,13 @@ describe("the docs record that a purge drops a claimed task's lease (#354)", () 
     expect(map).not.toContain("LLD-context-hygiene-v4.md");
   });
 
-  it("LLD replication v18 extends the purge and rebuild rule to leases and the map points at it", () => {
-    const lld = read("docs/lld/LLD-replication-v18.md");
+  it("LLD replication v19 keeps the purge and rebuild rule for leases and the map points at it", () => {
+    const lld = read("docs/lld/LLD-replication-v19.md");
     const bullet = lld.split("\n").find((line) => line.startsWith("- **Purge and rebuild.**"))!;
     expect(bullet).toContain("the winning purge deletes the task's lease");
     expect(bullet).not.toMatch(/—|–/);
     const map = read("docs/README.md");
-    expect(map).toContain("lld/LLD-replication-v18.md");
+    expect(map).toContain("lld/LLD-replication-v19.md");
     expect(map).not.toContain("LLD-replication-v17.md");
   });
 

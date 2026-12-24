@@ -10,7 +10,7 @@ import { EMBEDDING_DIM, FULL_MODEL_ID } from "../embed/model.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
 import { syncSignalsForScope } from "../journal/sync.js";
-import { effectiveIntentPolicy, INTENT_POLICIES, isPoolDefault, parsePoolDefaults, POOL_DEFAULT_KEYS, type IntentPolicy } from "./snapshot.js";
+import { INTENT_POLICIES, intentPolicyAt, isPoolDefault, parsePoolDefaults, POOL_DEFAULT_KEYS, type IntentPolicy } from "./snapshot.js";
 import { contentStateAt, mergeContent, recomputeConflictedOverlay, recomputeFlagClosures, revChain, statusDelta, statusStateAt, type ChainEvent, type ContentState } from "./status-history.js";
 
 /**
@@ -440,7 +440,7 @@ function recordClaimOverlaps(db: Database.Database, e: EventForMaterialize): voi
   const p = e.payload as { paths: string[] | null };
   const { overlaps } = scanOverlappingLeases(db, e.scopeId, e.entryId, p.paths ?? undefined);
   if (overlaps.length === 0) return;
-  const policy = effectiveIntentPolicy(db, e.scopeId);
+  const policy = intentPolicyAt(db, e.scopeId, e.hlc);
   persistOverlaps(db, e.entryId, e.hlc, policy, overlaps, "sync");
 }
 
@@ -920,6 +920,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
 
   if (e.part === "meta" && e.op === "acl") {
     applyAclEvent(db, e);
+    refreshOverlapPolicies(db, e.hlc);
     return;
   }
 
@@ -1015,6 +1016,25 @@ function aclGuardPasses(db: Database.Database, target: string, hlc: string): boo
 function setIntentPolicy(db: Database.Database, scopeId: string, policy: string, hlc: string): void {
   if (!aclGuardPasses(db, `scope_intent_policy:${scopeId}`, hlc)) return;
   db.prepare("UPDATE scopes SET intent_policy = ? WHERE scope_id = ?").run(policy, scopeId);
+}
+
+/**
+ * An acl event that arrives after claims later than itself can change the policy those claims
+ * were made under, so their recorded overlaps are brought to it (`intentPolicyAt`), as if the
+ * event had arrived in order.
+ */
+function refreshOverlapPolicies(db: Database.Database, hlc: string): void {
+  const rows = db
+    .prepare(
+      `SELECT o.task_id, o.other_task_id, o.detected_hlc, o.policy, l.scope_id FROM claim_overlaps o
+       JOIN leases l ON l.task_id = o.task_id WHERE o.detected_hlc > ?`,
+    )
+    .all(hlc) as { task_id: string; other_task_id: string; detected_hlc: string; policy: string; scope_id: string }[];
+  const update = db.prepare("UPDATE claim_overlaps SET policy = ? WHERE task_id = ? AND other_task_id = ?");
+  for (const row of rows) {
+    const policy = intentPolicyAt(db, row.scope_id, row.detected_hlc);
+    if (policy !== row.policy) update.run(policy, row.task_id, row.other_task_id);
+  }
 }
 
 /**

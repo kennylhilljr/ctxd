@@ -101,10 +101,10 @@ export function setPoolDefaults(ctx: WriteContext, pool: string, options: Partia
         value = undefined;
       }
     }
-    if (value !== null && !isPoolDefault(key, value)) {
+    if (raw !== "unset" && !isPoolDefault(key, value)) {
       console.error(
         key === "review_policy"
-          ? 'ctxd pool: --review-policy must be a JSON list of auto-accept rules, such as [{"kind":"decision","confirmed_by_user":true,"action":"auto-accept"}]. Each rule names a kind other than skill or preference, and a client or "confirmed_by_user": true.'
+          ? 'ctxd pool: --review-policy must be a JSON list of auto-accept rules, such as [{"kind":"decision","confirmed_by_user":true,"action":"auto-accept"}]. Each rule names a kind other than skill or preference, and a client or "confirmed_by_user": true, and has no other fields. Use unset to clear the default.'
           : `ctxd pool: "${raw}" is not a valid --${optionOf(key)}.\n${SET_DEFAULTS_USAGE}`,
       );
       return 1;

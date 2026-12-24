@@ -40,6 +40,7 @@ const CARRY_BEFORE_REBUILD = [
   "peers",
   "peer_watermarks",
   "sync_state",
+  "sync_withheld",
   "sync_rejections",
   "pool_enrollments",
   "sealed_purge_queue",

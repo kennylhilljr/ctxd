@@ -64,8 +64,20 @@
  * Bumped to 31 (#273): `sealed_entry_lookup` maps each sealed entry ID (and each active sealed
  * skill's name hash) to its pool, so a denied get by bare ID or skill name is audited without
  * opening the sealed file (PA-AC-1, PA-AC-7, Spec 10.6).
+ * Bumped to 32 (#378): `sync_withheld` records, per peer, scope and origin, the first event a pool's
+ * replication default withheld from this node, so it can be fetched once the default is lifted
+ * (PA-8, Spec 7.2).
  */
-export const SCHEMA_VERSION = 31;
+export const SCHEMA_VERSION = 32;
+
+/** Local only, never replicated. Cleared once the peer has sent everything from `from_seq` on. */
+export const SYNC_WITHHELD_SQL = `CREATE TABLE IF NOT EXISTS sync_withheld (
+  peer_node    TEXT NOT NULL,      -- peers.name, the same key sync_state uses
+  scope_id     TEXT NOT NULL,
+  origin_node  TEXT NOT NULL,
+  from_seq     INTEGER NOT NULL,
+  PRIMARY KEY (peer_node, scope_id, origin_node)
+);`;
 
 /**
  * Local, derived, never replicated (Spec 10.6, #273): entry ID to sealed pool, entry state, and the
@@ -532,6 +544,8 @@ CREATE TABLE sync_state (
   through_seq  INTEGER NOT NULL,
   PRIMARY KEY (peer_node, origin_node)
 );
+
+${SYNC_WITHHELD_SQL}
 
 CREATE TABLE peer_watermarks (          -- the served-side mirror of sync_state (W3): how far we've served each peer, per origin
   peer_id      TEXT NOT NULL,

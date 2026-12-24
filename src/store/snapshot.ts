@@ -13,6 +13,7 @@ import {
   type Vendor,
   type VendorPolicy,
 } from "../core/kinds.js";
+import { compareHlc } from "../core/hlc.js";
 import type { ReviewRule } from "./review.js";
 
 /**
@@ -87,11 +88,18 @@ export interface PoolDefaults {
 
 export const POOL_DEFAULT_KEYS = ["vendor_policy", "replication", "review_policy", "intent_policy"] as const;
 
-/** The constraints of Spec 10.4: a rule names a reviewable kind, and a client or `confirmed_by_user`. */
+/** Every field of a rule in Spec 10.4; `created_by` and `created_at` are informational. */
+const REVIEW_RULE_FIELDS: ReadonlySet<string> = new Set(["kind", "client", "confirmed_by_user", "action", "created_by", "created_at"]);
+
+/**
+ * The constraints of Spec 10.4: a rule names a reviewable kind, and a client or `confirmed_by_user`.
+ * An unknown field may be a restriction this version cannot enforce, so it makes the rule invalid.
+ */
 function isReviewRule(value: unknown): value is ReviewRule {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
   return (
+    Object.keys(r).every((field) => REVIEW_RULE_FIELDS.has(field)) &&
     r.action === "auto-accept" &&
     KINDS.includes(r.kind as Kind) &&
     !ALWAYS_REVIEWED_KINDS.has(r.kind as Kind) &&
@@ -144,6 +152,64 @@ export function effectiveReplication(db: Database.Database, scopeId: string, own
 export function effectiveIntentPolicy(db: Database.Database, scopeId: string): IntentPolicy {
   const own = (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scopeId) as { intent_policy: IntentPolicy }).intent_policy;
   return strictest(INTENT_POLICIES, [own, ...poolDefaultsOf(db, scopeId).map((d) => d.intent_policy)]);
+}
+
+interface AclChange {
+  hlc: string;
+  payload: Record<string, unknown>;
+}
+
+/** The stored acl events of these actions on one scope or pool, oldest first, without purged ones. */
+function aclChanges(db: Database.Database, entryId: string, actions: readonly string[]): AclChange[] {
+  const rows = db
+    .prepare(
+      `SELECT hlc, payload FROM events WHERE entry_id = ? AND op = 'acl' AND json_extract(payload, '$.action') IN (${actions.map(() => "?").join(", ")})
+       ORDER BY hlc, event_id`,
+    )
+    .all(entryId, ...actions) as { hlc: string; payload: string }[];
+  return rows.map((r) => ({ hlc: r.hlc, payload: JSON.parse(r.payload) as Record<string, unknown> })).filter((c) => c.payload.purged !== true);
+}
+
+/**
+ * The effective intent policy as it stood at `hlc`, read from the event log. A claim's recorded
+ * overlaps use this rather than the current policy, so they do not depend on when a policy event
+ * reached this node, or on `ctxd rebuild` replaying the claim with later policies already known
+ * (Spec 7.3). A setting with no acl event at all (a sealed pool's database holds none) counts as
+ * it is now.
+ */
+export function intentPolicyAt(db: Database.Database, scopeId: string, hlc: string): IntentPolicy {
+  const asOf = <T>(changes: readonly AclChange[], read: (c: AclChange) => T, before: T, current: () => T): T => {
+    if (changes.length === 0) return current();
+    const last = changes.filter((c) => compareHlc(c.hlc, hlc) <= 0).at(-1);
+    return last ? read(last) : before;
+  };
+  const own = asOf<IntentPolicy>(
+    aclChanges(db, scopeId, ["scope_intent_policy_set"]).filter((c) => isPoolDefault("intent_policy", c.payload.intent_policy)),
+    (c) => c.payload.intent_policy as IntentPolicy,
+    "warn",
+    () => (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scopeId) as { intent_policy: IntentPolicy }).intent_policy,
+  );
+  const values: (IntentPolicy | undefined)[] = [own];
+  const isGranted = db.prepare("SELECT 1 FROM pool_grants WHERE pool_id = ? AND scope_id = ?");
+  for (const pool of db.prepare("SELECT pool_id, defaults FROM pools").all() as { pool_id: string; defaults: string }[]) {
+    const granted = asOf(
+      aclChanges(db, pool.pool_id, ["pool_grant", "pool_revoke"]).filter((c) => c.payload.scope_id === scopeId),
+      (c) => c.payload.action === "pool_grant",
+      false,
+      () => isGranted.get(pool.pool_id, scopeId) !== undefined,
+    );
+    if (!granted) continue;
+    const intentOf = (c: AclChange): unknown => (c.payload.defaults as Record<string, unknown> | null | undefined)?.intent_policy;
+    values.push(
+      asOf<IntentPolicy | undefined>(
+        aclChanges(db, pool.pool_id, ["pool_defaults_set"]).filter((c) => intentOf(c) === null || isPoolDefault("intent_policy", intentOf(c))),
+        (c) => (intentOf(c) as IntentPolicy | null) ?? undefined,
+        undefined,
+        () => parsePoolDefaults(pool.defaults).intent_policy,
+      ),
+    );
+  }
+  return strictest(INTENT_POLICIES, values);
 }
 
 /**

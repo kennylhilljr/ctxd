@@ -30,9 +30,9 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 |---|---|---|
 | 1, 2 | Architecture, stack | This document |
 | 3 | Files and configuration | This document (file locations); [LLD: Configuration](../lld/LLD-configuration-v4.md) (keys, 3.1 feature flags); [LLD: Hooks](../lld/LLD-hooks-v8.md) (3.3 scope resolution and bypass) |
-| 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v3.md) |
+| 4, 4.1 to 4.3, 5 | Data model, references, paths, kinds, identifiers and clocks | [LLD: Data model](../lld/LLD-data-model-v4.md) |
 | 6, 6.1 | Write path, sanitization pipeline | [LLD: Write path](../lld/LLD-write-path-v1.md) |
-| 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v18.md) |
+| 7.1 to 7.4, 7.7 | Replication protocol, policy filter, apply, conflict policies, signed events | [LLD: Replication](../lld/LLD-replication-v19.md) |
 | 7.5 | Claims and write intent | [LLD: Claims](../lld/LLD-claims-v2.md) |
 | 7.6 | Cleanup operations: flag, quarantine, revert, rollback, purge, tidy | [LLD: Context hygiene](../lld/LLD-context-hygiene-v8.md) |
 | 8.1, 8.3, 8.4 | Server instructions, internal API, `ctxd mcp` launcher | [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
@@ -53,18 +53,18 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 
 | Component PRD | Spec sections | LLD and contracts |
 |---|---|---|
-| [Feature flags](../prd/components/PRD-feature-flags-v5.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v4.md), [LLD: Replication](../lld/LLD-replication-v18.md) |
-| [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
+| [Feature flags](../prd/components/PRD-feature-flags-v5.md) | 3.1, 7.7 (FF-AC-5), 9.1 (R7), 13 (`features`) | [LLD: Configuration](../lld/LLD-configuration-v4.md), [LLD: Replication](../lld/LLD-replication-v19.md) |
+| [Knowledge model](../prd/components/PRD-knowledge-model-v4.md) | 4, 4.1, 4.3, 6, 7.3, 7.4, 8.2 (`context_write`, `context_get`), 13 (`history`, `show`) | [LLD: Data model](../lld/LLD-data-model-v4.md), [LLD: Write path](../lld/LLD-write-path-v1.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
 | [Persona pools and access](../prd/components/PRD-pools-access-v4.md) | 4 (pool and persona tables), 6 (step 1), 8.4, 10.5 to 10.7, 11, 13 (`pool`, `persona`, `grant`, `access`, `hold`) | [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) |
 | [Context hygiene](../prd/components/PRD-context-hygiene-v3.md) | 4 (`flags`, `batches`, purge fields, `read_stats`), 7.6, 8.2 (`context_flag`), 11, 13 | [LLD: Context hygiene](../lld/LLD-context-hygiene-v8.md) |
 | [Hooks and agent lifecycle](../prd/components/PRD-hooks-v7.md) | 3.3 (scope resolution), 8.1, 9.1 to 9.11 | [LLD: Hooks](../lld/LLD-hooks-v8.md), [LLD: MCP server](../lld/LLD-mcp-server-v5.md) (8.1) |
 | [Claims and write intent](../prd/components/PRD-claims-v4.md) | 4 (`leases`, `claim_overlaps`, `sessions`), 7.4, 7.5, 8.2 (`context_claim`) | [LLD: Claims](../lld/LLD-claims-v2.md) |
-| [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: Operations](../lld/LLD-operations-v8.md), [LLD: Replication](../lld/LLD-replication-v18.md) |
-| [Replication and offline work](../prd/components/PRD-replication-v10.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v18.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
+| [Trust and safety](../prd/components/PRD-trust-safety-v5.md) | 4 (`clients`), 6, 6.1, 7.7 (signed events), 10, 12 (backups, startup checks), 13 (`review`, `client`, `export`) | [LLD: Write path](../lld/LLD-write-path-v1.md), [LLD: Security and access](../lld/LLD-security-access-v4.md), [LLD: Operations](../lld/LLD-operations-v8.md), [LLD: Replication](../lld/LLD-replication-v19.md) |
+| [Replication and offline work](../prd/components/PRD-replication-v10.md) | 4 (`events`, `sync_state`), 5, 7.1 to 7.4, 7.7, 11.2.1, 12 (migration) | [LLD: Replication](../lld/LLD-replication-v19.md), [LLD: Data model](../lld/LLD-data-model-v4.md) |
 | [Briefs and search](../prd/components/PRD-briefs-search-v5.md) | 8.2 (`context_brief`, `context_search`, `context_get`), 8.5, 11 | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md), [Contract: MCP tools](../contracts/mcp-tools-v1.md) |
-| [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Operations](../lld/LLD-operations-v8.md) |
-| [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Operations](../lld/LLD-operations-v8.md) |
-| [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
+| [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v4.md), [LLD: Operations](../lld/LLD-operations-v8.md) |
+| [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v4.md), [LLD: Operations](../lld/LLD-operations-v8.md) |
+| [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md), [LLD: Data model](../lld/LLD-data-model-v4.md) |
 | [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v4.md), [Contract: CLI reference](../contracts/cli-reference-v10.md) |
 
 Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v67.md).
@@ -130,11 +130,11 @@ Configuration keys and the feature-flag registry (3.1) are in [LLD: Configuratio
 
 The event log is the source of truth (ADR 0002). Every change is an event that changes exactly one part of one entry (content, status, relations, claim, meta or embedding); entries, relations, leases, signals, FTS and vectors are materialized from the log and rebuilt by `ctxd rebuild`. Local-only tables (`read_stats`, `rejections`, `tool_metrics`, `commits`, mirror and skill-sync state) never replicate. Purge is the only operation that rewrites stored events.
 
-Detail: [LLD: Data model](../lld/LLD-data-model-v3.md), sections 4 (schema and field notes), 4.1 (references and relations), 4.2 (paths), 4.3 (preferences, skills and journal entries) and 5 (identifiers and clocks).
+Detail: [LLD: Data model](../lld/LLD-data-model-v4.md), sections 4 (schema and field notes), 4.1 (references and relations), 4.2 (paths), 4.3 (preferences, skills and journal entries) and 5 (identifiers and clocks).
 
 ## 5. Identifiers and clocks
 
-ULIDs identify entries, events, nodes and clients; a hybrid logical clock orders events across nodes; a per-node `origin_seq` drives sync cursors. Detail: [LLD: Data model](../lld/LLD-data-model-v3.md) section 5.
+ULIDs identify entries, events, nodes and clients; a hybrid logical clock orders events across nodes; a per-node `origin_seq` drives sync cursors. Detail: [LLD: Data model](../lld/LLD-data-model-v4.md) section 5.
 
 ## 6. Write path
 
@@ -144,7 +144,7 @@ Every write, from MCP, a hook or the CLI, goes through one function: authenticat
 
 Pull-based, per-origin event replication over the sync listener, exposed to the tailnet only; per-part apply with conflict policies by part and kind; convergence is a tested property. Detail:
 
-- 7.1 to 7.4 and 7.7 (protocol, policy filter, apply, conflict policies, signed events): [LLD: Replication](../lld/LLD-replication-v18.md)
+- 7.1 to 7.4 and 7.7 (protocol, policy filter, apply, conflict policies, signed events): [LLD: Replication](../lld/LLD-replication-v19.md)
 - 7.5 (claims and write intent): [LLD: Claims](../lld/LLD-claims-v2.md)
 - 7.6 (flag, quarantine, revert, release, rollback, purge, review-by and tidy): [LLD: Context hygiene](../lld/LLD-context-hygiene-v8.md)
 

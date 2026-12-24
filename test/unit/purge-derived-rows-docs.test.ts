@@ -25,7 +25,7 @@ describe("the docs record that a purge drops the rows a rebuild cannot re-derive
     const bullet = lld.split("\n").find((line) => line.startsWith("- **Purge and rebuild.**"))!;
     expect(bullet).not.toMatch(/—|–/);
     const map = read("docs/README.md");
-    expect(map).toContain("lld/LLD-replication-v18.md");
+    expect(map).toContain("lld/LLD-replication-v19.md");
     expect(map).not.toContain("LLD-replication-v16.md");
   });
 
