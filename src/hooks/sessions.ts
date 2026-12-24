@@ -43,9 +43,19 @@ export function eventTouchesSessionState(event: CtxdHookEvent): boolean {
   return event in STATE_FOR_EVENT;
 }
 
-export function upsertSession(db: Database.Database, input: UpsertSessionInput): void {
+/** When `clientId`'s session `sessionRef` was last seen, or undefined when it has no row. */
+export function lastSeenHlc(db: Database.Database, sessionRef: string, clientId: string): string | undefined {
+  const row = db.prepare("SELECT last_seen_hlc FROM sessions WHERE session_ref = ? AND client_id = ?").get(sessionRef, clientId) as
+    | { last_seen_hlc: string }
+    | undefined;
+  return row?.last_seen_hlc;
+}
+
+/** Upserts the row and returns the `last_seen_hlc` it had before, which this call overwrites (read moment R2); undefined for a new row or an event that changes no state. */
+export function upsertSession(db: Database.Database, input: UpsertSessionInput): string | undefined {
   const state = STATE_FOR_EVENT[input.event];
   if (!state) return;
+  const previousSeen = lastSeenHlc(db, input.sessionRef, input.clientId);
   const hlc = new HlcClock(input.nodeId).tick();
   const existing = db.prepare("SELECT recovery, started_at FROM sessions WHERE session_ref = ?").get(input.sessionRef) as
     | { recovery: string | null; started_at: string }
@@ -60,4 +70,5 @@ export function upsertSession(db: Database.Database, input: UpsertSessionInput):
        client_id = excluded.client_id, scope_id = excluded.scope_id, state = excluded.state,
        last_seen_hlc = excluded.last_seen_hlc, head = excluded.head, recovery = excluded.recovery`,
   ).run(input.sessionRef, input.clientId, input.scopeId, state, startedAt, hlc, input.head ?? null, input.cwd ?? null, recovery);
+  return previousSeen;
 }
