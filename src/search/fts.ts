@@ -13,12 +13,14 @@ import {
   sessionWorkingSet,
   entryColumns,
   isHiddenProposedSkill,
+  provenanceLine,
   type EntryRow,
 } from "../tools/support.js";
 import { timeWindow } from "../journal/time.js";
 import { entryPath, isUnder, parsePath } from "../fsview/paths.js";
 import { formatRef } from "../model/refs.js";
 import { CtxdError } from "../core/errors.js";
+import { estimateTokens } from "../core/tokens.js";
 import { score } from "./rank.js";
 import type { RequestContext } from "../server/context.js";
 import { FULL_MODEL_ID, isModelCached, loadEmbedder, modelCacheDir } from "../embed/model.js";
@@ -49,6 +51,8 @@ export interface SearchInput {
 }
 
 export interface SearchResultRow {
+  /** Who wrote it, whether it is approved and how to cite it (contract 8.2, TS-3). */
+  provenance: string;
   ref: string;
   path: string;
   scope: string;
@@ -199,11 +203,35 @@ async function hybridRelevance(
   return rrf;
 }
 
+export interface SearchResponse {
+  results: SearchResultRow[];
+  truncated: boolean;
+  hint?: string;
+}
+
+/**
+ * Keeps the longest best-first prefix of `results` whose whole response fits `maxTokens` (BS-5),
+ * provenance lines and hint included. It can keep none, when the first result alone is too large.
+ */
+function fitToBudget(results: SearchResultRow[], overLimit: boolean, maxTokens: number): SearchResponse {
+  const whole: SearchResponse = { results, truncated: overLimit, ...(overLimit ? { hint: "More results exist; narrow with kinds, since/until, or a path prefix." } : {}) };
+  let response = whole;
+  for (let kept = results.length - 1; kept >= 0 && estimateTokens(JSON.stringify(response)) > maxTokens; kept--) {
+    const folder = results[kept]!.path.replace(/[^/]+\/?$/, "");
+    response = {
+      results: results.slice(0, kept),
+      truncated: true,
+      hint: `Cut to fit max_tokens; use context_search with path=${folder} or raise max_tokens.`,
+    };
+  }
+  return response;
+}
+
 export async function runSearch(
   ctx: RequestContext,
   input: SearchInput,
   loadEmbedderFn: typeof loadEmbedder = loadEmbedder,
-): Promise<{ results: SearchResultRow[]; truncated: boolean; hint?: string }> {
+): Promise<SearchResponse> {
   const { db } = ctx;
   const snapshot = loadAccessSnapshot(db);
   const scopes = candidateScopes(db, ctx, snapshot, input.scope ?? (input.path ? scopeOfPath(input.path) : undefined));
@@ -239,7 +267,7 @@ export async function runSearch(
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
 
-  const scored: (SearchResultRow & { _score: number })[] = [];
+  const scored: { result: Omit<SearchResultRow, "provenance">; row: EntryRow; _score: number }[] = [];
   for (const row of candidateRows) {
     if (EXCLUDED_STATUSES.has(row.status) || row.purged_at) continue;
     if (!input.include_proposed && row.status === "proposed") continue;
@@ -281,26 +309,28 @@ export async function runSearch(
     if (input.path && !isUnder(path, input.path)) continue;
 
     scored.push({
-      ref,
-      path,
-      scope: scopeInfo.name,
-      kind: row.kind,
-      title: row.title,
-      summary: row.summary,
-      status: row.status,
-      rev: row.content_rev,
-      by: clientName(db, row.updated_by),
-      updated: new Date(hlcToMs(row.updated_hlc)).toISOString(),
-      snippet: buildSnippet(db, row, isListMode),
-      ...(row.kind === "journal" && row.significance ? { significance: row.significance } : {}),
+      row,
       _score: s,
+      result: {
+        ref,
+        path,
+        scope: scopeInfo.name,
+        kind: row.kind,
+        title: row.title,
+        summary: row.summary,
+        status: row.status,
+        rev: row.content_rev,
+        by: clientName(db, row.updated_by),
+        updated: new Date(hlcToMs(row.updated_hlc)).toISOString(),
+        snippet: buildSnippet(db, row, isListMode),
+        ...(row.kind === "journal" && row.significance ? { significance: row.significance } : {}),
+      },
     });
   }
 
   scored.sort((a, b) => b._score - a._score);
-  const truncated = scored.length > input.limit;
-  const results = scored.slice(0, input.limit).map(({ _score, ...r }) => r);
-  return { results, truncated, ...(truncated ? { hint: "More results exist; narrow with kinds, since/until, or a path prefix." } : {}) };
+  const results = scored.slice(0, input.limit).map(({ result, row }) => ({ provenance: provenanceLine(db, result.ref, row), ...result }));
+  return fitToBudget(results, scored.length > input.limit, input.max_tokens);
 }
 
 function buildSnippet(db: Database.Database, row: EntryRow, isListMode: boolean): string {
