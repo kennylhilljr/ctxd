@@ -7,6 +7,8 @@ import { CtxdError } from "../../src/core/errors.js";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import type { RequestContext } from "../../src/server/context.js";
+import { TestKeyProvider } from "../../src/sealed/key-provider.js";
+import { SealedPoolStore, TestDatabaseProvider } from "../../src/sealed/store.js";
 import { openDatabase } from "../../src/store/db.js";
 import { writeEntry } from "../../src/store/write.js";
 import { contextGet } from "../../src/tools/get.js";
@@ -63,7 +65,7 @@ function setup() {
   });
   const write = (input: Record<string, unknown>, clientId = humanId): { id: string; status: string } =>
     writeEntry({ db, clock, nodeId, clientId, assumedPools: clientId === humanId ? undefined : ["pool-dev"] }, { scope: "notes", request_id: newId(), body: "b", ...input } as never) as { id: string; status: string };
-  return { db, human: ctx(humanId, "human"), codex: ctx(codexId, "openai"), cursor: ctx(cursorId, "other"), codexId, privateId, write };
+  return { dir, nodeId, db, human: ctx(humanId, "human"), codex: ctx(codexId, "openai"), cursor: ctx(cursorId, "other"), codexId, privateId, write };
 }
 
 interface Result {
@@ -107,6 +109,30 @@ describe("unreadable scopes are invisible (FS-1, KM-17, LLD data model 4.2, #366
     const f = setup();
     f.db.prepare("UPDATE scopes SET vendor_policy = 'local-only' WHERE name = 'notes'").run();
     expect(failure(() => get(f.codex, "ctxd://notes/journal/"))).toEqual(failure(() => get(f.codex, "ctxd://no-such-scope/journal/")));
+  });
+
+  it("answers a path into an unreadable sealed pool the same way, without its key or file (FS-1)", () => {
+    const f = setup();
+    f.db.prepare("INSERT INTO pools (pool_id, name, created_at) VALUES ('pool-private', 'pool-private', ?)").run(now());
+    f.db.prepare("INSERT INTO pool_grants (pool_id, scope_id, level) VALUES ('pool-private', ?, 'write')").run(f.privateId);
+    f.write({ scope: "private-a", kind: "brief", title: "Hidden brief" });
+    const keys = new TestKeyProvider();
+    const databases = new TestDatabaseProvider();
+    const store = new SealedPoolStore(f.db, f.dir, keys, databases, 60);
+    const file = store.seal("pool-private", f.nodeId);
+    f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = 'pool-private'").run(file);
+    const keyReads = vi.spyOn(keys, "get");
+    const opens = vi.spyOn(databases, "open");
+    const ctx: RequestContext = { ...f.codex, sealedStore: store };
+    for (const form of forms) {
+      f.db.exec("DELETE FROM rejections");
+      const unreadable = failure(() => get(ctx, `ctxd://private-a/${form}`));
+      expect(denials(f.db), form).toEqual([{ scope_id: f.privateId, tool: "context_get", code: "SCOPE_FORBIDDEN" }]);
+      expect(unreadable, form).toEqual(failure(() => get(ctx, `ctxd://no-such-scope/${form}`)));
+    }
+    expect(keyReads).not.toHaveBeenCalled();
+    expect(opens).not.toHaveBeenCalled();
+    store.close();
   });
 
   it("still returns the readable items of a mixed batch (FS-1)", () => {
