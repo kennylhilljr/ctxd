@@ -8,6 +8,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 `config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid.
 
+### Fix: the Codex config includes the SubagentStart hook ([#376](https://github.com/kennylhilljr/ctxd/issues/376))
+
+`ctxd install-hooks --client codex` and `deploy/clients/codex-config.toml` had no `SubagentStart` entry, so Codex subagents got no brief. Both now have it. Run the install again to add it to an existing config, then approve the new hook in Codex's `/hooks` browser. The install now refuses, and leaves the file unchanged, when the result would not be valid TOML, for example when you define your own `SubagentStart` hooks as an inline array; rewrite them as `[[hooks.SubagentStart]]` tables and run it again.
+
 ### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
 
 `context_search` accepted `max_tokens` but never applied it. It now returns the best-ranked results whose whole response, provenance lines included, fits the budget (default 1,000 estimated tokens), and sets `truncated` with a `hint` naming a narrower search when it cuts any. A budget too small for the first result returns none. Each search result and each `context_handoff` `latest` item has a new `provenance` field. R7 prompt hints still show up to 3 titles.
