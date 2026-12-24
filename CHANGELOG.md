@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Add: `ctxd scope set <name> --intent-policy observe|warn|strict` ([#377](https://github.com/kennylhilljr/ctxd/issues/377))
+
+A scope's intent policy decides what happens when claims overlap, but nothing could change it from the default, `warn`. The new human CLI command does. It records a `scope_intent_policy_set` acl event, so the change replicates, survives `ctxd rebuild`, and the latest of two concurrent changes wins on every node. A value other than `observe`, `warn` or `strict` from a peer is not applied. A node running an older version refuses the new event and retries it after it is upgraded.
+
 ### Stop-hook nudge rules are configurable per scope ([#374](https://github.com/kennylhilljr/ctxd/issues/374))
 
 `config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid. When a session moves to another scope, the nudge now names the new scope, and turns and the rate limit are kept per scope.
