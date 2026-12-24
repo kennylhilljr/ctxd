@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Stop-hook nudge rules are configurable per scope ([#374](https://github.com/kennylhilljr/ctxd/issues/374))
 
-`config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid.
+`config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid. When a session moves to another scope, the nudge now names the new scope, and turns and the rate limit are kept per scope.
 
 ### Fix: the Codex config includes the SubagentStart hook ([#376](https://github.com/kennylhilljr/ctxd/issues/376))
 

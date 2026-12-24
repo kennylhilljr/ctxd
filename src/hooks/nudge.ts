@@ -19,6 +19,8 @@ export interface SessionState {
   lastHandoffAt: number | null;
   lastNudgeAt: number | null;
   nudgePending: boolean;
+  /** State of the other scopes this session has stopped in, by scope name. */
+  parked?: Record<string, SessionState>;
 }
 
 export interface StopObservation {
@@ -111,6 +113,20 @@ export function evaluateStop(
 
 export function initialSessionState(scope: string, head: string | null): SessionState {
   return { scope, turns: 0, lastHead: head, lastHandoffAt: null, lastNudgeAt: null, nudgePending: false };
+}
+
+/**
+ * The session's state for `scope` (FR-8). When the session has moved to another scope, the old
+ * scope's state is parked and the new scope's is resumed or started, so turns, handoffs and the
+ * rate limit stay per scope. `nudgePending` carries over: the loop guard belongs to the session.
+ */
+export function stateForScope(prev: SessionState, scope: string): SessionState {
+  if (prev.scope === scope) return prev;
+  const { parked: before = {}, ...current } = prev;
+  const parked = { ...before, [current.scope]: current };
+  const own = Object.hasOwn(parked, scope) ? parked[scope]! : initialSessionState(scope, null);
+  delete parked[scope];
+  return { ...own, nudgePending: current.nudgePending, parked };
 }
 
 function maxOrNull(a: number | null, b: number | null): number | null {

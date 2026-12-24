@@ -41,7 +41,7 @@ import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
 import { isSafeSessionRef, sessionStatePath, type Checkpoint } from "./checkpoint.js";
-import { evaluateStop, initialSessionState, resolveNudgeConfig, type SessionState, type StopObservation } from "./nudge.js";
+import { evaluateStop, initialSessionState, resolveNudgeConfig, stateForScope, type SessionState, type StopObservation } from "./nudge.js";
 import { gitBranch, gitChangedFiles, gitHead, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
 
 function sessionFilePath(ctx: HookContext, suffix: string): string {
@@ -114,7 +114,7 @@ export async function stopHandler(ctx: HookContext): Promise<HookResult> {
 
   const config = resolveNudgeConfig(ctx.config?.nudge, ctx.scope);
   const path = sessionFilePath(ctx, ".json");
-  const prev = readStateFile<SessionState>(path) ?? initialSessionState(ctx.scope, null);
+  const prev = stateForScope(readStateFile<SessionState>(path) ?? initialSessionState(ctx.scope, null), ctx.scope);
   const scopeId = scopeIdOf(ctx);
   const stopHookActiveField = ctx.adapter.fields.stopHookActive ? ctx.input[ctx.adapter.fields.stopHookActive] : undefined;
 

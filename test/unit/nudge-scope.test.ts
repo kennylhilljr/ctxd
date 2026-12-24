@@ -22,9 +22,10 @@ function configFile(toml: string): string {
 
 const config = (toml: string): CtxdConfig => loadConfig(configFile(toml));
 
-/** One first Stop in a fresh session, outside git, so only the turns threshold and completion markers can trigger. */
-async function stop(cfg: CtxdConfig, scope: string | null, flags?: Map<string, boolean>, message = "done") {
-  const dataDir = mkdtempSync(join(tmpdir(), "ctxd-nudge-scope-data-"));
+const freshDataDir = (): string => mkdtempSync(join(tmpdir(), "ctxd-nudge-scope-data-"));
+
+/** One Stop, in a fresh session unless `dataDir` is reused, outside git, so only the turns threshold and completion markers can trigger. */
+async function stop(cfg: CtxdConfig, scope: string | null, flags?: Map<string, boolean>, message = "done", dataDir = freshDataDir()) {
   const ctx: HookContext = {
     db: openDatabase(join(dataDir, "ctxd.db"), { create: true }),
     nodeId: "n",
@@ -106,5 +107,34 @@ describe("per-scope nudge settings (FR-8)", () => {
     const path = configFile(`[nudge.scopes.sample-app]\nturn_threshold = 3\n`);
     // An unknown event returns before stdin is read, after the config has been loaded.
     await expect(run(["no-such-event", "--client", "claude-code", "--config", path])).resolves.toBe(0);
+  });
+
+  describe("a session whose scope changes", () => {
+    it("FR-8: the nudge names the new scope, not the disabled one the session started in", async () => {
+      const cfg = config(`[nudge.scopes.notes]\nenabled = false\n[nudge.scopes.sample-app]\nturns_threshold = 1\n`);
+      const dir = freshDataDir();
+      expect(await stop(cfg, "notes", undefined, "still working", dir)).toBeUndefined();
+      const reason = (await stop(cfg, "sample-app", undefined, "still working", dir))?.block?.reason;
+      expect(reason).toContain('scope "sample-app"');
+      expect(reason).not.toContain('scope "notes"');
+    });
+
+    it("FR-8: turns in one scope do not count toward another scope's threshold", async () => {
+      const cfg = config(`[nudge]\nturns_threshold = 2\n`);
+      const dir = freshDataDir();
+      expect(await stop(cfg, "notes", undefined, "still working", dir)).toBeUndefined();
+      expect(await stop(cfg, "sample-app", undefined, "still working", dir)).toBeUndefined();
+      expect((await stop(cfg, "notes", undefined, "still working", dir))?.block?.reason).toContain('scope "notes"');
+    });
+
+    it("FR-8: the loop guard holds across the change, and each scope keeps its own rate limit", async () => {
+      const cfg = config("");
+      const dir = freshDataDir();
+      expect((await stop(cfg, "notes", undefined, "done", dir))?.block).toBeDefined();
+      expect(await stop(cfg, "sample-app", undefined, "done", dir)).toBeUndefined(); // loop guard: never twice in a row
+      expect((await stop(cfg, "sample-app", undefined, "done", dir))?.block?.reason).toContain('scope "sample-app"'); // not limited by notes
+      expect(await stop(cfg, "notes", undefined, "done", dir)).toBeUndefined(); // loop guard again
+      expect(await stop(cfg, "notes", undefined, "done", dir)).toBeUndefined(); // notes was nudged moments ago
+    });
   });
 });
