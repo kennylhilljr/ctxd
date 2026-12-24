@@ -3,6 +3,9 @@
  *
  *   ctxd review                                             print the full report
  *   ctxd review --approve <ref>                              approve a proposed/conflicted entry
+ *   ctxd review --approve <ref> --remember [--confirmed-by-user]   approve a proposed entry and auto-accept its like
+ *   ctxd review --reject <ref>                               archive a proposed entry
+ *   ctxd review --edit <ref> [--title t] [--body x | --body-file p]   edit a proposed entry, then approve it
  *   ctxd review --unflag <ref>                               unflag a flagged entry, restoring its status
  *   ctxd review --edit <ref> [--title t] [--body x | --body-file p]   edit a flagged entry, then unflag it
  *   ctxd review --supersede <ref> --title t (--body x | --body-file p) supersede a flagged entry
@@ -17,7 +20,7 @@ import { join } from "node:path";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
 import { openDatabase } from "../store/db.js";
 import { buildReviewReport, addRule, listRules, removeRule, resolveEntry, type ReviewReport } from "../store/review.js";
-import { reviewArchive, reviewEdit, reviewSupersede, reviewUnflag } from "../store/review-actions.js";
+import { reviewApproveAndRemember, reviewArchive, reviewEdit, reviewReject, reviewSupersede, reviewUnflag } from "../store/review-actions.js";
 import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
 import { scheduleSkillSync } from "../skills/sync.js";
@@ -110,6 +113,8 @@ export async function run(argv: string[]): Promise<number> {
     args: argv,
     options: {
       approve: { type: "string" },
+      remember: { type: "boolean" },
+      reject: { type: "string" },
       unflag: { type: "string" },
       edit: { type: "string" },
       supersede: { type: "string" },
@@ -132,9 +137,17 @@ export async function run(argv: string[]): Promise<number> {
     strict: true,
   });
 
-  const actions = [values.approve, values.unflag, values.edit, values.supersede, values.archive].filter((v) => v !== undefined);
+  const actions = [values.approve, values.reject, values.unflag, values.edit, values.supersede, values.archive].filter((v) => v !== undefined);
   if (actions.length > 1) {
-    console.error("ctxd review: use only one of --approve, --unflag, --edit, --supersede, --archive.");
+    console.error("ctxd review: use only one of --approve, --reject, --unflag, --edit, --supersede, --archive.");
+    return 1;
+  }
+  if (values.remember && values.approve === undefined) {
+    console.error("ctxd review: --remember goes with --approve <ref>.");
+    return 1;
+  }
+  if (values.remember && (values.scope !== undefined || values.kind !== undefined || values.client !== undefined)) {
+    console.error("ctxd review --remember: the rule takes the entry's scope, kind and author; drop --scope, --kind and --client, or use --add-rule.");
     return 1;
   }
   if (values.body !== undefined && values["body-file"] !== undefined) {
@@ -170,10 +183,24 @@ export async function run(argv: string[]): Promise<number> {
       }
     };
 
+    if (values.approve && values.remember) {
+      const result = reviewApproveAndRemember(ctx, values.approve, { confirmedByUser: values["confirmed-by-user"] });
+      console.log(`ctxd review: ${result.ref} -> ${result.status}`);
+      console.log(`ctxd review: ${result.added ? "rule added to" : "rule already in"} ${result.scope}: ${JSON.stringify(result.rule)}`);
+      await syncIfSkill(result.kind);
+      return 0;
+    }
+
     if (values.approve) {
       const result = resolveEntry(ctx, values.approve);
       console.log(`ctxd review: ${result.ref} -> ${result.status}`);
       await syncIfSkill(result.kind);
+      return 0;
+    }
+
+    if (values.reject !== undefined) {
+      const result = reviewReject(ctx, values.reject);
+      console.log(`ctxd review: ${result.ref} rejected -> archived`);
       return 0;
     }
 
@@ -185,7 +212,7 @@ export async function run(argv: string[]): Promise<number> {
 
     if (values.edit !== undefined) {
       const result = reviewEdit(ctx, values.edit, { title: values.title, body });
-      console.log(`ctxd review: ${result.ref} edited and unflagged -> ${result.status}`);
+      console.log(`ctxd review: ${result.ref} edited and ${result.approved ? "approved" : "unflagged"} -> ${result.status}`);
       await syncIfSkill(result.kind);
       return 0;
     }

@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Feature: `ctxd review` rejects, edits and approves, and approves and remembers proposed entries ([#371](https://github.com/kennylhilljr/ctxd/issues/371))
+
+`ctxd review --reject <ref>` archives a proposed entry. `--edit <ref>` on a proposed entry changes it and makes it active in one transaction. `--approve <ref> --remember` approves it and adds the auto-accept rule for its scope, kind and author; with `review.remembered_rules` off it changes nothing. All are human only. See [cli-reference-v10](docs/contracts/cli-reference-v10.md).
+
 ### Fix: R7 prompt hints ignore common words ([#331](https://github.com/kennylhilljr/ctxd/issues/331))
 
 R7 searched for every prompt word, so words like "the" matched unrelated entries and could fill the 8-word cap before the words that matter. It now drops a short, fixed English stop-word list first, without regard to case. A prompt made only of such words gives no hint and runs no search. `context_search` is unchanged.
