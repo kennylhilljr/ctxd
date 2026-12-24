@@ -2,20 +2,22 @@
  * `ctxd doctor` (SPEC v8 section 12, PRD-trust-safety-v4 TS-17): the seven checks the spec lists
  * for diagnosing a node, each read-only. Printed as one line per check so a human can scan it;
  * exit code is 0 when no check fails. A check marked `warning` is shown as WARN when it is not ok
- * and does not count toward the exit code (#138).
+ * and does not count toward the exit code (#138). Two later checks are advice or information: a
+ * sandbox check per installed client (TS-17) and the list of flags that are off (FF-5).
  *
  * "Last sync age" (one of the spec's own bullets, under peer reachability): W3 closes this,
  * using `peers.last_synced_at` (already recorded per peer by a successful pull) rather than
  * `sync_state`, which never carried a timestamp. Fails past `sync.stale_hours` (default 24).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import type Database from "better-sqlite3";
+import { parse as parseToml } from "smol-toml";
 import { resolveConfigPath, resolveDataDir, tokensDir } from "./common.js";
-import { type CtxdConfig, loadConfig } from "../config/config.js";
+import { type CtxdConfig, expandHome, loadConfig } from "../config/config.js";
 import { isFlagOn, resolveFlags } from "../config/flags.js";
 import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { sanitizeCapture } from "../security/redact.js";
@@ -29,6 +31,7 @@ import {
   isCodexHooksInstalled,
 } from "./install-hooks.js";
 import { backupsDir } from "./backup.js";
+import { offFlags } from "./status.js";
 import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 import { HLC_AHEAD_REASON, hlcAheadPhysical } from "../sync/apply.js";
 import { MAX_MERGED_HLC_AHEAD_MS } from "../store/hlc.js";
@@ -251,6 +254,96 @@ export function checkHookInstallation(home: string = homedir()): DoctorCheck {
   };
 }
 
+/** FF-5: which flags are off. Information only, so always OK. */
+export function checkFeatureFlags(config: CtxdConfig, env: NodeJS.ProcessEnv = process.env): DoctorCheck {
+  const off = offFlags(config, env);
+  const list = (names: string[]) => (names.length === 0 ? "none" : names.join(", "));
+  return {
+    name: "feature flags",
+    ok: true,
+    detail: `off by default: ${list(off.byDefault)}; turned off by owner: ${list(off.byOwner)}; off because a parent is off: ${list(off.byParent)}`,
+  };
+}
+
+/** A client config path as an absolute path (`~/` against `home`, a trailing `/**` dropped), or null if it is relative or a special token. */
+function sandboxPath(entry: string, home: string): string | null {
+  const path = entry.replace(/\/\*\*$/, "");
+  if (path === "~") return resolve(home);
+  if (path.startsWith("~/")) return resolve(home, path.slice(2));
+  return path.startsWith("/") ? resolve(path) : null;
+}
+
+function isWithin(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+}
+
+/** Whether every directory is under a denied path, with no allowed path reopening any part of it (the narrower entry wins). */
+function deniesAll(dirs: string[], deny: string[], allow: string[], home: string): boolean {
+  const absolute = (entries: string[]) => entries.map((e) => sandboxPath(e, home)).filter((p): p is string => p !== null);
+  const denied = absolute(deny);
+  const allowed = absolute(allow);
+  return dirs.every((dir) => {
+    const covering = denied.filter((d) => isWithin(dir, d));
+    if (covering.length === 0) return false;
+    const narrowest = Math.max(...covering.map((d) => d.length));
+    return !allowed.some((a) => isWithin(a, dir) || (isWithin(dir, a) && a.length > narrowest));
+  });
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** Claude Code: `sandbox.enabled` with `sandbox.filesystem.denyRead` covering every directory. */
+function claudeCodeSandboxExcludes(text: string, dirs: string[], home: string): boolean {
+  const { sandbox } = JSON.parse(text) as { sandbox?: { enabled?: boolean; filesystem?: { denyRead?: unknown; allowRead?: unknown } } };
+  return sandbox?.enabled === true && deniesAll(dirs, strings(sandbox.filesystem?.denyRead), strings(sandbox.filesystem?.allowRead), home);
+}
+
+interface CodexProfile {
+  extends?: string;
+  filesystem?: Record<string, unknown>;
+}
+
+/** Codex: the `default_permissions` profile (and what it extends) denies every directory. A `sandbox_mode` setting takes the profile out of use. */
+function codexSandboxExcludes(text: string, dirs: string[], home: string): boolean {
+  const config = parseToml(text) as { sandbox_mode?: unknown; default_permissions?: string; permissions?: Record<string, CodexProfile> };
+  if (config.sandbox_mode !== undefined) return false;
+  const filesystem: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (let name = config.default_permissions; name !== undefined && !seen.has(name); name = config.permissions?.[name]?.extends) {
+    seen.add(name);
+    // The child profile is read first, so its entry for a path wins over its parent's.
+    for (const [path, access] of Object.entries(config.permissions?.[name]?.filesystem ?? {})) filesystem[path] ??= access;
+  }
+  const paths = (...access: string[]) => Object.keys(filesystem).filter((p) => access.includes(filesystem[p] as string));
+  return deniesAll(dirs, paths("deny", "none"), paths("read", "write"), home);
+}
+
+/**
+ * TS-17: for each installed client (its config directory exists), whether its user-level config shows
+ * a sandbox that excludes `dirs`. Advice only: always a warning at worst, and nothing is written.
+ */
+export function checkClientSandboxes(home: string, dirs: string[]): DoctorCheck[] {
+  const clients = [
+    { client: "claude-code", file: claudeCodeSettingsPath(home), excludes: claudeCodeSandboxExcludes },
+    { client: "codex", file: codexConfigPath(home), excludes: codexSandboxExcludes },
+  ];
+  const targets = dirs.map((d) => resolve(expandHome(d)));
+  return clients
+    .filter(({ file }) => existsSync(dirname(file)))
+    .map(({ client, file, excludes }) => {
+      const name = `${client} sandbox`;
+      let finding = `${file} does not show a sandbox that excludes them`;
+      try {
+        if (excludes(readFileSync(file, "utf8"), targets, home)) return { name, ok: true, detail: `${file} excludes ${targets.join(" and ")}` };
+      } catch {
+        finding = `could not read the setting from ${file}`;
+      }
+      return { name, ok: false, warning: true, detail: `${finding}; recommended: run ${client} in a sandbox that excludes ${targets.join(" and ")} (see deploy/clients/sandbox.md)` };
+    });
+}
+
 export interface DoctorOptions {
   configPath: string;
   dataDir: string;
@@ -371,6 +464,8 @@ export async function runDoctor(db: Database.Database, config: CtxdConfig, opts:
     checkHookInstallation(opts.home),
     await checkSemanticSearch(config, opts.dataDir, opts.loadEmbedder),
     checkBackupAge(opts.dataDir, config),
+    ...checkClientSandboxes(opts.home ?? homedir(), [opts.dataDir, dirname(opts.configPath)]),
+    checkFeatureFlags(config),
   ];
 }
 

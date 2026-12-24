@@ -14,19 +14,44 @@
  * what this node's sync server has served each peer, so `countUnsynced` (src/sync/freshness.ts)
  * answers "how many of my own events are peers still missing" from local state. Still `0` when
  * there is nothing to sync (sync off, or no peers), never a fabricated number otherwise.
+ *
+ * The detail view also names the flags that are off (FF-5); the one-line statusline does not.
  */
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { resolveConfigPath, resolveDataDir } from "./common.js";
 import { type CtxdConfig, loadConfig } from "../config/config.js";
-import { resolveFlags, isFlagOn } from "../config/flags.js";
+import { resolveFlags, resolveFlagsDetailed, envVarName, isFlagOn } from "../config/flags.js";
 import { openDatabase } from "../store/db.js";
 import { resolveScope } from "../hooks/scope.js";
 import { expandHome } from "../config/config.js";
 import { LocalDirInboxTransport } from "../inbox/localDirTransport.js";
 import { countUnsynced } from "../sync/freshness.js";
 import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
+
+/** Names of the flags that are off, by why (FF-5). */
+export interface OffFlags {
+  byDefault: string[];
+  byOwner: string[];
+  /** Its own setting is on, but a parent flag is off (FF-4). */
+  byParent: string[];
+}
+
+export function offFlags(config: CtxdConfig, env: NodeJS.ProcessEnv = process.env): OffFlags {
+  const off: OffFlags = { byDefault: [], byOwner: [], byParent: [] };
+  // `value` has parents ANDed in, so recover each flag's own setting from the layer that decided it.
+  for (const { def, value, source } of resolveFlagsDetailed(config, env)) {
+    if (value) continue;
+    let own = def.default;
+    if (source === "config") own = config.features![def.name]!;
+    if (source === "environment") own = env[envVarName(def.name)] === "1";
+    if (own) off.byParent.push(def.name);
+    else if (def.default) off.byOwner.push(def.name);
+    else off.byDefault.push(def.name);
+  }
+  return off;
+}
 
 export interface StatusInfo {
   healthOk: boolean;
@@ -44,6 +69,8 @@ export interface StatusInfo {
   mirrorSkipped?: number;
   /** null: mobile_inbox is on but the configured transport (cloudflare) needs a network call to answer, which statusline's budget forbids (MI-11). 0 when the flag is off. */
   inboxPending: number | null;
+  /** Flags that are off (FF-5). Omitted prints no flag lines. */
+  offFlags?: OffFlags;
 }
 
 function healthzUrl(listen: string): string {
@@ -109,7 +136,7 @@ export async function gatherStatus(db: Database.Database, config: CtxdConfig, op
     }
   }
 
-  return { healthOk, scope, scopeNotice, briefAvailable, openClaims, unsynced, peerCount, syncRejected, unboundPeers: unboundPeers(db), mirrorSkipped, inboxPending };
+  return { healthOk, scope, scopeNotice, briefAvailable, openClaims, unsynced, peerCount, syncRejected, unboundPeers: unboundPeers(db), mirrorSkipped, inboxPending, offFlags: offFlags(config) };
 }
 
 export function formatStatusLine(info: StatusInfo): string {
@@ -132,6 +159,9 @@ export function formatStatusDetail(info: StatusInfo): string {
     ...((info.unboundPeers?.length ?? 0) > 0 ? [`warning: ${unboundPeerWarning(info.unboundPeers!)} (see ctxd doctor)`] : []),
     ...((info.mirrorSkipped ?? 0) > 0 ? [`mirror: ${info.mirrorSkipped} file(s) not imported (see ctxd doctor)`] : []),
     info.inboxPending === null ? "mobile inbox: pending count not tracked locally (cloudflare transport; run ctxd inbox status)" : `mobile inbox: ${info.inboxPending} pending`,
+    ...(info.offFlags?.byDefault.length ? [`flags off by default: ${info.offFlags.byDefault.join(", ")}`] : []),
+    ...(info.offFlags?.byOwner.length ? [`flags turned off by owner: ${info.offFlags.byOwner.join(", ")}`] : []),
+    ...(info.offFlags?.byParent.length ? [`flags off because a parent is off: ${info.offFlags.byParent.join(", ")}`] : []),
   ];
   return lines.join("\n");
 }
