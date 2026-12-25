@@ -1,13 +1,15 @@
 /**
  * `ctxd tidy` (SPEC v8 7.6.7): interactive cleanup suggestions, applied only once confirmed.
  *
- *   ctxd tidy [--scope <s>]            list every current finding, numbered
+ *   ctxd tidy [--scope <s>]            in a terminal, ask about each finding: accept, skip (the
+ *                                      default) or quit; otherwise list every finding, numbered
  *   ctxd tidy --apply <n> [--scope <s>]  apply finding #n from that same listing
  *
  * Findings are recomputed fresh on every call, not stored; `--apply <n>` must use the same
  * `--scope` (or lack of one) as the listing it is numbered against, same as `ctxd review
  * --remove-rule --index <n>` already works against its own listing.
  */
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { resolveDataDir, resolveHumanWriteContext } from "./common.js";
@@ -22,20 +24,72 @@ function resolveScopeId(db: import("better-sqlite3").Database, scopeName: string
   return row.scope_id;
 }
 
+export interface TidyPrompt {
+  /** True when standard input is a terminal, so a person can answer. */
+  interactive: boolean;
+  /** Asks `question` and resolves with the typed answer. */
+  ask(question: string): Promise<string>;
+}
+
+const terminalPrompt: TidyPrompt = {
+  interactive: Boolean(process.stdin.isTTY),
+  async ask(question) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    // Ctrl-C and Ctrl-D quit; without this the question would never settle.
+    const closed = new AbortController();
+    rl.once("close", () => closed.abort());
+    rl.once("SIGINT", () => rl.close());
+    try {
+      return await rl.question(question, { signal: closed.signal });
+    } catch (err) {
+      if (closed.signal.aborted) return "quit";
+      throw err;
+    } finally {
+      rl.close();
+    }
+  },
+};
+
+function describeFinding(f: TidyFinding): string {
+  const target = f.kind === "duplicate" ? `${f.ref} / ${f.other}` : f.ref;
+  return `${f.kind}: ${target} -- ${f.reason}`;
+}
+
+/** Asks about each finding in turn and applies only the accepted ones. Returns the exit code. */
+async function askEach(db: import("better-sqlite3").Database, scopeId: string | undefined, findings: TidyFinding[], prompt: TidyPrompt): Promise<number> {
+  const ctx = resolveHumanWriteContext(db);
+  let code = 0;
+  for (const finding of findings) {
+    // An earlier answer, or another process, may have settled this one since the list was made.
+    const holds = findTidyCandidates(db, scopeId).some((f) => f.kind === finding.kind && f.ref === finding.ref && f.other === finding.other);
+    if (!holds) continue;
+    console.log(describeFinding(finding));
+    const answer = (await prompt.ask("[a]ccept, [s]kip, [q]uit (default: skip): ")).trim().toLowerCase();
+    if (answer === "q" || answer === "quit") break;
+    if (answer !== "a" && answer !== "accept") continue;
+    try {
+      const result = applyTidyFinding(ctx, finding);
+      console.log(`ctxd tidy: ${result.ref} -> ${result.action}`);
+    } catch (err) {
+      if (!(err instanceof CtxdError)) throw err;
+      console.error(`ctxd tidy: ${err.message}`);
+      code = 1;
+    }
+  }
+  return code;
+}
+
 function printFindings(findings: TidyFinding[]): void {
   if (findings.length === 0) {
     console.log("ctxd tidy: nothing to suggest.");
     return;
   }
   console.log(`ctxd tidy: ${findings.length} finding(s)`);
-  findings.forEach((f, i) => {
-    const target = f.kind === "duplicate" ? `${f.ref} / ${f.other}` : f.ref;
-    console.log(`  [${i}] ${f.kind}: ${target} -- ${f.reason}`);
-  });
+  findings.forEach((f, i) => console.log(`  [${i}] ${describeFinding(f)}`));
   console.log("\nApply one with: ctxd tidy --apply <n>");
 }
 
-export function run(argv: string[]): number {
+export async function run(argv: string[], prompt: TidyPrompt = terminalPrompt): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: { apply: { type: "string" }, scope: { type: "string" }, "data-dir": { type: "string" }, config: { type: "string" } },
@@ -48,6 +102,7 @@ export function run(argv: string[]): number {
     const findings = findTidyCandidates(db, scopeId);
 
     if (values.apply === undefined) {
+      if (prompt.interactive && findings.length > 0) return await askEach(db, scopeId, findings, prompt);
       printFindings(findings);
       return 0;
     }

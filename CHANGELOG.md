@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd tidy` asks before each change, and a snoozed review date is kept ([#389](https://github.com/kennylhilljr/ctxd/issues/389))
+
+Accepting a review finding now appends a status event, so the new review date survives `ctxd rebuild` and reaches other nodes. When standard input is a terminal, `ctxd tidy` shows each finding and asks to accept, skip (the default) or quit. Without a terminal it prints the numbered list as before, and `--apply <n>` is unchanged.
+
 ### The server removes old metering, rejections and hook session files ([#387](https://github.com/kennylhilljr/ctxd/issues/387))
 
 The documented retention limits are now enforced. Shortly after start, and then once a day, `ctxd server` deletes `rejections` and `tool_metrics` rows older than 90 days and hook state files in `<dataDir>/sessions` older than 14 days. It keeps the files of a session that has not ended or that holds an active claim, unprocessed work tickets, symbolic links and any file ctxd did not name. The first run after an upgrade removes everything already past its limit, so `ctxd stats --since` reaches back at most 90 days. Events, entries and claims are never touched, and the log shows counts only.

@@ -209,12 +209,33 @@ export function setEntryStatus(ctx: WriteContext, ref: string, newStatus: string
   })();
 }
 
+/**
+ * Changes only the review date, as a status event whose payload is `review_after` (SPEC 7.6.7), so
+ * it survives a rebuild and replicates. Shared by tidy's snooze and the Markdown mirror.
+ */
+export function setReviewAfter(ctx: WriteContext, entryId: string, value: string | null): void {
+  const { db } = ctx;
+  const row = resolveEntryRow(db, entryId);
+  const current = db.prepare("SELECT review_after FROM entries WHERE entry_id = ?").get(row.entry_id) as { review_after: string | null };
+  const eventId = newId();
+  const hlc = nextEventHlc(db, ctx.clock);
+  const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
+  const payload = { review_after: value };
+  const prev = { review_after: current.review_after };
+  const nextSeq = allocateOriginSeq(db, ctx.nodeId);
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'status', 'status', ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+    ).run(eventId, ctx.nodeId, nextSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "status", "status", payload), canonicalJson(prev), nowIso());
+    signStoredEvent(db, eventId, ctx.flags);
+    applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev });
+  })();
+}
+
 /** Pushes review_after forward by this entry's own default period again, i.e. "I reviewed it, remind me later." A kind with no default cannot reach a review-due finding in the first place. */
 function snoozeReview(ctx: WriteContext, ref: string, days: number): void {
-  const { db } = ctx;
-  const row = resolveEntryRow(db, ref);
-  const nextReviewAfter = new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
-  db.prepare("UPDATE entries SET review_after = ? WHERE entry_id = ?").run(nextReviewAfter, row.entry_id);
+  setReviewAfter(ctx, resolveEntryRow(ctx.db, ref).entry_id, new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10));
 }
 
 const REVIEW_SNOOZE_DAYS_BY_KIND: Readonly<Record<string, number>> = {
