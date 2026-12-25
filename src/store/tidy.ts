@@ -183,15 +183,18 @@ export function findTidyCandidates(db: Database.Database, scopeId?: string): Tid
 
 /**
  * Whether one finding still holds, looking only at its own entry or pair. `state` identifies what
- * those entries held: any content or status change, or a new flag, gives a different value.
+ * those entries held: any content or status change, or a new flag, gives a different value. One
+ * transaction, so the finding and `state` describe the same snapshot.
  */
 export function recheckTidyFinding(db: Database.Database, finding: TidyFinding): { finding: TidyFinding; state: string } | undefined {
   const refs = finding.other === undefined ? [finding.ref] : [finding.ref, finding.other];
   const entryIds = refs.map((ref) => parseRef(ref)?.id ?? ref);
-  const current = FINDERS[finding.kind](db, { entryIds }, Date.now())[0];
-  if (!current) return undefined;
-  const revs = db.prepare("SELECT content_rev, status_rev, purged_at FROM entries WHERE entry_id = ?");
-  return { finding: current, state: JSON.stringify(entryIds.map((id) => [revs.get(id), openFlagIds(db, id)])) };
+  return db.transaction(() => {
+    const current = FINDERS[finding.kind](db, { entryIds }, Date.now())[0];
+    if (!current) return undefined;
+    const revs = db.prepare("SELECT content_rev, status_rev, purged_at FROM entries WHERE entry_id = ?");
+    return { finding: current, state: JSON.stringify(entryIds.map((id) => [revs.get(id), openFlagIds(db, id)])) };
+  })();
 }
 
 interface ResolvedEntry {

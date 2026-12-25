@@ -325,6 +325,31 @@ describe("CH-11: ctxd tidy asks before each change", () => {
     expect(row(n, created.id).status).toBe("flagged");
   });
 
+  it("CH-11: a date changed while the finding is being read is not paired with the older reason", async () => {
+    const n = makeNode(newId());
+    const { id } = dueEntry(n);
+    const out = output();
+    const other = openDatabase(join(n.dir, "ctxd.db"));
+    const proto = Object.getPrototypeOf(n.db) as Database.Database;
+    const prepare = proto.prepare;
+    let changed = false;
+    vi.spyOn(proto, "prepare").mockImplementation(function (this: Database.Database, sql: string) {
+      // The revision query runs after the finder has read the entry, before the question is shown.
+      if (!changed && sql.startsWith("SELECT content_rev, status_rev")) {
+        changed = true;
+        setReviewAfter({ ...ctx(n), db: other, clock: new HlcClock(n.nodeId) }, id, "2001-01-01");
+      }
+      return prepare.call(this, sql);
+    });
+    expect(await run(["--data-dir", n.dir], prompt(true, ["a"]))).toBe(0);
+    other.close();
+
+    expect(changed).toBe(true);
+    expect(out()).toContain("review-by date 2000-01-01");
+    expect(out()).toContain("changed while you were deciding");
+    expect(row(n, id).review_after).toBe("2001-01-01");
+  });
+
   it("CH-11: asking about each finding does not rescan every entry", async () => {
     const { n, argv } = threeDue();
     output();
