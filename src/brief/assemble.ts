@@ -48,7 +48,7 @@ export interface BriefInput {
 }
 
 const DAY_MS = 86_400_000;
-const BASE_CHARS: Record<BriefInput["size"], number> = { micro: 3000, normal: 9500, full: 28_500 };
+export const BASE_CHARS: Record<BriefInput["size"], number> = { micro: 3000, normal: 9500, full: 28_500 };
 
 function cap(base: number, pct: number): number {
   return Math.round((base * pct) / 100);
