@@ -125,6 +125,7 @@ function transferContent(source: Database.Database, target: Database.Database, s
     for (const row of indexed) insertFts.run(row.rowid, row.title, row.body, (JSON.parse(row.tags) as string[]).join(" "));
   })();
   copyRows(source, target, "events", `scope_id IN (${marks})`, scopes);
+  copyRows(source, target, "purge_notices", `scope_id IN (${marks})`, scopes);
   const entryIds = (source.prepare(`SELECT entry_id FROM entries WHERE scope_id IN (${marks})`).all(...scopes) as { entry_id: string }[]).map((row) => row.entry_id);
   if (entryIds.length) {
     const entryMarks = entryIds.map(() => "?").join(",");
@@ -229,6 +230,7 @@ function eraseContent(db: Database.Database, scopes: string[]): void {
       }
     }
     db.prepare(`DELETE FROM events WHERE scope_id IN (${marks})`).run(...scopes);
+    db.prepare(`DELETE FROM purge_notices WHERE scope_id IN (${marks})`).run(...scopes);
     db.prepare(`DELETE FROM entries WHERE scope_id IN (${marks})`).run(...scopes);
   })();
 }

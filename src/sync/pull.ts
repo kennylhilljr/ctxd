@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { NodeRole, Replication } from "../core/kinds.js";
 import { nowIso } from "../core/time.js";
 import { mayReplicate } from "../security/policy.js";
 import { effectiveReplication } from "../store/snapshot.js";
 import { redactSecrets, sanitize } from "../security/redact.js";
-import { applyEvent, retryPendingEmbeddings, toWireEvent, type ApplyResult, type EventRow, type WireEvent } from "./apply.js";
+import { applyEvent, retryPendingEmbeddings, toWireEvent, type ApplyResult, type EventRow, type SyncApplyOptions, type WireEvent } from "./apply.js";
 import { verifySigningCutoff, type SigningCutoff } from "../security/event-signatures.js";
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { decryptSealed, encryptSealed, type CiphertextEnvelope } from "../sealed/crypto.js";
@@ -44,7 +44,7 @@ export interface PullResponse {
   /** How far this response has read the server's `late_events`; the puller sends it back. */
   late?: number;
   /** On the last page: purges the requester may not have in full, for it to erase its copy and to pass on. */
-  purge_notices?: PurgeNotice[];
+  purge_notices?: (PurgeNotice | EncryptedWireEvent)[];
   /**
    * The serving node's own signature cutoff, signed with its key (#113, LLD replication 7.7): a
    * puller that binds this node accepts its unsigned events below it. Absent when the node has
@@ -56,7 +56,8 @@ export interface PullResponse {
 /**
  * A purge event without its payload (the fingerprint and the reason), its entry id replaced by the
  * id's SHA-256. The signature covers the entry id and the payload's hash, so a node that has the
- * entry can verify the notice, and a node that does not can only pass it on.
+ * entry can verify the notice, and a node that does not can only pass it on. For a sealed pool it
+ * travels encrypted, like the pool's events, under an `event_id` made up for that one envelope.
  */
 export type PurgeNotice = WireEvent;
 
@@ -98,6 +99,12 @@ function parseNotice(value: unknown): PurgeNotice | undefined {
   const optional = ["payloadHash", "prevHash", "signature", "publicKey"].every((key) => v[key] == null || typeof v[key] === "string");
   if (!text || !optional || !Number.isSafeInteger(v.originSeq) || !Number.isSafeInteger(v.schemaVersion)) return undefined;
   return typeof v.entryId === "string" && /^[0-9a-f]{64}$/.test(v.entryId) ? toNotice(value as WireEvent) : undefined;
+}
+
+/** The sealed pool that grants the scope, if any. `db` is the main database. */
+function sealedPoolOf(db: Database.Database, scopeId: string): string | null {
+  const row = db.prepare("SELECT p.pool_id FROM pool_grants g JOIN pools p ON p.pool_id = g.pool_id WHERE g.scope_id = ? AND p.storage = 'sealed' LIMIT 1").get(scopeId) as { pool_id: string } | undefined;
+  return row?.pool_id ?? null;
 }
 
 const withheldKey = (scope: string, origin: string): string => JSON.stringify([scope, origin]);
@@ -166,9 +173,11 @@ export function servePull(
       return;
     }
     if (!sealedKeys || !isEnrolled(row.sealed_pool_id)) return;
-    const wire = toWireEvent(row);
-    events.push({ sealed: true, pool_id: row.sealed_pool_id, event_id: row.event_id, envelope: encryptSealed(Buffer.from(JSON.stringify(wire)), sealedKeys.get(row.sealed_pool_id), row.event_id) });
+    events.push(seal(row.sealed_pool_id, row.event_id, toWireEvent(row), sealedKeys));
   };
+  const seal = (poolId: string, id: string, wire: WireEvent, keys: SealedKeyProvider): EncryptedWireEvent => ({
+    sealed: true, pool_id: poolId, event_id: id, envelope: encryptSealed(Buffer.from(JSON.stringify(wire)), keys.get(poolId), id),
+  });
 
   // Pool defaults come from the main database, for sealed rows too: it holds every pool and grant.
   const allowedScopes = new Map<string, boolean>();
@@ -261,21 +270,27 @@ export function servePull(
     ...(notices.length > 0 && { purge_notices: notices }),
   };
 
-  function purgeNotices(): PurgeNotice[] {
-    const mayAnnounce = (row: { scope_replication: Replication; sealed_pool_id: string | null }): boolean =>
-      mayReplicate(row.scope_replication, requesterRole) && (row.sealed_pool_id === null || isEnrolled(row.sealed_pool_id));
+  function purgeNotices(): (PurgeNotice | EncryptedWireEvent)[] {
     // Those of other nodes, whatever this node's own default says now: it has no full event to send instead.
-    const passedOn = (
-      db.prepare(
-        `SELECT n.notice, s.replication AS scope_replication,
-                (SELECT pg.pool_id FROM pool_grants pg JOIN pools p ON p.pool_id = pg.pool_id WHERE pg.scope_id = n.scope_id AND p.storage = 'sealed' LIMIT 1) AS sealed_pool_id
-         FROM purge_notices n JOIN scopes s ON s.scope_id = n.scope_id ORDER BY n.event_id, n.notice`,
-      ).all() as { notice: string; scope_replication: Replication; sealed_pool_id: string | null }[]
-    ).filter(mayAnnounce).map((row) => JSON.parse(row.notice) as PurgeNotice);
+    const found = fromAll((source, poolId) =>
+      (source.prepare("SELECT notice, scope_id FROM purge_notices ORDER BY event_id, notice").all() as { notice: string; scope_id: string }[]).map((row) => ({
+        notice: JSON.parse(row.notice) as PurgeNotice,
+        poolId: poolId ?? sealedPoolOf(db, row.scope_id),
+      })),
+    );
     const granted = db.prepare("SELECT scope_id, replication FROM scopes WHERE scope_id IN (SELECT scope_id FROM pool_grants)").all() as { scope_id: string; replication: Replication }[];
-    if (granted.every((s) => isAllowed(s.scope_id, s.replication))) return passedOn;
-    const own = collect((source) => selectWhere(source, "e.op = 'purge' AND e.entry_id IN (SELECT entry_id FROM entries WHERE purged_at IS NOT NULL)", []));
-    return [...own.filter((row) => mayAnnounce(row) && !isAllowed(row.scope_id, row.scope_replication)).map((row) => toNotice({ ...toWireEvent(row), entryId: hashId(row.entry_id) })), ...passedOn];
+    if (!granted.every((s) => isAllowed(s.scope_id, s.replication))) {
+      for (const row of collect((source) => selectWhere(source, "e.op = 'purge' AND e.entry_id IN (SELECT entry_id FROM entries WHERE purged_at IS NOT NULL)", []))) {
+        if (!isAllowed(row.scope_id, row.scope_replication)) found.push({ notice: toNotice({ ...toWireEvent(row), entryId: hashId(row.entry_id) }), poolId: row.sealed_pool_id });
+      }
+    }
+    const own = db.prepare("SELECT replication FROM scopes WHERE scope_id = ?");
+    return found.flatMap(({ notice, poolId }): (PurgeNotice | EncryptedWireEvent)[] => {
+      const scope = own.get(notice.scopeId) as { replication: Replication } | undefined;
+      if (!scope || !mayReplicate(scope.replication, requesterRole)) return [];
+      if (poolId === null) return [notice];
+      return sealedKeys && isEnrolled(poolId) ? [seal(poolId, randomUUID(), notice, sealedKeys)] : [];
+    });
   }
 }
 
@@ -355,13 +370,18 @@ export async function pullFromPeer(
     else if (result.outcome === "purge-stripped") tally.purged++;
     else if (result.outcome === "deferred") tally.deferred++;
   };
+  const noteErased = (sealed: boolean): void => {
+    tally.pulled++; // the purge event, now in the log
+    if (!sealed) purgedMain = true;
+  };
   /** Apply one item; on a refusal, record it and return false. Environmental failures propagate. */
   const attempt = (incoming: IncomingItem, signalScopes: Set<string>): boolean => {
     let event: WireEvent | undefined;
     try {
       event = decodeIncoming(incoming, sealedKeys);
-      const result = applyDecoded(db, peer.name, binding, incoming, event, signalScopes, sealedStore);
+      const { result, erased } = applyDecoded(db, peer.name, binding, incoming, event, signalScopes, sealedStore);
       count(result);
+      if (erased) noteErased(isSealedItem(incoming));
       // A sealed pool commits before this database does, so its event may be stored already without having been listed.
       if (result.outcome !== "already-known" || isSealedItem(incoming)) recordIfLate(db, event);
       if (event.op === "purge" && !isSealedItem(incoming)) purgedMain = true;
@@ -372,6 +392,8 @@ export async function pullFromPeer(
       if (isEnvironmentalFailure(err)) throw err;
       recordRejection(db, peer.name, incoming, event, err, sealedStore);
       tally.rejected++;
+      // The item just kept for a retry holds content too.
+      if (typeof event?.entryId === "string" && eraseRefused(db, incoming, event.entryId, signalScopes, sealedStore)) noteErased(isSealedItem(incoming));
       return false;
     }
   };
@@ -445,8 +467,7 @@ export async function pullFromPeer(
         for (const incoming of body.events) attempt(incoming, signalScopes);
         storeCursor(db, peer.name, body);
         if (body.more) return;
-        storePurgeNotices(db, peer.name, binding, body.purge_notices);
-        const erased = applyPurgeNotices(db, signalScopes, sealedStore);
+        const erased = takePurgeNotices(db, peer.name, binding, body.purge_notices, signalScopes, sealedKeys, sealedStore);
         tally.pulled += erased.applied;
         tally.rejected += erased.refused;
         if (erased.applied > 0) purgedMain = true;
@@ -497,20 +518,36 @@ function applyDecoded(
   event: WireEvent,
   signalScopes: Set<string>,
   sealedStore?: SealedPoolStore,
-): ApplyResult {
+): { result: ApplyResult; erased: boolean } {
   // The binding is checked against the main database's pinned keys; a sealed pool's database gets a
   // fresh copy of node_keys each time it is opened (SealedPoolStore.withPool), so it verifies alike.
-  const check = (target: Database.Database) => assertPeerMayDeliver(db, peerName, binding, event, target);
-  if (!isSealedItem(incoming)) {
-    check(db);
-    return applyEvent(db, event, { signalScopes });
-  }
+  // One transaction: content that a stored notice purges is erased before it can commit (Spec 7.2, PA-8).
+  const store = (target: Database.Database, opts: SyncApplyOptions): { result: ApplyResult; erased: boolean } =>
+    target.transaction(() => {
+      assertPeerMayDeliver(db, peerName, binding, event, target);
+      const result = applyEvent(target, event, opts);
+      if (event.op === "purge") {
+        // The full event is served from here on, not the notice.
+        target.prepare("DELETE FROM purge_notices WHERE event_id = ? AND EXISTS (SELECT 1 FROM events WHERE event_id = ? AND payload_stripped = 0)").run(event.eventId, event.eventId);
+      }
+      return { result, erased: event.part !== "meta" && eraseIfNoticed(db, target, event.entryId, opts).applied };
+    })();
+  if (!isSealedItem(incoming)) return store(db, { signalScopes });
   if (!sealedStore) throw new Error(`sealed event ${incoming.event_id} has no attached-store router`);
   // A pool's database commits on its own, outside the page's main-database batch, so its events refresh per event.
-  return sealedStore.withPool(incoming.pool_id, (target) => {
-    check(target);
-    return applyEvent(target, event);
-  });
+  return sealedStore.withPool(incoming.pool_id, (target) => store(target, {}));
+}
+
+/** Erases the entry of a refused item, and with it the item, when a stored notice purges it. */
+function eraseRefused(db: Database.Database, incoming: IncomingItem, entryId: string, signalScopes: Set<string>, sealedStore?: SealedPoolStore): boolean {
+  if (!isSealedItem(incoming)) return eraseIfNoticed(db, db, entryId, { signalScopes }).applied;
+  if (!sealedStore) return false;
+  try {
+    return sealedStore.withPool(incoming.pool_id, (target) => eraseIfNoticed(db, target, entryId, {}).applied);
+  } catch (err) {
+    if (isEnvironmentalFailure(err)) throw err;
+    return false; // the pool cannot be opened now, and the item kept for a retry is ciphertext
+  }
 }
 
 /** Main databases whose pre-#227 pending embeddings this process already retried; a sealed pool retries its own on unlock (SealedPoolStore.unlock). */
@@ -684,71 +721,100 @@ function recordIfLate(db: Database.Database, event: WireEvent): void {
   if (passed !== null && event.originSeq <= passed) db.prepare("INSERT OR IGNORE INTO late_events (event_id) VALUES (?)").run(event.eventId);
 }
 
-/** Keeps the notices of a page that this peer could have delivered as events; whether one is authentic shows only next to the entry. */
-function storePurgeNotices(db: Database.Database, peerName: string, binding: PeerBinding, value: unknown): void {
-  const insert = db.prepare("INSERT OR IGNORE INTO purge_notices (notice, event_id, scope_id) VALUES (?, ?, ?)");
-  for (const notice of (Array.isArray(value) ? value : []).map(parseNotice)) {
-    if (!notice) continue;
+/**
+ * Erases one entry in `target` when a notice stored there purges it. The purge event goes into
+ * the log without its payload, so a rebuild erases the entry too. `refused` counts the notices for
+ * this entry that failed their check; each is tried again on later pulls, since that can heal (an
+ * origin key pinned later).
+ */
+function eraseIfNoticed(db: Database.Database, target: Database.Database, entryId: string, opts: SyncApplyOptions): { applied: boolean; refused: number } {
+  const notices = target.prepare("SELECT notice FROM purge_notices WHERE entry_hash = ? ORDER BY event_id, notice").all(hashId(entryId)) as { notice: string }[];
+  let refused = 0;
+  if (notices.length === 0) return { applied: false, refused };
+  const entry = target.prepare("SELECT kind, title, body, purged_at FROM entries WHERE entry_id = ?").get(entryId) as { kind: string; title: string; body: string; purged_at: string | null } | undefined;
+  if (entry?.purged_at != null) return { applied: false, refused };
+  const stored = target.prepare("SELECT scope_id FROM events WHERE entry_id = ? AND part != 'meta' LIMIT 1").get(entryId) as { scope_id: string } | undefined;
+  for (const row of notices) {
+    const notice = JSON.parse(row.notice) as PurgeNotice;
+    if (stored && stored.scope_id !== notice.scopeId) continue;
+    // Until the full event arrives, this node's own copy gives the fingerprint that blocks writing it again.
+    const payload = { fingerprint: entry ? requestHash({ title: entry.title, body: entry.body }) : null, scope_id: notice.scopeId, kind: entry?.kind ?? "note", slug: purgedSlug(entryId) };
     try {
-      assertPeerMayDeliver(db, peerName, binding, notice);
+      const { outcome } = applyEvent(target, { ...notice, entryId, payload }, { ...opts, withheldPurge: true });
+      if (outcome === "already-known") continue; // a forged notice that reuses the id of an event stored for another entry
     } catch (err) {
       if (isEnvironmentalFailure(err)) throw err;
-      continue; // the peer sends it again on every pull, so there is nothing to keep for a retry
+      refused++;
+      continue;
     }
-    insert.run(JSON.stringify(notice), notice.eventId, notice.scopeId);
+    db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(entryId); // in the main database, for a sealed pool too
+    return { applied: true, refused };
   }
+  return { applied: false, refused };
 }
 
 /**
- * Erases every entry this node has, stored or refused and kept for a retry, that a stored notice
- * purges. The purge event goes into the log without its payload, so a rebuild erases the entry too.
- * All notices are tried on every pull: an entry can arrive after its notice, from a peer that has
- * not heard of the purge, and a refusal can heal (an origin key pinned later).
+ * Stores the notices of a pull's last page that this peer could have delivered as events, and
+ * erases every entry this node already has, stored or refused and kept for a retry, that a stored
+ * notice purges. Content that arrives after its notice is erased as it is applied (`applyDecoded`).
+ * A sealed pool's notices are kept in its own file. The file is opened here only when the page has
+ * notices for it; the peer repeats them on every pull. Whether a notice is authentic shows only next
+ * to its entry, so one for an entry this node lacks is kept and passed on unchecked.
  */
-function applyPurgeNotices(db: Database.Database, signalScopes: Set<string>, sealedStore?: SealedPoolStore): { applied: number; refused: number } {
+function takePurgeNotices(
+  db: Database.Database,
+  peerName: string,
+  binding: PeerBinding,
+  value: unknown,
+  signalScopes: Set<string>,
+  sealedKeys?: SealedKeyProvider,
+  sealedStore?: SealedPoolStore,
+): { applied: number; refused: number } {
   const tally = { applied: 0, refused: 0 };
-  const byScope = new Map<string, PurgeNotice[]>();
-  for (const row of db.prepare("SELECT notice, scope_id FROM purge_notices ORDER BY event_id, notice").all() as { notice: string; scope_id: string }[]) {
-    byScope.set(row.scope_id, [...(byScope.get(row.scope_id) ?? []), JSON.parse(row.notice) as PurgeNotice]);
+  const byPool = new Map<string | null, PurgeNotice[]>([[null, []]]);
+  for (const item of (Array.isArray(value) ? value : []) as IncomingItem[]) {
+    let notice: PurgeNotice | undefined;
+    try {
+      notice = parseNotice(decodeIncoming(item, sealedKeys));
+      if (notice) assertPeerMayDeliver(db, peerName, binding, notice);
+    } catch (err) {
+      if (isEnvironmentalFailure(err)) throw err;
+      if (isSealedItem(item)) tally.refused++;
+      continue; // the peer sends it again on every pull, so there is nothing to keep for a retry
+    }
+    if (!notice) continue;
+    const poolId = sealedPoolOf(db, notice.scopeId);
+    if (isSealedItem(item) && item.pool_id !== poolId) continue; // not this pool's scope, or its grant has not arrived yet
+    byPool.set(poolId, [...(byPool.get(poolId) ?? []), notice]);
   }
-  if (byScope.size === 0) return tally;
   const refusedItems = (db.prepare("SELECT DISTINCT entry_id FROM sync_rejections WHERE entry_id IS NOT NULL AND raw IS NOT NULL").all() as { entry_id: string }[]).map((r) => r.entry_id);
 
-  for (const [scopeId, notices] of byScope) {
-    const erase = (target: Database.Database, alsoRefused: readonly string[]): void => {
-      const stored = target.prepare("SELECT DISTINCT entry_id FROM events WHERE scope_id = ? AND part != 'meta'").all(scopeId) as { entry_id: string }[];
-      const isPurged = target.prepare("SELECT 1 FROM entries WHERE entry_id = ? AND purged_at IS NOT NULL");
-      const held = new Map([...stored.map((r) => r.entry_id), ...alsoRefused].filter((id) => !isPurged.get(id)).map((id) => [hashId(id), id]));
-      for (const notice of notices) {
-        if (target.prepare("SELECT 1 FROM events WHERE event_id = ? AND payload_stripped = 0").get(notice.eventId)) {
-          db.prepare("DELETE FROM purge_notices WHERE event_id = ?").run(notice.eventId); // the full event is served instead
-          continue;
-        }
-        const entryId = held.get(notice.entryId);
-        if (entryId === undefined) continue;
-        const entry = target.prepare("SELECT kind, title, body FROM entries WHERE entry_id = ?").get(entryId) as { kind: string; title: string; body: string } | undefined;
-        // Until the full event arrives, this node's own copy gives the fingerprint that blocks writing it again.
-        const payload = { fingerprint: entry ? requestHash({ title: entry.title, body: entry.body }) : null, scope_id: scopeId, kind: entry?.kind ?? "note", slug: purgedSlug(entryId) };
-        try {
-          const { outcome } = applyEvent(target, { ...notice, entryId, payload }, { withheldPurge: true, ...(target === db && { signalScopes }) });
-          if (outcome === "already-known") continue; // a forged notice that reuses the id of an event stored for another entry
-        } catch (err) {
-          if (isEnvironmentalFailure(err)) throw err;
-          tally.refused++;
-          continue;
-        }
-        held.delete(notice.entryId);
-        db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(entryId);
-        tally.applied++;
-      }
-    };
-    const pool = db.prepare("SELECT p.pool_id FROM pool_grants g JOIN pools p ON p.pool_id = g.pool_id WHERE g.scope_id = ? AND p.storage = 'sealed'").get(scopeId) as { pool_id: string } | undefined;
-    erase(db, pool ? [] : refusedItems);
-    if (!pool || !sealedStore) continue;
+  const take = (source: Database.Database, notices: readonly PurgeNotice[], opts: SyncApplyOptions): void => {
+    const insert = source.prepare(
+      `INSERT OR IGNORE INTO purge_notices (notice, event_id, scope_id, entry_hash)
+       SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM events WHERE event_id = ? AND payload_stripped = 0)`,
+    );
+    for (const n of notices) insert.run(JSON.stringify(n), n.eventId, n.scopeId, n.entryId, n.eventId);
+    const hashes = new Set((source.prepare("SELECT DISTINCT entry_hash FROM purge_notices").all() as { entry_hash: string }[]).map((r) => r.entry_hash));
+    if (hashes.size === 0) return;
+    const ids = source.prepare("SELECT DISTINCT entry_id FROM events WHERE part != 'meta' AND scope_id IN (SELECT scope_id FROM purge_notices)").all() as { entry_id: string }[];
+    for (const entryId of new Set([...ids.map((r) => r.entry_id), ...refusedItems])) {
+      if (!hashes.has(hashId(entryId))) continue;
+      const { applied, refused } = eraseIfNoticed(db, source, entryId, opts);
+      if (applied) tally.applied++;
+      tally.refused += refused;
+    }
+  };
+  for (const [poolId, notices] of byPool) {
+    if (poolId === null) {
+      take(db, notices, { signalScopes });
+      continue;
+    }
     try {
-      sealedStore.withPool(pool.pool_id, (target) => erase(target, refusedItems));
+      sealedStore?.withPool(poolId, (source) => source.transaction(() => take(source, notices, {}))());
     } catch (err) {
       if (isEnvironmentalFailure(err)) throw err; // otherwise the pool cannot be opened now; a later pull tries again
+      tally.refused += notices.length;
     }
   }
   return tally;

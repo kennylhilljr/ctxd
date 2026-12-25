@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -449,6 +449,7 @@ const edit = (f: Fixture, ref: string, body: string): unknown => {
 };
 
 const bodies = (f: Fixture): string[] => (f.db.prepare("SELECT body FROM entries WHERE kind = 'note' ORDER BY entry_id").all() as { body: string }[]).map((r) => r.body);
+const searchHits = (f: Fixture, word: string): number => (f.db.prepare("SELECT COUNT(*) AS n FROM entries_fts WHERE entries_fts MATCH ?").get(word) as { n: number }).n;
 const purgeEvents = (f: Fixture): number => (f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE op = 'purge'").get() as { n: number }).n;
 const marks = (f: Fixture): number => (f.db.prepare("SELECT COUNT(*) AS n FROM sync_withheld").get() as { n: number }).n;
 const deferred = (f: Fixture): number => (f.db.prepare("SELECT COUNT(*) AS n FROM events WHERE materialized = 0").get() as { n: number }).n;
@@ -611,14 +612,11 @@ describe("replication defaults that change over time (PA-8)", () => {
     const origin = await setup();
     const target = node();
     const signing = { ...context(origin, origin.humanId), flags: new Map([["signed_events", true]]) };
-    const ref = note(origin, "erase me");
-    // Notices are tried in the order of the hashed ids: one kept entry sorts before the erased one and one after it.
+    // The erased entry's hashed id sorts between those of the kept ones, so the order of the notices cannot matter.
     const sha = (r: string) => createHash("sha256").update(r.split("/").at(-1)!).digest("hex");
-    const refs: string[] = [];
-    while (!refs.some((r) => sha(r) < sha(ref)) || !refs.some((r) => sha(r) > sha(ref))) refs.push(note(origin, "keep me"));
-    const before = refs.find((r) => sha(r) < sha(ref))!;
-    const after = refs.find((r) => sha(r) > sha(ref))!;
-    const all = ["erase me", ...refs.map(() => "keep me")];
+    const [before, ref, after] = ["a", "b", "c"].map((title) => note(origin, title)).sort((a, b) => (sha(a) < sha(b) ? -1 : 1)) as [string, string, string];
+    const textOf = (r: string) => (origin.db.prepare("SELECT body FROM entries WHERE entry_id = ?").get(r.split("/").at(-1)) as { body: string }).body;
+    const kept = [textOf(before), textOf(after)].sort();
     await pull(target, origin, "home");
     await pool(origin, "set-defaults", POOL, "--replication", "local");
     purgeEntry(signing, ref, "r");
@@ -633,11 +631,11 @@ describe("replication defaults that change over time (PA-8)", () => {
     const forged = [before, after].flatMap((r) => [{ ...real, entryId: sha(r) }, { ...real, ...unsigned, entryId: sha(r) }]);
     expect((await deliver([...forged, { ...real, hlc: 1 }, null, "x"])).rejected).toBe(4);
     expect((await deliver("not a list")).rejected).toBe(4); // all kept, still refused
-    expect(bodies(target).sort()).toEqual(all);
+    expect(bodies(target).sort()).toEqual(["a", "b", "c"]);
     expect((await deliver([real])).pulled).toBe(1);
-    expect(bodies(target).sort()).toEqual(["", ...all.slice(1)]);
+    expect(bodies(target).sort()).toEqual(["", ...kept]);
     rebuild(target.db); // verifies the stored signature without the payload
-    expect(bodies(target).sort()).toEqual(["", ...all.slice(1)]);
+    expect(bodies(target).sort()).toEqual(["", ...kept]);
 
     // The full event must be the one the notice announced, and pass its own check.
     const row = origin.db.prepare("SELECT * FROM events WHERE op = 'purge'").get() as Parameters<typeof toWireEvent>[0];
@@ -648,35 +646,135 @@ describe("replication defaults that change over time (PA-8)", () => {
     expect(applyEvent(target.db, full).outcome).toBe("already-known");
   });
 
-  it.each(sealedProviders)("PA-8: a restricted purge in a sealed pool is announced to enrolled nodes only ($name provider)", async (provider) => {
+  /** A target that knows of a purge through a relay, and a stale peer that still has the entry. */
+  async function noticedBeforeEntry() {
+    const origin = await setup();
+    const [stale, target] = [node(), node()];
+    const ref = note(origin, "erase me");
+    await pull(stale, origin, "home");
+    note(stale, "later"); // so the entry is not on the stale peer's last page
+    await pool(origin, "set-defaults", POOL, "--replication", "local");
+    purgeEntry(context(origin, origin.humanId), ref, "r");
+    await pull(target, origin, "home");
+    const id = ref.split("/").at(-1)!;
+    const original = toWireEvent(stale.db.prepare("SELECT * FROM events WHERE entry_id = ? AND op = 'create'").get(id) as Parameters<typeof toWireEvent>[0]);
+    const leftovers = () => JSON.stringify(["entries", "events", "sync_rejections"].map((table) => target.db.prepare(`SELECT * FROM ${table}`).all()));
+    return { stale, target, id, original, leftovers };
+  }
+
+  it("PA-8: content already known to be purged is not kept by a page whose pull then fails", async () => {
+    const { stale, target, id, leftovers } = await noticedBeforeEntry();
+    const arrived = () => target.db.prepare("SELECT 1 FROM events WHERE entry_id = ? AND op = 'create'").get(id) !== undefined;
+    expect(arrived()).toBe(false);
+    const failing = pull(target, stale, "home", {
+      limit: 1,
+      before: () => {
+        if (arrived()) throw new TypeError("fetch failed");
+      },
+    });
+    await expect(failing).rejects.toThrow("fetch failed");
+    expect(arrived()).toBe(true); // the page with the entry was committed
+    expect(leftovers()).not.toContain("erase me");
+    expect(target.db.prepare("SELECT title, body FROM entries WHERE entry_id = ?").get(id)).toEqual({ title: "[purged]", body: "" });
+    expect(searchHits(target, "erase")).toBe(0);
+  });
+
+  it.each(["applies now", "is refused again"])("PA-8: a kept item for an entry already known to be purged is erased when its retry %s", async (outcome) => {
+    const { stale, target, original, leftovers } = await noticedBeforeEntry();
+    await pull(target, stale, "home", { failOn: 1 }).catch(() => undefined); // registers the peer, stores nothing
+    const item = outcome === "applies now" ? original : { ...original, hlc: "not a clock" };
+    target.db
+      .prepare("INSERT INTO sync_rejections (peer_node, event_id, origin_node, origin_seq, entry_id, raw, reason, first_rejected_at, last_rejected_at) VALUES (?, ?, ?, ?, ?, ?, 'r', 't', 't')")
+      .run(stale.nodeId, original.eventId, original.originNode, original.originSeq, original.entryId, JSON.stringify(item));
+    expect(leftovers()).toContain("erase me");
+    await expect(pull(target, stale, "home", { failOn: 1 })).rejects.toThrow("fetch failed");
+    expect(leftovers()).not.toContain("erase me");
+  });
+
+  it.each(sealedProviders)("PA-8: a restricted purge in a sealed pool travels encrypted, to enrolled nodes only, also through a relay ($name provider)", async (provider) => {
     const hub = await setup();
-    const target = node();
+    const [relay, target] = [node(), node()];
+    await pull(relay, hub, "roaming"); // the grant, but never the entry
     const ref = note(hub, "erase me");
+    const id = ref.split("/").at(-1)!;
     await pull(target, hub, "roaming");
+    const key = randomBytes(32);
     const seal = (f: Fixture) => {
       const keys = new TestKeyProvider();
+      keys.store(POOL_ID, key);
       const store = new SealedPoolStore(f.db, f.dataDir, keys, provider.make(), 1);
       const file = store.seal(POOL_ID, f.nodeId);
       f.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(file, POOL_ID);
-      return { keys, store };
+      return { ...f, keys, store };
     };
-    const [from, to] = [seal(hub), seal(target)];
+    const [from, via, to] = [seal(hub), seal(relay), seal(target)];
+    const enroll = (at: Fixture, who: Fixture) => at.db.prepare("INSERT INTO pool_enrollments (pool_id, node_id, enrolled_at) VALUES (?, ?, ?)").run(POOL_ID, who.nodeId, now());
     await pool(hub, "set-defaults", POOL, "--replication", "home");
     from.store.withPool(POOL_ID, (db) => purgeEntry({ ...context(hub, hub.humanId), db }, ref, "private reason"));
-    const serve = (req: PullRequest) => servePull(hub.db, "roaming", { ...req, node: target.nodeId }, from.keys, from.store);
-    expect(serve({ node: "", vector: {}, limit: 500 }).purge_notices).toBeUndefined();
-    hub.db.prepare("INSERT INTO pool_enrollments (pool_id, node_id, enrolled_at) VALUES (?, ?, ?)").run(POOL_ID, target.nodeId, now());
-    const transport = (async (_url: unknown, init?: RequestInit) => new Response(JSON.stringify(serve(JSON.parse(String(init?.body)) as PullRequest)))) as typeof fetch;
-    await pullFromPeer(target.db, target.nodeId, { peerId: hub.nodeId, name: hub.nodeId, url: "http://127.0.0.1:1", outgoingToken: "t" }, transport, to.keys, to.store);
+    const purge = from.store.withPool(POOL_ID, (db) => db.prepare("SELECT event_id, hlc FROM events WHERE op = 'purge'").get()) as { event_id: string; hlc: string };
+    const secrets = [purge.event_id, purge.hlc, id, createHash("sha256").update(id).digest("hex"), "private reason", "erase me"];
+
+    type Sealed = ReturnType<typeof seal>;
+    const serve = (server: Sealed, client: Fixture, role: NodeRole, req: PullRequest) => servePull(server.db, role, { ...req, node: client.nodeId }, server.keys, server.store);
+    const sealedPull = async (client: Sealed, server: Sealed, role: NodeRole) => {
+      const peer = { peerId: server.nodeId, name: server.nodeId, url: "http://127.0.0.1:1", outgoingToken: "t" };
+      const responses: ReturnType<typeof serve>[] = [];
+      const transport = (async (_url: unknown, init?: RequestInit) => {
+        const response = serve(server, client, role, JSON.parse(String(init?.body)) as PullRequest);
+        responses.push(response);
+        return new Response(JSON.stringify(response));
+      }) as typeof fetch;
+      const outcome = await pullFromPeer(client.db, client.nodeId, peer, transport, client.keys, client.store);
+      expect(outcome.rejected).toBe(0);
+      return responses.at(-1)!;
+    };
+    /** The response has one notice, and nothing of it can be read outside the envelope. */
+    const expectOnlyCiphertext = (response: ReturnType<typeof serve>) => {
+      expect(response.purge_notices).toHaveLength(1);
+      expect(Object.keys(response.purge_notices![0]!).sort()).toEqual(["envelope", "event_id", "pool_id", "sealed"]);
+      for (const secret of secrets) expect(JSON.stringify(response)).not.toContain(secret);
+      for (const field of [hub.nodeId, hub.humanId, deterministicId("scope", SCOPE)]) expect(JSON.stringify(response.purge_notices)).not.toContain(field);
+    };
+
+    expect(serve(from, relay, "roaming", { node: "", vector: {}, limit: 500 }).purge_notices).toBeUndefined();
+    enroll(hub, relay);
+    expectOnlyCiphertext(await sealedPull(via, from, "roaming"));
+    await sealedPull(via, from, "roaming"); // sent again under another envelope, kept once
+    const notices = (db: Database.Database) => (db.prepare("SELECT COUNT(*) AS n FROM purge_notices").get() as { n: number }).n;
+    expect(notices(relay.db)).toBe(0); // never in the unencrypted database
+    expect(via.store.withPool(POOL_ID, notices)).toBe(1);
+
+    expect(serve(via, target, "home", { node: "", vector: {}, limit: 500 }).purge_notices).toBeUndefined();
+    enroll(relay, target);
+    expectOnlyCiphertext(await sealedPull(to, via, "home"));
     const left = to.store.withPool(POOL_ID, (db) => JSON.stringify([db.prepare("SELECT title, body FROM entries").all(), db.prepare("SELECT payload FROM events").all()]));
     expect(left).toContain("[purged]");
     for (const secret of ["erase me", "private reason"]) expect(left).not.toContain(secret);
-    // The target passes the notice on under the same rule.
-    expect(servePull(target.db, "home", { node: "other", vector: {}, limit: 500 }, to.keys, to.store).purge_notices).toBeUndefined();
-    target.db.prepare("INSERT INTO pool_enrollments (pool_id, node_id, enrolled_at) VALUES (?, 'other', ?)").run(POOL_ID, now());
-    expect(servePull(target.db, "home", { node: "other", vector: {}, limit: 500 }, to.keys, to.store).purge_notices).toHaveLength(1);
-    from.store.close();
-    to.store.close();
+
+    // Lifted again, the full event replaces the notice in the sealed file.
+    await pool(hub, "set-defaults", POOL, "--replication", "unset");
+    await sealedPull(via, from, "roaming");
+    expect(via.store.withPool(POOL_ID, notices)).toBe(0);
+    expect(via.store.withPool(POOL_ID, (db) => JSON.stringify(db.prepare("SELECT payload FROM events WHERE op = 'purge'").all()))).toContain("private reason");
+    for (const f of [from, via, to]) f.store.close();
+  });
+
+  it("PA-8: sealing a pool moves the notices of its scopes into the sealed file", async () => {
+    const hub = await setup();
+    const relay = node();
+    const ref = note(hub, "erase me");
+    await pool(hub, "set-defaults", POOL, "--replication", "home");
+    purgeEntry(context(hub, hub.humanId), ref, "r");
+    await pull(relay, hub, "roaming");
+    const notices = (db: Database.Database) => db.prepare("SELECT * FROM purge_notices").all();
+    const before = notices(relay.db);
+    expect(before).toHaveLength(1);
+    const store = new SealedPoolStore(relay.db, relay.dataDir, new TestKeyProvider(), sealedProviders[0]!.make(), 1);
+    const file = store.seal(POOL_ID, relay.nodeId);
+    relay.db.prepare("UPDATE pools SET storage = 'sealed', sealed_file = ? WHERE pool_id = ?").run(file, POOL_ID);
+    expect(notices(relay.db)).toEqual([]);
+    expect(store.withPool(POOL_ID, notices)).toEqual(before);
+    store.close();
   });
 
   it("PA-8: a delayed page shows downstream nodes nothing before its gaps are on record", async () => {

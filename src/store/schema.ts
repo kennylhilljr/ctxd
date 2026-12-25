@@ -69,7 +69,8 @@
  * (PA-8, Spec 7.2). `late_events` lists the events that reached this node below a cursor it had
  * already passed, so a peer that pulls from it gets them too, and `sync_late` is how far this node
  * has read each peer's list. `purge_notices` keeps purges announced to this node without their
- * payload, so they reach nodes that pull from it even if it never had the entry.
+ * payload, so they reach nodes that pull from it even if it never had the entry. A sealed pool's own file
+ * keeps those of its scopes.
  */
 export const SCHEMA_VERSION = 32;
 
@@ -92,8 +93,10 @@ CREATE TABLE IF NOT EXISTS sync_late (
 CREATE TABLE IF NOT EXISTS purge_notices (
   notice       TEXT PRIMARY KEY,   -- JSON: the purge event without its payload, its entry id as SHA-256
   event_id     TEXT NOT NULL,      -- the row goes once this event is stored in full
-  scope_id     TEXT NOT NULL
-);`;
+  scope_id     TEXT NOT NULL,
+  entry_hash   TEXT NOT NULL       -- SHA-256 of the entry id
+);
+CREATE INDEX IF NOT EXISTS purge_notices_entry ON purge_notices(entry_hash);`;
 
 /**
  * Local, derived, never replicated (Spec 10.6, #273): entry ID to sealed pool, entry state, and the
