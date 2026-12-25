@@ -65,6 +65,8 @@ describe("paths (SPEC v6 4.2)", () => {
       type: "summary", of: { at: "kind", folder: "lessons" }, file: ".overview",
     });
     expect(parsePath("ctxd://.abstract")).toEqual({ type: "summary", of: { at: "root" }, file: ".abstract" });
+    expect(parsePath("ctxd://notes/skills/.abstract")).toEqual({ type: "summary", of: { at: "skills", scope: "notes" }, file: ".abstract" });
+    expect(parsePath("ctxd://notes/skills/.overview")).toMatchObject({ of: { at: "skills" }, file: ".overview" });
     expect(parsePath("ctxd://notes/skills/foo/.abstract")).toMatchObject({ of: { at: "skill", name: "foo" } });
     expect(parsePath("ctxd://notes/journal/2026/.overview")).toMatchObject({ of: { at: "journal", year: "2026" } });
     expect(parsePath("ctxd://notes/journal/2026/10/.abstract")).toMatchObject({ of: { at: "journal", month: "10" } });
@@ -94,7 +96,7 @@ describe("paths (SPEC v6 4.2)", () => {
     "ctxd://notes/journal/2026/10/18.md/extra",
     "ctxd://notes/profile/x-1.md",
     "ctxd://_me/facts/x-1.md",
-    "ctxd://notes/skills/.abstract",
+    "ctxd://notes/skills/.abstract/extra",
   ])("rejects %s", (p) => {
     expect(() => parsePath(p)).toThrow(/Invalid ctxd path/);
   });

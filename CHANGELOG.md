@@ -8,6 +8,18 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 `ctxd review --reject <ref>` archives a proposed entry. `--edit <ref>` on a proposed entry changes it and makes it active in one transaction. `--approve <ref> --remember` approves it and adds the auto-accept rule for its scope, kind and author; with `review.remembered_rules` off it changes nothing. All are human only. See [cli-reference-v10](docs/contracts/cli-reference-v10.md).
 
+### Add: `ctxd show --at`, `ctxd ls --all` and `ctxd stats --since` ([#390](https://github.com/kennylhilljr/ctxd/issues/390))
+
+`ctxd show <ref> --at <time>` shows an entry as it was then; `--as-of` still works as an alias. `ctxd ls <path> --all` also lists the quarantined, deleted, superseded, archived and purged entries under the path; a purged entry shows only its reference. `ctxd stats --since <time>` counts only calls from that time on, and adds the five largest responses and the brief sizes against their budgets; this report reads only the metrics, so it names clients by id. A time is an ISO date or an age such as `7d`; an invalid one exits 1. Output without these options is unchanged.
+
+### `ctxd tidy` asks before each change, and a snoozed review date is kept ([#389](https://github.com/kennylhilljr/ctxd/issues/389))
+
+Accepting a review finding now appends a status event, so the new review date survives `ctxd rebuild` and reaches other nodes. When standard input is a terminal, `ctxd tidy` shows each finding and asks to accept, skip (the default) or quit. Without a terminal it prints the numbered list as before, and `--apply <n>` is unchanged.
+
+### The server syncs at start, after local writes and soon after reconnection ([#388](https://github.com/kennylhilljr/ctxd/issues/388))
+
+With `sync` on, `ctxd server` now pulls from every peer when it starts instead of waiting for the first interval. After a local write (from the server, a hook or a CLI command) it sends each peer `POST /v1/notify`, at most once every 5 seconds per peer. A failed pull is retried after 5 seconds, then with a doubling delay up to `sync.interval_seconds`. Shutdown cancels a scheduled pull that is still running and waits for it to end before closing the database.
+
 ### The server removes old metering, rejections and hook session files ([#387](https://github.com/kennylhilljr/ctxd/issues/387))
 
 The documented retention limits are now enforced. Shortly after start, and then once a day, `ctxd server` deletes `rejections` and `tool_metrics` rows older than 90 days and hook state files in `<dataDir>/sessions` older than 14 days. It keeps the files of a session that has not ended or that holds an active claim, unprocessed work tickets, symbolic links and any file ctxd did not name. The first run after an upgrade removes everything already past its limit, so `ctxd stats --since` reaches back at most 90 days. Events, entries and claims are never touched, and the log shows counts only.
