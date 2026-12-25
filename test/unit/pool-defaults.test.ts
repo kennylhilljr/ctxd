@@ -271,6 +271,18 @@ describe("effective policy: the strictest wins (PA-8)", () => {
     expect(statusOf(f, f.agent, "decision")).toBe("active");
   });
 
+  it("PA-8: a pool's warn default makes an overlapping claim say to tell the user, in a scope that only observes", async () => {
+    const f = await setup();
+    scope(f, "set", SCOPE, "--intent-policy", "observe");
+    const claim = () => handleClaim(context(f, f.agent), { scope: SCOPE, action: "claim", title: `task ${newId()}`, paths: ["src/**"], ttl_minutes: 60 }) as { overlaps: unknown[]; instruction?: string };
+    claim();
+    const observed = claim();
+    expect(observed.overlaps).toHaveLength(1);
+    expect(observed.instruction).toBeUndefined();
+    await pool(f, "set-defaults", POOL, "--intent-policy", "warn");
+    expect(claim().instruction).toBe("Tell the user before proceeding");
+  });
+
   it("PA-8: disjoint review rules in two pools auto-accept nothing", async () => {
     const f = await setup([POOL, "pool-ops"]);
     for (const rule of [DECISIONS, FACTS]) addRule(context(f, f.humanId), SCOPE, rule);
