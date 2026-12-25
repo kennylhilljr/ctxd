@@ -53,10 +53,10 @@ function add(name: string, ...options: string[]): number {
 }
 
 /** The level the server would give the holder of the client's token file. */
-function levelOf(name: string, scopeName: string): string {
+function levelOf(name: string, scopeName: string, now = Date.now()): string {
   const auth = resolveBearerAuth(db, readFileSync(tokenPath(name), "utf8"))!;
   const scope = loadScopeByName(db, scopeName)!;
-  return accessLevel(loadClient(db, auth.clientId)!, scope, loadAccessSnapshot(db), Date.now(), auth.assumedPools);
+  return accessLevel(loadClient(db, auth.clientId)!, scope, loadAccessSnapshot(db), now, auth.assumedPools);
 }
 
 const eventCount = (): number => (db.prepare("SELECT count(*) AS n FROM events").get() as { n: number }).n;
@@ -73,9 +73,9 @@ function expectRefused(message: string, ...options: string[]): void {
   expect(existsSync(tokenPath("codex-laptop"))).toBe(false);
 }
 
-describe("ctxd client add --scopes --access (FR-33)", () => {
+describe("ctxd client add --scopes --access --for (FR-33)", () => {
   it.each(["read", "propose", "write"])("FR-33: grants %s on the listed scopes only, through acl events", (access) => {
-    expect(add("codex-laptop", "--scopes", "sample-app, notes,notes", "--access", access)).toBe(0);
+    expect(add("codex-laptop", "--scopes", "sample-app, notes,notes", "--access", access, "--for", "24h")).toBe(0);
     expect(levelOf("codex-laptop", "sample-app")).toBe(access);
     expect(levelOf("codex-laptop", "notes")).toBe(access);
     expect(levelOf("codex-laptop", "project-b")).toBe("none");
@@ -96,27 +96,54 @@ describe("ctxd client add --scopes --access (FR-33)", () => {
   });
 
   it("FR-33: an unknown scope creates nothing, even after a valid one", () => {
-    expectRefused('"no-such-scope"', "--scopes", "sample-app,no-such-scope", "--access", "read");
+    expectRefused('"no-such-scope"', "--scopes", "sample-app,no-such-scope", "--access", "read", "--for", "24h");
   });
 
   it("FR-33: refuses the reserved system scope and another client's holding scope", () => {
-    expectRefused(SYSTEM_SCOPE_ID, "--scopes", `sample-app,${SYSTEM_SCOPE_ID}`, "--access", "read");
-    expectRefused(HOLD, "--scopes", `sample-app,${HOLD}`, "--access", "read");
+    expectRefused(SYSTEM_SCOPE_ID, "--scopes", `sample-app,${SYSTEM_SCOPE_ID}`, "--access", "read", "--for", "24h");
+    expectRefused(HOLD, "--scopes", `sample-app,${HOLD}`, "--access", "read", "--for", "24h");
   });
 
-  it("FR-33: --scopes and --access are refused without each other", () => {
-    expectRefused("must be given together", "--scopes", "sample-app");
-    expectRefused("must be given together", "--access", "read");
+  it("FR-33: --scopes, --access and --for are refused unless all three are given", () => {
+    const options = { scopes: ["--scopes", "sample-app"], access: ["--access", "read"], for: ["--for", "24h"] };
+    for (const given of [
+      options.scopes,
+      options.access,
+      options.for,
+      [...options.scopes, ...options.access],
+      [...options.scopes, ...options.for],
+      [...options.access, ...options.for],
+    ]) {
+      expectRefused("must be given together", ...given);
+    }
+  });
+
+  it("FR-33: refuses a duration that ctxd grant would refuse", () => {
+    for (const duration of ["", "forever", "24", "-1h"]) expectRefused("Invalid duration", "--scopes", "sample-app", "--access", "read", `--for=${duration}`);
+  });
+
+  // PA-AC-4: an expired grant stops working with no action taken.
+  it("FR-33, PA-AC-4: the grant lasts for the stated duration, then gives no access", () => {
+    const hour = 3_600_000;
+    const before = Date.now();
+    expect(add("codex-laptop", "--scopes", "sample-app", "--access", "write", "--for", "2h")).toBe(0);
+    const after = Date.now();
+    const { expires_at } = db.prepare("SELECT expires_at FROM client_grants").get() as { expires_at: string };
+    expect(Date.parse(expires_at)).toBeGreaterThanOrEqual(before + 2 * hour);
+    expect(Date.parse(expires_at)).toBeLessThanOrEqual(after + 2 * hour);
+    expect(output.join("\n")).toContain(expires_at);
+    expect(levelOf("codex-laptop", "sample-app", Date.parse(expires_at) - 1)).toBe("write");
+    expect(levelOf("codex-laptop", "sample-app", Date.parse(expires_at))).toBe("none");
   });
 
   it("FR-33: refuses an unknown access level and an empty scope name", () => {
-    expectRefused("--access must be one of", "--scopes", "sample-app", "--access", "none");
-    expectRefused("empty scope name", "--scopes", "", "--access", "read");
-    expectRefused("empty scope name", "--scopes", "sample-app,,notes", "--access", "read");
+    expectRefused("--access must be one of", "--scopes", "sample-app", "--access", "none", "--for", "24h");
+    expectRefused("empty scope name", "--scopes", "", "--access", "read", "--for", "24h");
+    expectRefused("empty scope name", "--scopes", "sample-app,,notes", "--access", "read", "--for", "24h");
   });
 
   it("FR-33: refuses to limit a human client, which always has full access", () => {
-    expectRefused("human", "--vendor", "human", "--scopes", "sample-app", "--access", "read");
+    expectRefused("human", "--vendor", "human", "--scopes", "sample-app", "--access", "read", "--for", "24h");
   });
 
   it("FR-33: with neither option the client gets no grant", () => {
@@ -131,7 +158,7 @@ describe("ctxd client add --scopes --access (FR-33)", () => {
   it("FR-33: a token file that cannot be written leaves no client and no grant", () => {
     writeFileSync(join(dir, "tokens"), "not a directory");
     const before = eventCount();
-    expect(() => add("codex-laptop", "--scopes", "sample-app", "--access", "read")).toThrow(/EEXIST|ENOTDIR/);
+    expect(() => add("codex-laptop", "--scopes", "sample-app", "--access", "read", "--for", "24h")).toThrow(/EEXIST|ENOTDIR/);
     expect(db.prepare("SELECT 1 FROM clients WHERE name = 'codex-laptop'").get()).toBeUndefined();
     expect(db.prepare("SELECT 1 FROM client_grants").get()).toBeUndefined();
     expect(eventCount()).toBe(before);
@@ -139,7 +166,11 @@ describe("ctxd client add --scopes --access (FR-33)", () => {
 
   it("FR-33: revoke and tag refuse the grant options instead of ignoring them", () => {
     expect(add("codex-laptop")).toBe(0);
-    expect(run(["tag", "codex-laptop", "ci", "--scopes", "notes", "--access", "read", "--data-dir", dir, "--config", join(dir, "config.toml")])).toBe(1);
+    const paths = ["--data-dir", dir, "--config", join(dir, "config.toml")];
+    expect(run(["tag", "codex-laptop", "ci", "--scopes", "notes", "--access", "read", "--for", "24h", ...paths])).toBe(1);
+    expect(run(["tag", "codex-laptop", "ci", "--for", "24h", ...paths])).toBe(1);
+    expect(run(["revoke", "codex-laptop", "--for", "24h", ...paths])).toBe(1);
+    expect(db.prepare("SELECT revoked_at FROM clients WHERE name = 'codex-laptop'").get()).toEqual({ revoked_at: null });
     expect(db.prepare("SELECT tags FROM clients WHERE name = 'codex-laptop'").get()).toEqual({ tags: "[]" });
   });
 });

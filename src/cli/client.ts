@@ -10,26 +10,30 @@ import { nowIso } from "../core/time.js";
 import { newToken } from "../core/hash.js";
 import { GRANT_LEVELS, VENDORS, type AccessLevel, type Vendor } from "../core/kinds.js";
 import { appendAclEvent } from "../store/acl.js";
+import { parseDuration } from "./grant.js";
 import { deleteSecret, type KeychainOptions } from "../access/keychain.js";
 
-/** `client_grants.expires_at` is required, so a grant made at registration, which has no end date, uses the last one. */
-const NO_EXPIRY = "9999-12-31T23:59:59.999Z";
-
-/** The access given to a client at registration (FR-33): one level on each listed scope. */
+/** The temporary access given to a client at registration (FR-33): one level on each listed scope. Lasting access goes through pools. */
 export interface InitialAccess {
   scopes: readonly string[];
   level: Exclude<AccessLevel, "none">;
+  /** ISO-8601. */
+  expiresAt: string;
 }
 
-/** Reads `--scopes` and `--access`: undefined when neither is given, or a message saying what is wrong. */
-function parseInitialAccess(scopes: string | undefined, access: string | undefined): InitialAccess | string | undefined {
-  if (scopes === undefined && access === undefined) return undefined;
-  if (scopes === undefined || access === undefined) return "--scopes and --access must be given together.";
+/** Reads `--scopes`, `--access` and `--for`: undefined when none is given, or a message saying what is wrong. */
+function parseInitialAccess(scopes: string | undefined, access: string | undefined, duration: string | undefined): InitialAccess | string | undefined {
+  if (scopes === undefined && access === undefined && duration === undefined) return undefined;
+  if (scopes === undefined || access === undefined || duration === undefined) return "--scopes, --access and --for must be given together.";
   const level = GRANT_LEVELS.find((l) => l === access);
   if (!level) return `--access must be one of: ${GRANT_LEVELS.join(", ")}.`;
   const names = scopes.split(",").map((s) => s.trim());
   if (names.includes("")) return "--scopes has an empty scope name; use a comma-separated list such as sample-app,notes.";
-  return { scopes: [...new Set(names)], level };
+  try {
+    return { scopes: [...new Set(names)], level, expiresAt: new Date(Date.now() + parseDuration(duration)).toISOString() };
+  } catch (err) {
+    return (err as Error).message;
+  }
 }
 
 export function addClient(db: Database.Database, name: string, vendor: Vendor, configPath: string, access?: InitialAccess): number {
@@ -43,7 +47,7 @@ export function addClient(db: Database.Database, name: string, vendor: Vendor, c
     return 1;
   }
   if (access && vendor === "human") {
-    console.error("ctxd client: a human client always has full access; --scopes and --access do not apply.");
+    console.error("ctxd client: a human client always has full access; --scopes, --access and --for do not apply.");
     return 1;
   }
   // Every scope is checked before anything is created, so a wrong name leaves no half-made client.
@@ -83,7 +87,7 @@ export function addClient(db: Database.Database, name: string, vendor: Vendor, c
       // A client grant, not a pool grant: the plain token written below assumes no pool (SPEC 10.5).
       const ctx = resolveHumanWriteContext(db);
       for (const scopeId of scopeIds) {
-        appendAclEvent(ctx, clientId, { action: "client_grant", scope_id: scopeId, level: access.level, expires_at: NO_EXPIRY, granted_by: ctx.clientId });
+        appendAclEvent(ctx, clientId, { action: "client_grant", scope_id: scopeId, level: access.level, expires_at: access.expiresAt, granted_by: ctx.clientId });
       }
     }
     mkdirSync(tokensDir(configPath), { recursive: true });
@@ -93,7 +97,7 @@ export function addClient(db: Database.Database, name: string, vendor: Vendor, c
 
   console.log(`ctxd client added: ${name} (${vendor})`);
   console.log(`  token: ${tokenPath}`);
-  if (access) console.log(`  access: ${access.level} on ${access.scopes.join(", ")}`);
+  if (access) console.log(`  access: ${access.level} on ${access.scopes.join(", ")} until ${access.expiresAt}`);
   return 0;
 }
 
@@ -151,14 +155,15 @@ export function run(argv: string[]): number {
       vendor: { type: "string" },
       scopes: { type: "string" },
       access: { type: "string" },
+      for: { type: "string" },
       "data-dir": { type: "string" },
       config: { type: "string" },
     },
     allowPositionals: true,
     strict: true,
   });
-  if (sub !== "add" && (values.scopes !== undefined || values.access !== undefined)) {
-    console.error("ctxd client: --scopes and --access apply only to ctxd client add.");
+  if (sub !== "add" && (values.scopes ?? values.access ?? values.for) !== undefined) {
+    console.error("ctxd client: --scopes, --access and --for apply only to ctxd client add.");
     return 1;
   }
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
@@ -168,7 +173,7 @@ export function run(argv: string[]): number {
     if (sub === "add") {
       const name = positionals[0];
       if (!name) {
-        console.error("Usage: ctxd client add <name> --vendor <vendor> [--scopes <a,b> --access read|propose|write]");
+        console.error("Usage: ctxd client add <name> --vendor <vendor> [--scopes <a,b> --access read|propose|write --for <duration>]");
         return 1;
       }
       const vendor = (values.vendor ?? "other") as Vendor;
@@ -176,7 +181,7 @@ export function run(argv: string[]): number {
         console.error(`ctxd client: --vendor must be one of: ${VENDORS.join(", ")}.`);
         return 1;
       }
-      const access = parseInitialAccess(values.scopes, values.access);
+      const access = parseInitialAccess(values.scopes, values.access, values.for);
       if (typeof access === "string") {
         console.error(`ctxd client: ${access}`);
         return 1;

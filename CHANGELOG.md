@@ -4,9 +4,9 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
-### `ctxd client add` accepts `--scopes` and `--access` ([#391](https://github.com/kennylhilljr/ctxd/issues/391))
+### `ctxd client add` accepts `--scopes`, `--access` and `--for` ([#391](https://github.com/kennylhilljr/ctxd/issues/391))
 
-`ctxd client add <name> --vendor <v> --scopes a,b --access read|propose|write` registers a client and grants it that level on each listed scope in one step. Both options are needed together. Every scope is checked first, and an unknown scope, the reserved system scope or a holding scope stops the command before anything is created. The grants are ordinary client grants with no end date; `ctxd grant` on the same scope replaces one, and `ctxd access <client>` lists them. Without the options a new client still gets no grant.
+`ctxd client add <name> --vendor <v> --scopes a,b --access read|propose|write --for <duration>` registers a client and grants it that level on each listed scope for that long (such as `24h`, `7d` or `2w`), in one step. All three options are needed together. Every scope is checked first, and an unknown scope, the reserved system scope or a holding scope stops the command before anything is created. The grants are ordinary temporary client grants (Spec 10.5): they stop working when the time is up, and `ctxd grant` on the same scope renews one. For lasting access, add the client to a pool. Without the options a new client still gets no grant.
 
 ### `ctxd tidy` asks before each change, and a snoozed review date is kept ([#389](https://github.com/kennylhilljr/ctxd/issues/389))
 
