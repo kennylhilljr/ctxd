@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### The server syncs at start, after local writes and soon after reconnection ([#388](https://github.com/kennylhilljr/ctxd/issues/388))
 
-With `sync` on, `ctxd server` now pulls from every peer when it starts instead of waiting for the first interval. After a local write (from the server, a hook or a CLI command) it sends each peer `POST /v1/notify`, at most once every 5 seconds per peer. A failed pull is retried after 5 seconds, then with a doubling delay up to `sync.interval_seconds`.
+With `sync` on, `ctxd server` now pulls from every peer when it starts instead of waiting for the first interval. After a local write (from the server, a hook or a CLI command) it sends each peer `POST /v1/notify`, at most once every 5 seconds per peer. A failed pull is retried after 5 seconds, then with a doubling delay up to `sync.interval_seconds`. Shutdown cancels a scheduled pull that is still running and waits for it to end before closing the database.
 
 ### The server removes old metering, rejections and hook session files ([#387](https://github.com/kennylhilljr/ctxd/issues/387))
 

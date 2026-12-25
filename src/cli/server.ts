@@ -127,7 +127,7 @@ export async function run(argv: string[]): Promise<number> {
     nodeId: node.node_id,
     flags,
     intervalMs: config.sync.interval_seconds * 1000,
-    pull: (peerName) => runSync(db, node.node_id, peerName, sealedKeys, sealedStore),
+    pull: (peerName, signal) => runSync(db, node.node_id, peerName, sealedKeys, sealedStore, signal),
   });
 
   // Runs once immediately (the offline-catch-up case) and then hourly: cheap enough to check
@@ -232,7 +232,7 @@ export async function run(argv: string[]): Promise<number> {
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
-    syncTriggers.stop();
+    const syncStopped = syncTriggers.stop();
     if (digestInterval) clearInterval(digestInterval);
     if (embedInterval) clearInterval(embedInterval);
     if (mirrorInterval) clearInterval(mirrorInterval);
@@ -240,7 +240,7 @@ export async function run(argv: string[]): Promise<number> {
     clearTimeout(maintenanceStart);
     clearInterval(maintenanceInterval);
     maintenanceAbort.abort();
-    void Promise.all([server.close(), syncServer?.close(), maintenance]).then(() => {
+    void Promise.all([server.close(), syncServer?.close(), maintenance, syncStopped]).then(() => {
       sealedStore?.close();
       db.close();
       process.exit(0);
