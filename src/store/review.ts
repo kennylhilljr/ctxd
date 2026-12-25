@@ -32,7 +32,7 @@ import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { listAccessRequests, type AccessRequestView } from "./hold.js";
 import { nextEventHlc } from "./hlc.js";
-import { contentConflictSiblingIds } from "./status-history.js";
+import { contentConflictSiblingIds, contentStateAt, statusStateAt } from "./status-history.js";
 
 export interface ReviewRule {
   kind: string;
@@ -90,10 +90,49 @@ export interface FlaggedEntry {
   flags: OpenFlag[];
 }
 
+/** The most items `ctxd review` lists in each of these sections (TS-5); the rest are only counted. */
+export const REVIEW_LIMITS = { autoResolved: 10, quarantineBatches: 20, holdingScopes: 20, heldPerScope: 10 };
+
+/** One side of an auto-resolved conflict over an entry's content. */
+export interface ContentVersion {
+  title: string;
+  summary: string;
+  body: string;
+  tags: string[];
+}
+
+/**
+ * A last-writer-wins outcome (SPEC 7.4): the entry's current version and the one that lost, so the
+ * owner can recover it. `lost` is null when this node cannot rebuild the losing version.
+ */
+export type AutoResolved = { ref: string; at: string } & (
+  | { part: "content"; current: ContentVersion; lost: ContentVersion | null }
+  | { part: "status"; current: string; lost: string | null }
+);
+
+/** An open quarantine batch and how many of its entries still wait for a release or revert. */
+export interface QuarantineBatch {
+  batch_id: string;
+  entries: number;
+}
+
+/** A holding scope with entries waiting for the owner (10.5.1). */
+export interface HeldScope {
+  scope: string;
+  client: string;
+  waiting: { ref: string; kind: string; title: string }[];
+  omitted: number;
+}
+
 export interface ReviewReport {
   proposed: ReviewItem[];
   conflicted: ReviewItem[];
-  auto_resolved: { ref: string; at: string }[];
+  auto_resolved: AutoResolved[];
+  auto_resolved_omitted: number;
+  quarantine_batches: QuarantineBatch[];
+  quarantine_batches_omitted: number;
+  holding_scopes: HeldScope[];
+  holding_scopes_omitted: number;
   name_clashes: NameClash[];
   drift: DriftNotice[];
   takeovers: Takeover[];
@@ -172,17 +211,84 @@ function flaggedEntries(db: Database.Database): FlaggedEntry[] {
   }));
 }
 
-function autoResolved(db: Database.Database): { ref: string; at: string }[] {
-  const rows = db
-    .prepare(
-      `SELECT es.event_id, e.entry_id, e.scope_id, ev.hlc FROM entry_siblings es
+/**
+ * Newest first. A purged entry is never listed: purge drops its siblings, and the `purged_at` filter
+ * keeps any row that survived from showing erased content (SPEC 7.6.6).
+ */
+function autoResolved(db: Database.Database): { items: AutoResolved[]; omitted: number } {
+  const from = `FROM entry_siblings es
        JOIN entries e ON e.entry_id = es.entry_id
        JOIN events ev ON ev.event_id = es.event_id
-       WHERE es.reason = 'lww'
-       ORDER BY ev.hlc DESC`,
+       WHERE es.reason = 'lww' AND e.purged_at IS NULL`;
+  const total = (db.prepare(`SELECT COUNT(*) AS n ${from}`).get() as { n: number }).n;
+  const rows = db
+    .prepare(
+      `SELECT es.part, es.rev, e.entry_id, e.scope_id, e.title, e.summary, e.body, e.tags, e.status, ev.hlc ${from}
+       ORDER BY ev.hlc DESC, es.event_id LIMIT ?`,
     )
-    .all() as { entry_id: string; scope_id: string; hlc: string }[];
-  return rows.map((r) => ({ ref: entryRef(db, r.scope_id, r.entry_id), at: r.hlc }));
+    .all(REVIEW_LIMITS.autoResolved) as {
+    part: "content" | "status";
+    rev: string;
+    entry_id: string;
+    scope_id: string;
+    title: string;
+    summary: string;
+    body: string;
+    tags: string;
+    status: string;
+    hlc: string;
+  }[];
+  const version = (v: { title: string; summary: string; body: string; tags: string }): ContentVersion => ({
+    title: v.title,
+    summary: v.summary,
+    body: v.body,
+    tags: JSON.parse(v.tags) as string[],
+  });
+  const items = rows.map((r): AutoResolved => {
+    const base = { ref: entryRef(db, r.scope_id, r.entry_id), at: r.hlc };
+    if (r.part === "status") return { ...base, part: "status", current: r.status, lost: statusStateAt(db, r.entry_id, r.rev)?.status ?? null };
+    const lost = contentStateAt(db, r.entry_id, r.rev);
+    return { ...base, part: "content", current: version(r), lost: lost ? version(lost) : null };
+  });
+  return { items, omitted: total - items.length };
+}
+
+/** Open quarantine batches (SPEC 7.6.2), newest first. Rollback batches are not quarantines. */
+function quarantineBatches(db: Database.Database): { items: QuarantineBatch[]; omitted: number } {
+  const where = "FROM batches b WHERE b.kind = 'quarantine' AND b.state = 'open'";
+  const total = (db.prepare(`SELECT COUNT(*) AS n ${where}`).get() as { n: number }).n;
+  const items = db
+    .prepare(
+      `SELECT b.batch_id, (SELECT COUNT(*) FROM batch_members m WHERE m.batch_id = b.batch_id AND m.outcome IS NULL) AS entries
+       ${where} ORDER BY b.created_hlc DESC LIMIT ?`,
+    )
+    .all(REVIEW_LIMITS.quarantineBatches) as QuarantineBatch[];
+  return { items, omitted: total - items.length };
+}
+
+/** Holding scopes with entries still `proposed`, oldest entry first. */
+function heldScopes(db: Database.Database): { items: HeldScope[]; omitted: number } {
+  const waiting = "status = 'proposed' AND purged_at IS NULL";
+  const scopes = db
+    .prepare(
+      `SELECT s.scope_id, s.name, s.owner FROM scopes s
+       WHERE s.kind = 'hold' AND EXISTS (SELECT 1 FROM entries WHERE scope_id = s.scope_id AND ${waiting})
+       ORDER BY s.name`,
+    )
+    .all() as { scope_id: string; name: string; owner: string | null }[];
+  const items = scopes.slice(0, REVIEW_LIMITS.holdingScopes).map((s) => {
+    const total = (db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id = ? AND ${waiting}`).get(s.scope_id) as { n: number }).n;
+    const rows = db
+      .prepare(`SELECT entry_id, kind, title FROM entries WHERE scope_id = ? AND ${waiting} ORDER BY created_hlc LIMIT ?`)
+      .all(s.scope_id, REVIEW_LIMITS.heldPerScope) as { entry_id: string; kind: string; title: string }[];
+    return {
+      scope: s.name,
+      client: s.owner ? loadClientName(db, s.owner) : "unknown",
+      waiting: rows.map((r) => ({ ref: formatRef(s.name, r.entry_id), kind: r.kind, title: r.title })),
+      omitted: total - rows.length,
+    };
+  });
+  return { items, omitted: scopes.length - items.length };
 }
 
 /**
@@ -258,10 +364,18 @@ function rejectionSummary(db: Database.Database, days: number): RejectionSummary
 }
 
 export function buildReviewReport(db: Database.Database, rejectionWindowDays = 7): ReviewReport {
+  const resolved = autoResolved(db);
+  const batches = quarantineBatches(db);
+  const held = heldScopes(db);
   return {
     proposed: itemsByStatus(db, "proposed"),
     conflicted: itemsByStatus(db, "conflicted"),
-    auto_resolved: autoResolved(db),
+    auto_resolved: resolved.items,
+    auto_resolved_omitted: resolved.omitted,
+    quarantine_batches: batches.items,
+    quarantine_batches_omitted: batches.omitted,
+    holding_scopes: held.items,
+    holding_scopes_omitted: held.omitted,
     name_clashes: nameClashes(db),
     drift: driftNotices(db),
     takeovers: takeovers(db),

@@ -19,7 +19,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { resolveConfigPath, resolveDataDir, resolveHumanWriteContext } from "./common.js";
 import { openDatabase } from "../store/db.js";
-import { buildReviewReport, addRule, listRules, removeRule, resolveEntry, type ReviewReport } from "../store/review.js";
+import { buildReviewReport, addRule, listRules, removeRule, resolveEntry, type ContentVersion, type ReviewReport } from "../store/review.js";
 import { reviewApproveAndRemember, reviewArchive, reviewEdit, reviewReject, reviewSupersede, reviewUnflag } from "../store/review-actions.js";
 import { CtxdError } from "../core/errors.js";
 import { isFlagOn } from "../config/flags.js";
@@ -41,11 +41,35 @@ function oneLine(text: string): string {
   return stripInvisible(text.replace(/[\t\n\r\u0085\u2028\u2029]+/g, " "));
 }
 
+/** The most characters of one field of an auto-resolved version that review prints (TS-5). */
+export const VERSION_FIELD_CHARS = 2000;
+
+function clip(text: string): string {
+  const chars = Array.from(text);
+  if (chars.length <= VERSION_FIELD_CHARS) return text;
+  return `${chars.slice(0, VERSION_FIELD_CHARS).join("")} [${chars.length - VERSION_FIELD_CHARS} more characters left out]`;
+}
+
+/** Title and body always; summary and tags only when the two sides differ. Body lines keep their breaks behind a `|`, so they cannot pass for review lines. */
+function printVersion(label: string, v: ContentVersion, other: ContentVersion | null): void {
+  console.log(`    ${label}:`);
+  console.log(`      title: ${oneLine(clip(v.title))}`);
+  if (v.summary !== other?.summary) console.log(`      summary: ${oneLine(clip(v.summary))}`);
+  const tags = v.tags.join(", ");
+  if (tags !== other?.tags.join(", ")) console.log(`      tags: ${oneLine(clip(tags))}`);
+  console.log("      body:");
+  for (const line of clip(v.body).split(/\r\n|[\n\r\u0085\u2028\u2029]/)) console.log(`        | ${oneLine(line)}`);
+}
+
+function printLeftOut(count: number, what: string): void {
+  if (count > 0) console.log(`  ${count} more ${what} left out`);
+}
+
 export function printReport(report: ReviewReport): void {
   const counts = [
     `${report.proposed.length} proposed`,
     `${report.conflicted.length} conflicted`,
-    `${report.auto_resolved.length} auto-resolved`,
+    `${report.auto_resolved.length + report.auto_resolved_omitted} auto-resolved`,
     `${report.name_clashes.length} name clash(es)`,
     `${report.drift.length} drift notice(s)`,
     `${report.takeovers.length} takeover(s)`,
@@ -53,6 +77,8 @@ export function printReport(report: ReviewReport): void {
     `${report.archive_requests.length} archive request(s)`,
     `${report.access_requests.length} access request(s)`,
     `${report.flagged.length} flagged`,
+    `${report.quarantine_batches.length + report.quarantine_batches_omitted} quarantine batch(es)`,
+    `${report.holding_scopes.length + report.holding_scopes_omitted} holding scope(s)`,
   ].join(", ");
   console.log(`ctxd review: ${counts}`);
 
@@ -66,7 +92,17 @@ export function printReport(report: ReviewReport): void {
   }
   if (report.auto_resolved.length) {
     console.log("\nAuto-resolved:");
-    for (const i of report.auto_resolved) console.log(`  ${i.ref} (${i.at})`);
+    for (const i of report.auto_resolved) {
+      console.log(`  ${i.ref} (${i.at})`);
+      if (i.part === "status") {
+        console.log(`    current status: ${i.current}; losing status: ${i.lost ?? "unavailable"}`);
+        continue;
+      }
+      printVersion("current version", i.current, i.lost);
+      if (i.lost) printVersion("losing version", i.lost, i.current);
+      else console.log("    losing version: unavailable");
+    }
+    printLeftOut(report.auto_resolved_omitted, "auto-resolved");
   }
   if (report.name_clashes.length) {
     console.log("\nName clashes:");
@@ -83,6 +119,24 @@ export function printReport(report: ReviewReport): void {
   if (report.rejections.length) {
     console.log("\nRejections (last 7 days):");
     for (const r of report.rejections) console.log(`  ${r.client}: ${r.count} ${r.code}${r.scope ? ` on ${r.scope}` : ""}`);
+  }
+  if (report.quarantine_batches.length) {
+    console.log("\nQuarantine batches:");
+    for (const b of report.quarantine_batches) {
+      console.log(`  ${b.batch_id}: ${b.entries} entry(ies)`);
+      console.log(`    release: ctxd batch release ${b.batch_id}`);
+      console.log(`    revert:  ctxd batch revert ${b.batch_id}`);
+    }
+    printLeftOut(report.quarantine_batches_omitted, "quarantine batch(es)");
+  }
+  if (report.holding_scopes.length) {
+    console.log("\nHolding scopes (ctxd hold promote <ref> --to <scope> | ctxd hold discard <ref>):");
+    for (const h of report.holding_scopes) {
+      console.log(`  ${oneLine(h.scope)} (owner ${oneLine(h.client)}): ${h.waiting.length + h.omitted} waiting`);
+      for (const w of h.waiting) console.log(`    ${w.ref}  [${w.kind}] ${oneLine(clip(w.title))}`);
+      if (h.omitted > 0) console.log(`    ${h.omitted} more waiting left out`);
+    }
+    printLeftOut(report.holding_scopes_omitted, "holding scope(s)");
   }
   if (report.access_requests.length) {
     console.log("\nAccess requests (ctxd hold decide <request> allow|grant|pool|deny):");

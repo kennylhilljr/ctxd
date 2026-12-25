@@ -42,7 +42,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | 10.2 to 10.7 | Tailscale exposure, detectors, review rules, access evaluation, sealed pools (and key transfer), traversal | [LLD: Security and access](../lld/LLD-security-access-v4.md) |
 | 11 | Briefs, search, embeddings, importance, signals, digest, local model | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md) |
 | 12 | Operations, mirror and import, native skill sync | [LLD: Operations](../lld/LLD-operations-v8.md); procedures in [runbooks](../runbooks/) |
-| 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v10.md) |
+| 13 | CLI reference | [Contract: CLI reference](../contracts/cli-reference-v11.md) |
 | 14 | Testing strategy | This document; per-criterion coverage in the [test plan](../test/test-plan-v67.md) |
 | 15, 16 | Repository layout, open issues | This document |
 | 17 | Mobile inbox: transport, pull engine, provenance, cloud adapter, brief publishing, CLI | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v4.md); deployment in [runbooks](../runbooks/mobile-inbox-deploy-v2.md) |
@@ -65,7 +65,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Filesystem view](../prd/components/PRD-filesystem-view-v3.md) | 4 (`slug`, `mirror_files`), 4.2, 8.2 (`path`), 12.1, 13 (`ls`, `tree`, `read`, `grep`, `open`, `mirror`, `import`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Operations](../lld/LLD-operations-v8.md) |
 | [Skills](../prd/components/PRD-skills-v3.md) | 4 (`skill_name`, `skill_syncs`), 4.3, 6, 10.4, 11.1, 12.2, 13 (`skills`) | [LLD: Data model](../lld/LLD-data-model-v3.md), [LLD: Operations](../lld/LLD-operations-v8.md) |
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
-| [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v4.md), [Contract: CLI reference](../contracts/cli-reference-v10.md) |
+| [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v4.md), [Contract: CLI reference](../contracts/cli-reference-v11.md) |
 
 Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v67.md).
 
@@ -190,7 +190,7 @@ One launchd service per node, startup integrity checks, nightly encrypted backup
 
 ## 13. CLI reference
 
-Detail: [Contract: CLI reference](../contracts/cli-reference-v10.md).
+Detail: [Contract: CLI reference](../contracts/cli-reference-v11.md).
 
 ## 14. Testing
 
