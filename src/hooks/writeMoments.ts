@@ -36,7 +36,7 @@ import type Database from "better-sqlite3";
 import { decodeHlc, HlcClock } from "../core/hlc.js";
 import { newId } from "../core/ids.js";
 import { isFlagOn } from "../config/flags.js";
-import { handleClaim } from "../store/claim.js";
+import { handleClaim, renewClaimsByActivity } from "../store/claim.js";
 import { hookAssumedPools, isPersonaIssued } from "../access/persona.js";
 import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
@@ -331,6 +331,19 @@ export async function sessionEndHandler(ctx: HookContext, spawnFn: typeof spawnW
   await writeStateFileLocked(path, ticket);
   spawnFn(path, ctx.dataDir, ctx.configPath ?? "");
   return undefined;
+}
+
+/**
+ * CL-8, LLD Claims v3 7.5.3: a tool call in the session that holds a live claim keeps it alive.
+ * Never throws: a failed renewal leaves the claim as it was.
+ */
+export function renewClaimActivity(ctx: HookContext): void {
+  if (!isFlagOn(ctx.flags, "claims.activity_renewal")) return;
+  try {
+    renewClaimsByActivity(writeCtxOf(ctx), ctx.sessionRef);
+  } catch {
+    // Best effort (SPEC 9.1): the next tool call tries again.
+  }
 }
 
 const GIT_COMMIT_COMMAND = /^\s*git\s+(?:-C\s+\S+\s+)?commit\b/;

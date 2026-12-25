@@ -7,7 +7,7 @@
 | **Date** | 2026-12-22 |
 | **Supersedes** | [PRD v9](PRD-v9.md) |
 | **Parent** | [Vision v1](../vision/vision-v1.md) (draft for the owner's review) |
-| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v7.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v10.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v5.md), [Mobile inbox](components/PRD-mobile-inbox-v2.md) |
+| **Component PRDs** | [Knowledge model](components/PRD-knowledge-model-v4.md), [Persona pools and access](components/PRD-pools-access-v4.md), [Hooks](components/PRD-hooks-v7.md), [Claims](components/PRD-claims-v4.md), [Trust and safety](components/PRD-trust-safety-v5.md), [Context hygiene](components/PRD-context-hygiene-v3.md), [Replication](components/PRD-replication-v10.md), [Briefs and search](components/PRD-briefs-search-v5.md), [Filesystem view](components/PRD-filesystem-view-v3.md), [Skills](components/PRD-skills-v3.md), [Memory and journal](components/PRD-memory-journal-v2.md), [Feature flags](components/PRD-feature-flags-v6.md), [Mobile inbox](components/PRD-mobile-inbox-v2.md) |
 | **Companion docs** | [Doc map](../README.md), [Vision v1](../vision/vision-v1.md), [Technical spec v12](../spec/SPEC-v12.md) (HLD) with its [LLDs](../lld/) and [contracts](../contracts/), [Test plan v59](../test/test-plan-v59.md), [Prior art v4](../research/prior-art-v4.md), [ADRs](../adr/) |
 
 ## Changes in v10
@@ -16,7 +16,7 @@ Earlier changes are listed in [PRD v9](PRD-v9.md) and before.
 
 | Change | Detailed in |
 |---|---|
-| **Hybrid search needs the model cached to embed the query.** The owner decided this in [ADR 0005](../adr/0005-hybrid-query-model.md), which amends ADR 0004 ([issue 283](https://github.com/kennylhilljr/ctxd/issues/283)). The index now points to [Replication v10](components/PRD-replication-v10.md) and [Feature flags v5](components/PRD-feature-flags-v5.md), which say so. FR-20 is unchanged | Section 6.1 |
+| **Hybrid search needs the model cached to embed the query.** The owner decided this in [ADR 0005](../adr/0005-hybrid-query-model.md), which amends ADR 0004 ([issue 283](https://github.com/kennylhilljr/ctxd/issues/283)). The index now points to [Replication v10](components/PRD-replication-v10.md) and [Feature flags v5](components/PRD-feature-flags-v6.md), which say so. FR-20 is unchanged | Section 6.1 |
 | **Links current.** The component index points to the latest LLDs in the [doc map](../README.md), and the companion docs point to Spec v12 and Test plan v59 | Header, section 6.1 |
 
 No goal, requirement, metric, milestone or open question changes in this version.
@@ -127,7 +127,7 @@ This parent PRD sets the product's goals, scope and cross-cutting requirements. 
 | [Knowledge model](components/PRD-knowledge-model-v4.md) | What is stored: scopes (including reserved `_me`, `_me.<pool>`, `_hold.<client>`), entry kinds (including `preference`, `skill`, `journal`), statuses, independently versioned parts, references and paths, relationships, history, review-by dates | FR-1, FR-3, FR-29 to FR-32 | KM- | 4, 4.1 to 4.3, 6, 8.2 | [Data model](../lld/LLD-data-model-v3.md), [Write path](../lld/LLD-write-path-v1.md) |
 | [Persona pools and access](components/PRD-pools-access-v4.md) | Who may see and write what: pools, grants, membership by client or tag, per-session personas and persona tokens, profiles, holding scopes, access requests, sealed pools, per-hop checks | FR-10, FR-16, FR-33 to FR-36, FR-42 | PA- | 4, 8.4, 10.5 to 10.7, 11 | [Security and access](../lld/LLD-security-access-v4.md), [MCP server](../lld/LLD-mcp-server-v4.md) |
 | [Hooks and agent lifecycle](components/PRD-hooks-v7.md) | **When agents read and write**: read moments R1 to R8, write moments W1 to W8 (including automatic journal entries), the Stop-hook nudge, per-client behavior, crash sweep, scope resolution, bypass, path guard, status line | FR-7, FR-8, FR-9, FR-27, FR-28 | HK- | 3, 8.1, 8.3, 9 | [Hooks](../lld/LLD-hooks-v6.md) |
-| [Claims and write intent](components/PRD-claims-v4.md) | Task claims, write intent, overlap policy, drift audit, stale-claim takeover, claim liveness | FR-17, FR-23 to FR-26 | CL- | 4, 7.4, 7.5, 8.2 | [Claims](../lld/LLD-claims-v2.md) |
+| [Claims and write intent](components/PRD-claims-v4.md) | Task claims, write intent, overlap policy, drift audit, stale-claim takeover, claim liveness | FR-17, FR-23 to FR-26 | CL- | 4, 7.4, 7.5, 8.2 | [Claims](../lld/LLD-claims-v3.md) |
 | [Trust and safety](components/PRD-trust-safety-v5.md) | Sanitization, capture filters, bypass, path guard, provenance, review queue and remembered approvals, tokens, vendor policy, network exposure, data at rest | FR-11, FR-12, FR-18, FR-21 | TS- | 6, 6.1, 9.9, 10 | [Write path](../lld/LLD-write-path-v1.md), [Security and access](../lld/LLD-security-access-v4.md) |
 | [Context hygiene](components/PRD-context-hygiene-v3.md) | Cleaning bad context: flag, quarantine and revert by source, scope rollback, purge, review-by dates, tidy | FR-37 to FR-41 | CH- | 4, 7.6, 8.2, 11, 13 | [Context hygiene](../lld/LLD-context-hygiene-v3.md) |
 | [Replication and offline work](components/PRD-replication-v10.md) | Per-machine replicas, scope replication, sync over Tailscale, per-part conflicts, idempotent retries, hub migration | FR-4, FR-13 to FR-15 | RP- | 4, 5, 7, 12 | [Replication](../lld/LLD-replication-v15.md) |
@@ -135,7 +135,7 @@ This parent PRD sets the product's goals, scope and cross-cutting requirements. 
 | [Filesystem view](components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing for agents and me, the editable Markdown mirror, import | FR-19, FR-43 to FR-45 | FS- | 4.2, 8.2, 12.1, 13 | [Data model](../lld/LLD-data-model-v3.md) 4.2, [Operations](../lld/LLD-operations-v7.md) 12.1 |
 | [Skills](components/PRD-skills-v3.md) | Shared, versioned, approved procedures; the skill catalog; native sync into Claude Code and Codex | FR-46 to FR-49 | SK- | 4.3, 6, 10.4, 11.1, 12.2, 13 | [Operations](../lld/LLD-operations-v7.md) 12.2, [Data model](../lld/LLD-data-model-v3.md) 4.3 |
 | [Memory and journal](components/PRD-memory-journal-v2.md) | Preferences and the `_me` layout; the journal, digests and time queries; open signals; importance; causal links | FR-50 to FR-55 | MJ- | 4.1, 4.3, 9.2, 11.1 to 11.5, 13 | [Briefs and search](../lld/LLD-briefs-search-v3.md), [Data model](../lld/LLD-data-model-v3.md) 4.3 |
-| [Feature flags](components/PRD-feature-flags-v5.md) | Switching optional behavior off per machine: the registry, layers (default, config, environment), live reload, safety rules, the flag list | FR-57; NFR-11 | FF- | 3.1, 7.7, 13 | [Configuration](../lld/LLD-configuration-v3.md) 3.1, [Replication](../lld/LLD-replication-v15.md) 7.7 |
+| [Feature flags](components/PRD-feature-flags-v6.md) | Switching optional behavior off per machine: the registry, layers (default, config, environment), live reload, safety rules, the flag list | FR-57; NFR-11 | FF- | 3.1, 7.7, 13 | [Configuration](../lld/LLD-configuration-v3.md) 3.1, [Replication](../lld/LLD-replication-v15.md) 7.7 |
 | [Mobile inbox](components/PRD-mobile-inbox-v2.md) | Optional M7: capture from phone assistants through an outbound-only cloud inbox (section 12) | FR-22 | MI- | 17 | [Mobile inbox](../lld/LLD-mobile-inbox-v4.md) |
 
 Each component PRD lists its parent, its siblings and the spec sections that implement it. When a component changes, it gets a new numbered version, and this table is updated in the next parent version.
@@ -232,7 +232,7 @@ The full definition is in [Hooks and agent lifecycle](components/PRD-hooks-v7.md
 | FR-54 | Transparent importance score for ranking and tidy; never deletes | P1 | [Memory and journal](components/PRD-memory-journal-v2.md) |
 | FR-55 | `caused` and `resolved` relations | P1 | [Memory and journal](components/PRD-memory-journal-v2.md) |
 | FR-56 | Input aliases, error hints and local response metering, with no added tool tokens | P1 | [Briefs](components/PRD-briefs-search-v5.md) |
-| FR-57 | Feature flags: every optional behavior can be switched off per machine, live, through config or environment, with `ctxd features` to see and change them | P0 | [Feature flags](components/PRD-feature-flags-v5.md) |
+| FR-57 | Feature flags: every optional behavior can be switched off per machine, live, through config or environment, with `ctxd features` to see and change them | P0 | [Feature flags](components/PRD-feature-flags-v6.md) |
 
 ## 8. Non-functional requirements
 

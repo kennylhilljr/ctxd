@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Session activity renews the holder's claim ([#383](https://github.com/kennylhilljr/ctxd/issues/383))
+
+A tool call in the session that holds a live claim now extends it once less than half the TTL is left (PostToolUse, installed for Bash). Paths, `base_head`, TTL and the since-claim baseline stay, and a renewal never beats a release or take-over made elsewhere. The new `claims.activity_renewal` flag, on by default, switches it off. A peer on an earlier version ignores the extension and records a `lost` sibling on the task.
+
+Requirement: CL-8; [Feature flags PRD v6](docs/prd/components/PRD-feature-flags-v6.md); design: [LLD: Claims v3](docs/lld/LLD-claims-v3.md) 7.5.3 and 7.5.7.
+
 ### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
 
 The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the winning and the losing version so the loser can be recovered, plus the current one if it has since changed. Proposed entries in a holding scope are now listed only under that scope, not under proposed. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).

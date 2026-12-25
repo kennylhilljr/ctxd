@@ -362,6 +362,37 @@ function upsertLease(db: Database.Database, e: EventForMaterialize): void {
     p.tentative ? 1 : 0,
     p.taken_over_from,
   );
+  // An automatic renewal of this claim may have been applied before the claim itself became the
+  // lease (delivery order, a fork decided late, a replay), so read the latest one back.
+  const renewal = db
+    .prepare(
+      `SELECT MAX(hlc) AS hlc FROM events WHERE entry_id = ? AND part = 'claim' AND op = 'claim'
+         AND json_extract(payload, '$.renewal_of') = ? AND json_extract(payload, '$.holder') = ?`,
+    )
+    .get(e.entryId, e.hlc, p.holder) as { hlc: string | null };
+  if (renewal.hlc !== null) extendLease(db, e.entryId, p.holder, e.hlc, renewal.hlc, p.ttl_minutes);
+}
+
+/** The claim_hlc an automatic renewal extends (LLD Claims v3 7.5.3), or undefined for any other claim event. */
+function renewalOf(e: EventForMaterialize): string | undefined {
+  const value = e.payload.renewal_of;
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * An automatic renewal (LLD Claims v3 7.5.3) moves only the expiry and last activity of the claim it
+ * names. It is not part of the claim lineage, so `claim_hlc` and `claim_event` stay, and it can never
+ * beat a release, take-over or re-claim: after any of the last two the lease has another claim_hlc,
+ * and a release keeps its state. The expiry is the latest of the claim's and its renewals' whatever
+ * order they arrive in, released or not, so every node derives the same row.
+ */
+function extendLease(db: Database.Database, taskId: string, holder: string, claimHlc: string, renewalHlc: string, ttlMinutes: number): void {
+  const expiresAt = new Date(decodeHlc(renewalHlc).physical + ttlMinutes * 60_000).toISOString();
+  db.prepare(
+    `UPDATE leases SET expires_at = MAX(expires_at, ?),
+       last_activity_hlc = CASE WHEN state = 'active' THEN MAX(last_activity_hlc, ?) ELSE last_activity_hlc END
+     WHERE task_id = ? AND holder = ? AND claim_hlc = ?`,
+  ).run(expiresAt, renewalHlc, taskId, holder, claimHlc);
 }
 
 /**
@@ -547,7 +578,7 @@ function applyReplicatedEventInner(db: Database.Database, e: ReplicatedEvent, sk
       applyStatusConflict(db, e, current, skipFts);
       return;
     }
-  } else if (e.part === "claim" && e.op === "claim") {
+  } else if (e.part === "claim" && e.op === "claim" && renewalOf(e) === undefined) {
     const current = currentClaimHeadFor(db, e.entryId);
     if (current !== undefined && !(e.parentRevs.length === 1 && e.parentRevs[0] === current.claimHlc)) {
       applyClaimConflict(db, e, current.earliestClaimHlc);
@@ -699,7 +730,13 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
   }
 
   if (e.part === "claim" && e.op === "claim") {
-    upsertLease(db, e);
+    const renewed = renewalOf(e);
+    if (renewed === undefined) {
+      upsertLease(db, e);
+    } else {
+      const p = e.payload as { holder: string; ttl_minutes: number };
+      extendLease(db, e.entryId, p.holder, renewed, e.hlc, p.ttl_minutes);
+    }
     return;
   }
 
