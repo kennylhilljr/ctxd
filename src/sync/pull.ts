@@ -530,7 +530,10 @@ function applyDecoded(
         // The full event is served from here on, not the notice.
         target.prepare("DELETE FROM purge_notices WHERE event_id = ? AND EXISTS (SELECT 1 FROM events WHERE event_id = ? AND payload_stripped = 0)").run(event.eventId, event.eventId);
       }
-      return { result, erased: event.part !== "meta" && eraseIfNoticed(db, target, event.entryId, opts).applied };
+      if (event.part === "meta") return { result, erased: false };
+      const { applied, refused } = eraseIfNoticed(db, target, event.entryId, opts);
+      if (refused > 0 && isSealedItem(incoming)) retryNoticesOf(db, incoming.pool_id);
+      return { result, erased: applied };
     })();
   if (!isSealedItem(incoming)) return store(db, { signalScopes });
   if (!sealedStore) throw new Error(`sealed event ${incoming.event_id} has no attached-store router`);
@@ -538,12 +541,19 @@ function applyDecoded(
   return sealedStore.withPool(incoming.pool_id, (target) => store(target, {}));
 }
 
+/** Has every later pull try this sealed pool's stored notices again, until one pass finds none that fails its check. */
+function retryNoticesOf(db: Database.Database, poolId: string): void {
+  db.prepare("INSERT OR IGNORE INTO sealed_notice_retries (pool_id) VALUES (?)").run(poolId);
+}
+
 /** Erases the entry of a refused item, and with it the item, when a stored notice purges it. */
 function eraseRefused(db: Database.Database, incoming: IncomingItem, entryId: string, signalScopes: Set<string>, sealedStore?: SealedPoolStore): boolean {
   if (!isSealedItem(incoming)) return eraseIfNoticed(db, db, entryId, { signalScopes }).applied;
   if (!sealedStore) return false;
   try {
-    return sealedStore.withPool(incoming.pool_id, (target) => eraseIfNoticed(db, target, entryId, {}).applied);
+    const { applied, refused } = sealedStore.withPool(incoming.pool_id, (target) => target.transaction(() => eraseIfNoticed(db, target, entryId, {}))());
+    if (refused > 0) retryNoticesOf(db, incoming.pool_id);
+    return applied;
   } catch (err) {
     if (isEnvironmentalFailure(err)) throw err;
     return false; // the pool cannot be opened now, and the item kept for a retry is ciphertext
@@ -625,11 +635,15 @@ export interface PeerBinding {
  * database the event is stored in (a sealed pool's own, or the main one).
  */
 export function assertPeerMayDeliver(db: Database.Database, peerName: string, binding: PeerBinding, event: WireEvent, target: Database.Database = db): void {
-  if ((binding.nodeId == null && binding.publicKey == null) || event.signature != null) return;
+  if (mayDeliverUnstored(db, binding, event)) return;
   // Not for a purge known only from a notice: this event would still set its payload.
   if (target.prepare("SELECT 1 FROM events WHERE event_id = ? AND NOT (op = 'purge' AND payload_stripped = 1)").get(event.eventId)) return;
-  if (isOwnHistory(db, binding, event)) return;
   throw new Error(`pull from ${peerName}: refused unsigned event ${event.eventId} claiming origin ${event.originNode}; a key-bound peer may only deliver signed events, apart from its own events from before it signed`);
+}
+
+/** The peer-binding rule without the exception for events already stored: from a bound peer only a signed event, or its own history. */
+function mayDeliverUnstored(db: Database.Database, binding: PeerBinding, event: WireEvent): boolean {
+  return (binding.nodeId == null && binding.publicKey == null) || event.signature != null || isOwnHistory(db, binding, event);
 }
 
 /**
@@ -758,8 +772,10 @@ function eraseIfNoticed(db: Database.Database, target: Database.Database, entryI
  * erases every entry this node already has, stored or refused and kept for a retry, that a stored
  * notice purges. Content that arrives after its notice is erased as it is applied (`applyDecoded`).
  * A sealed pool's notices are kept in its own file. The file is opened here only when the page has
- * notices for it; the peer repeats them on every pull. Whether a notice is authentic shows only next
- * to its entry, so one for an entry this node lacks is kept and passed on unchecked.
+ * notices for it, or when one stored there failed its check before (`sealed_notice_retries`),
+ * whichever peer this pull is from. Whether a notice is authentic shows only next to its entry, so
+ * one for an entry this node lacks is kept and passed on unchecked. A notice gets no exception for an
+ * event id that is already stored: it would be a new event in the database it is for.
  */
 function takePurgeNotices(
   db: Database.Database,
@@ -771,12 +787,13 @@ function takePurgeNotices(
   sealedStore?: SealedPoolStore,
 ): { applied: number; refused: number } {
   const tally = { applied: 0, refused: 0 };
-  const byPool = new Map<string | null, PurgeNotice[]>([[null, []]]);
+  const retries = db.prepare("SELECT pool_id FROM sealed_notice_retries ORDER BY pool_id").all() as { pool_id: string }[];
+  const byPool = new Map<string | null, PurgeNotice[]>([[null, []], ...retries.map((r): [string, PurgeNotice[]] => [r.pool_id, []])]);
   for (const item of (Array.isArray(value) ? value : []) as IncomingItem[]) {
     let notice: PurgeNotice | undefined;
     try {
       notice = parseNotice(decodeIncoming(item, sealedKeys));
-      if (notice) assertPeerMayDeliver(db, peerName, binding, notice);
+      if (notice && !mayDeliverUnstored(db, binding, notice)) throw new Error(`pull from ${peerName}: refused unsigned purge notice ${notice.eventId}`);
     } catch (err) {
       if (isEnvironmentalFailure(err)) throw err;
       if (isSealedItem(item)) tally.refused++;
@@ -810,11 +827,20 @@ function takePurgeNotices(
       take(db, notices, { signalScopes });
       continue;
     }
+    if (!sealedStore) continue;
+    const before = tally.refused;
     try {
-      sealedStore?.withPool(poolId, (source) => source.transaction(() => take(source, notices, {}))());
+      // Also a transaction here: a pass that fails must not leave its deletions in this database.
+      db.transaction(() => {
+        sealedStore.withPool(poolId, (source) => source.transaction(() => take(source, notices, {}))());
+        if (tally.refused > before) retryNoticesOf(db, poolId);
+        else db.prepare("DELETE FROM sealed_notice_retries WHERE pool_id = ?").run(poolId);
+      })();
     } catch (err) {
-      if (isEnvironmentalFailure(err)) throw err; // otherwise the pool cannot be opened now; a later pull tries again
-      tally.refused += notices.length;
+      // The pool cannot be opened now: its stored notices stay marked, and the peer sends new ones again.
+      // With no new ones, not even a damaged file may stop a pull that did not need it.
+      if (notices.length > 0 && isEnvironmentalFailure(err)) throw err;
+      tally.refused = before + notices.length;
     }
   }
   return tally;

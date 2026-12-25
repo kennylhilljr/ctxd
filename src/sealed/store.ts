@@ -272,6 +272,8 @@ export class SealedPoolStore {
     copyAccessMetadata(this.main, sealed);
     // Before the erase: if indexing fails, the content is still in the main database and nothing is lost (#273).
     refreshSealedLookup(this.main, poolId, sealed);
+    // A moved notice may still have failed its check here: the next pull tries it in the sealed file.
+    if (sealed.prepare("SELECT 1 FROM purge_notices LIMIT 1").get()) this.main.prepare("INSERT OR IGNORE INTO sealed_notice_retries (pool_id) VALUES (?)").run(poolId);
     eraseContent(this.main, scopes);
     sealed.close();
     void nodeId;
