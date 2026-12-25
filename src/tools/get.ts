@@ -40,7 +40,7 @@ const ME_FOLDER_KINDS: readonly Kind[] = ["preference", "convention", "lesson", 
 /**
  * context_get (SPEC v6 sections 4.2, 8.2): ids as ULIDs, ctxd: references, ctxd:// paths, or
  * skill:<name>; folder listings with generated abstracts/overviews; one-hop related entries
- * under the traversal rule; purged entries as stubs; trimmed to max_tokens.
+ * under the traversal rule; purged entries as stubs; cut to fit max_tokens (BS-5).
  */
 
 export interface GetInput {
@@ -214,46 +214,14 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     if (related.length) e.related = related;
   }
 
-  let truncated = false;
-  let hint = "Fetch fewer ids, or use context_search to find what you need first.";
-  const response = () => ({ entries, ...(folders.length ? { folders } : {}), truncated, ...(truncated ? { hint } : {}) });
-  /** Characters of the whole serialized response past the budget; zero or less when it fits. */
-  const excess = (): number => JSON.stringify(response()).length - input.max_tokens * 4;
-  if (excess() > 0) {
-    truncated = true;
-    // An assembled brief outranks its stored entry, whose reference stays in the folder's children.
-    for (const { stored } of briefs) {
-      if (!stored || excess() <= 0) continue;
-      entries.splice(entries.indexOf(stored), 1);
-      hint = "Fetch a stored brief by its ref in children, on its own or with a higher max_tokens.";
-    }
-    // Without a brief, the first entry is always returned, however large.
-    while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
-    // Any number of entries can link to one, so related lists are cut too.
-    for (const e of entries) {
-      if (e.related) dropLast(e.related as Related[], excess(), 0);
-    }
-    // Still over: shorten folders, then leave them out, last one first and briefs after the others.
-    // The first brief is never left out, only shortened.
-    if (excess() > 0 && folders.length) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
-    const first = briefs[0]?.folder;
-    const byBrief = new Set(briefs.map((b) => b.folder));
-    for (const folder of [...folders.filter((f) => byBrief.has(f)), ...folders.filter((f) => !byBrief.has(f))].reverse()) {
-      if (excess() <= 0) break;
-      // A brief's text matters most; elsewhere the children do, and the overview only repeats them.
-      if (byBrief.has(folder)) dropLast(folder.children, excess(), 1);
-      while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
-      if (folder === first || !byBrief.has(folder)) dropLast(folder.children, excess(), 0);
-      if (folder !== first && excess() > 0) folders.splice(folders.indexOf(folder), 1);
-    }
-  }
+  const response = fitToBudget(entries, folders, briefs, input.max_tokens);
 
   // Bump read_stats only for entries actually returned, not ones truncation dropped.
   for (const e of entries) {
     if (e.id) bumpRead(db, e.id as string);
   }
 
-  return response();
+  return response;
 }
 
 type Restricted = { ref: string; restricted: true };
@@ -274,9 +242,181 @@ function oncePerRestrictedRef<T extends Link | Related>(items: T[]): T[] {
   });
 }
 
+/** The body text a cut entry keeps at least, in serialized characters, before later entries are left out instead. */
+const MIN_BODY_CHARS = 400;
+/** Ends a body that was cut to fit max_tokens. */
+const BODY_CUT_MARKER = "\n… [cut]";
+
+/**
+ * BS-5, contract 8.2: the response, with its estimated size never over `maxTokens`. `truncated` is
+ * set exactly when something was left out, and `hint` names as many left-out refs as it has room for.
+ * What goes first: a brief's stored entry, later entries that would not keep a useful part of their
+ * body, related entries, folder listings, body text, then the assembled brief and what surrounds an
+ * entry. A returned entry always keeps its ref and provenance line.
+ */
+function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut[], maxTokens: number) {
+  const limit = maxTokens * 4;
+  let truncated = false;
+  let hint = "Fetch fewer ids, or use context_search to find what you need first.";
+  /** Refs and paths left out, most recently dropped first: lists lose their tail first, so this reads in their order. */
+  const omitted: string[] = [];
+  let namesRoom = Math.min(1000, Math.floor(limit / 5));
+  const leftOut = (): string => {
+    const kept = new Set(entries.map((e) => e.ref));
+    const names = [...new Set(omitted)].filter((n) => !kept.has(n));
+    let shown = 0;
+    let length = 0;
+    while (shown < names.length && length + names[shown]!.length + 2 <= namesRoom) length += names[shown++]!.length + 2;
+    if (!shown) return "";
+    return ` Left out: ${names.slice(0, shown).join(", ")}${shown < names.length ? ` and ${names.length - shown} more` : ""}.`;
+  };
+  const response = () => ({ entries, ...(folders.length ? { folders } : {}), truncated, ...(truncated ? { hint: hint + leftOut() } : {}) });
+  /** Characters of the whole serialized response past the budget; zero or less when it fits. */
+  const excess = (): number => JSON.stringify(response()).length - limit;
+  if (estimateTokens(JSON.stringify(response())) <= maxTokens) return response();
+  truncated = true;
+
+  const omit = (item: unknown): void => {
+    const { ref, path, restricted } = item as { ref?: string; path?: string; restricted?: boolean };
+    const name = ref ?? path;
+    // Only ctxd references and paths can be fetched: a file: or url: link target cannot.
+    if (name?.startsWith("ctxd:") && !restricted) omitted.unshift(name);
+  };
+  /** Drop the last items until the response fits or `keep` items are left. */
+  const trim = (items: unknown[], keep = 0): void => {
+    // Naming what was dropped lengthens the hint, so measure again after each round.
+    for (let over = excess(); over > 0 && items.length > keep; over = excess()) dropLast(items, over, keep, omit);
+  };
+  const shorten = (folder: FolderOut): void => {
+    while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
+  };
+  const byBrief = new Set(briefs.map((b) => b.folder));
+  const listings = folders.filter((f) => !byBrief.has(f)).reverse();
+  /** The body characters an entry has beyond what it keeps at least. */
+  const spare = (e: EntryOut): number => (typeof e.body === "string" ? Math.max(0, serializedLength(e.body) - MIN_BODY_CHARS) : 0);
+
+  // An assembled brief outranks its stored entry, whose reference stays in the folder's children.
+  for (const { stored } of briefs) {
+    if (!stored || excess() <= 0) continue;
+    omit(...entries.splice(entries.indexOf(stored), 1) as [EntryOut]);
+    hint = "Fetch a stored brief by its ref in children, on its own or with a higher max_tokens.";
+  }
+
+  // Later entries go when the rest could not fit even with bodies cut and lists emptied.
+  const floor = (): number =>
+    JSON.stringify({
+      ...response(),
+      entries: entries.map((e) => (e.related ? { ...e, related: [] } : e)),
+      ...(folders.length ? { folders: folders.map((f) => (byBrief.has(f) ? f : { ...f, overview: "", children: [] })) } : {}),
+    }).length - entries.reduce((sum, e) => sum + spare(e), 0);
+  while (entries.length > (briefs.length ? 0 : 1) && floor() > limit) omit(entries.pop());
+
+  // Any number of entries can link to one, so related lists are cut too.
+  for (const e of [...entries].reverse()) {
+    if (e.related) trim(e.related as Related[]);
+  }
+
+  // Listings next: their children say what there is to fetch, and the overview only repeats them.
+  if (listings.length && excess() > 0) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
+  for (const folder of listings) {
+    shorten(folder);
+    trim(folder.children);
+  }
+
+  // Cut the longest bodies to one shared length, so short entries stay whole.
+  const bodies = new Map(entries.flatMap((e) => (typeof e.body === "string" ? [[e, e.body] as const] : [])));
+  let cap = Infinity;
+  for (let over = excess(); over > 0 && cap > 0; over = excess()) {
+    const next = Math.min(cap - 1, sharedCap([...bodies.keys()].map((e) => serializedLength(e.body as string)), over));
+    cap = Math.max(0, next);
+    for (const [e, body] of bodies) {
+      if (serializedLength(e.body as string) <= cap) continue;
+      const cut = cutBody(body, cap);
+      if (serializedLength(cut) >= serializedLength(e.body as string)) continue;
+      e.body = cut;
+      if (!omitted.length) hint = "Bodies marked [cut] are incomplete: fetch one ref on its own, or raise max_tokens.";
+    }
+  }
+
+  // The briefs, last one first. The first brief is never left out here, only shortened.
+  const first = briefs[0]?.folder;
+  if (excess() > 0 && briefs.length) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
+  for (const folder of [...listings, ...folders.filter((f) => byBrief.has(f)).reverse()]) {
+    if (excess() <= 0) break;
+    // A brief's text matters most.
+    if (byBrief.has(folder)) trim(folder.children, 1);
+    shorten(folder);
+    if (folder === first) trim(folder.children);
+    if (folder !== first && excess() > 0) omit(...folders.splice(folders.indexOf(folder), 1) as [FolderOut]);
+  }
+
+  // What surrounds each entry, down to its ref, provenance line and cut body.
+  for (const e of [...entries].reverse()) {
+    if (excess() <= 0) break;
+    if (e.links) trim(e.links as Link[]);
+    for (const field of ["siblings", "tags", "summary", "title", "path"]) {
+      if (excess() > 0) delete e[field];
+    }
+  }
+
+  // Only a budget below the tool's minimum, or very many ids, gets this far.
+  while (entries.length && excess() > 0) {
+    namesRoom = Math.max(0, namesRoom - excess());
+    if (excess() > 0) omit(entries.pop());
+  }
+  while (folders.length && excess() > 0) omit(folders.pop());
+  if (excess() > 0) namesRoom = 0;
+
+  return response();
+}
+
+/** Characters a string takes in the serialized response, quotes aside. */
+function serializedLength(text: string): number {
+  return JSON.stringify(text).length - 2;
+}
+
+/** The longest common length that removes at least `over` characters from `lengths` when the longer ones are cut to it. */
+function sharedCap(lengths: number[], over: number): number {
+  const sorted = [...lengths].sort((a, b) => b - a);
+  let sum = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    sum += sorted[i]!;
+    const cap = Math.floor((sum - over) / (i + 1));
+    if (cap >= (sorted[i + 1] ?? 0)) return cap;
+  }
+  return 0;
+}
+
+/**
+ * The start of a body and the cut marker, within `max` serialized characters (the marker alone when
+ * there is no room). Ends at a paragraph, line, sentence or word break when one is in the second half.
+ */
+function cutBody(body: string, max: number): string {
+  const room = max - serializedLength(BODY_CUT_MARKER);
+  let low = 0;
+  let high = Math.min(body.length, Math.max(0, room));
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (serializedLength(body.slice(0, mid)) <= room) low = mid;
+    else high = mid - 1;
+  }
+  let head = body.slice(0, low);
+  const end = ["\n\n", "\n", ". ", " "]
+    .map((mark) => ({ mark, at: head.lastIndexOf(mark) }))
+    .find(({ at }) => at > 0 && at >= low / 2);
+  if (end) head = head.slice(0, end.at + (end.mark === ". " ? 1 : 0));
+  // Never end on half of a surrogate pair.
+  else if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);
+  return `${head.trimEnd()}${BODY_CUT_MARKER}`;
+}
+
 /** Drop the last items until `over` serialized characters, separators included, are gone or `keep` items are left. */
-function dropLast(items: unknown[], over: number, keep: number): void {
-  while (over > 0 && items.length > keep) over -= JSON.stringify(items.pop()).length + 1;
+function dropLast(items: unknown[], over: number, keep: number, dropped: (item: unknown) => void): void {
+  while (over > 0 && items.length > keep) {
+    const item = items.pop();
+    dropped(item);
+    over -= JSON.stringify(item).length + 1;
+  }
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */
