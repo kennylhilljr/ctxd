@@ -25,7 +25,7 @@ import type Database from "better-sqlite3";
 import { decodeHlc } from "../core/hlc.js";
 import { isFlagOn } from "../config/flags.js";
 import { readStateFile, withLock } from "./stateFile.js";
-import { applySessionEndTicket, performSessionEnd, type SessionEndTicket } from "./writeMoments.js";
+import { applySessionEndTicket, loadCaptureFilters, newCaptureBudget, performSessionEnd, type CaptureFilters, type SessionEndTicket } from "./writeMoments.js";
 import { sweptSessionPools } from "./sessionPersona.js";
 import { runSkillSyncTicket, type SkillSyncTicket } from "../skills/sync.js";
 
@@ -35,7 +35,15 @@ export interface SweptSession {
 }
 
 /** Sessions on `nodeId` that stopped reporting more than `graceMinutes` ago are finalized as ended. */
-export function crashSweep(db: Database.Database, nodeId: string, graceMinutes: number, flags?: Map<string, boolean>, dataDir?: string): SweptSession[] {
+export function crashSweep(
+  db: Database.Database,
+  nodeId: string,
+  graceMinutes: number,
+  flags?: Map<string, boolean>,
+  dataDir?: string,
+  captureFilters?: CaptureFilters,
+  captureBudget = newCaptureBudget(),
+): SweptSession[] {
   const cutoff = Date.now() - graceMinutes * 60_000;
   const candidates = db
     .prepare(
@@ -67,6 +75,8 @@ export function crashSweep(db: Database.Database, nodeId: string, graceMinutes: 
             cwd: row.cwd,
             startedAtMs: Date.parse(row.started_at),
             flags,
+            captureFilters,
+            captureBudget,
             // The pools its SessionStart recorded, or _me-only: never a persona guessed from the scope (issue 286).
             assumedPools: sweptSessionPools(db, dataDir, row.session_ref, row.client_id),
           });
@@ -91,6 +101,7 @@ export async function sweepLeftoverTickets(
   graceMinutes: number,
   flags?: Map<string, boolean>,
   configPath = "",
+  captureBudget = newCaptureBudget(),
 ): Promise<string[]> {
   const sessionsDir = join(dataDir, "sessions");
   if (!existsSync(sessionsDir)) return [];
@@ -111,7 +122,7 @@ export async function sweepLeftoverTickets(
     await withLock(path, () => {
       const ticket = readStateFile<SessionEndTicket | SkillSyncTicket>(path);
       if (ticket?.kind === "skill-sync") runSkillSyncTicket(db, configPath);
-      else if (ticket) applySessionEndTicket(db, nodeId, ticket, flags);
+      else if (ticket) applySessionEndTicket(db, nodeId, ticket, flags, loadCaptureFilters(configPath), captureBudget);
       if (existsSync(path)) unlinkSync(path);
     });
     swept.push(file);

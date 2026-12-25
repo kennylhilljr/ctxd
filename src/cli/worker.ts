@@ -17,7 +17,7 @@ import { loadConfig } from "../config/config.js";
 import { resolveFlags } from "../config/flags.js";
 import { openDatabase } from "../store/db.js";
 import { readStateFile, withLock } from "../hooks/stateFile.js";
-import { applySessionEndTicket, type SessionEndTicket } from "../hooks/writeMoments.js";
+import { applySessionEndTicket, loadCaptureFilters, type SessionEndTicket } from "../hooks/writeMoments.js";
 import { runSkillSyncTicket, type SkillSyncTicket } from "../skills/sync.js";
 
 function resolveFlagsOrUndefined(configPath: string): Map<string, boolean> | undefined {
@@ -44,7 +44,7 @@ export async function processTicketFile(ticketPath: string, dataDir: string, con
         runSkillSyncTicket(db, configPath);
       } else {
         const node = db.prepare("SELECT node_id FROM nodes LIMIT 1").get() as { node_id: string } | undefined;
-        if (node) applySessionEndTicket(db, node.node_id, ticket, resolveFlagsOrUndefined(configPath));
+        if (node) applySessionEndTicket(db, node.node_id, ticket, resolveFlagsOrUndefined(configPath), loadCaptureFilters(configPath));
       }
     } finally {
       db.close();

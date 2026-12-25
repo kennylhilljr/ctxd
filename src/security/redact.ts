@@ -7,6 +7,8 @@
  *   3. NFC normalize
  *   4. detect secrets: agent writes are rejected; mechanical hook captures are redacted in place
  *   5. size limits: only mechanical captures are truncated, and only after steps 1 to 4
+ *
+ * Mechanical captures also run the owner's `capture_filters` between steps 4 and 5 (step 4b).
  */
 
 export interface SecretDetector {
@@ -88,4 +90,48 @@ export function sanitizeCapture(text: string, maxChars: number, marker = " (trun
   const clean = redactSecrets(sanitize(text));
   if (clean.length <= maxChars) return clean;
   return clean.slice(0, Math.max(0, maxChars - marker.length)) + marker;
+}
+
+/** One `[[capture_filters]]` entry (TS-15). */
+export interface CaptureFilter {
+  pattern: string;
+  replace: string;
+}
+
+/**
+ * A filter's pattern as a global regular expression. A leading `(?i)`, `(?m)` or `(?s)` group,
+ * which JavaScript does not accept inline, becomes the matching flag. Throws when it does not compile.
+ */
+export function compileCapturePattern(pattern: string): RegExp {
+  const inline = /^\(\?([ims]+)\)/.exec(pattern);
+  return new RegExp(pattern.slice(inline?.[0].length ?? 0), `g${inline?.[1] ?? ""}`);
+}
+
+/** Redact until no detector matches, since a `[REDACTED]` can itself complete a `password=...` match. */
+function redactUntilClean(text: string): string {
+  let out = sanitize(text);
+  for (let pass = 0; pass < 3 && detectSecrets(out).length > 0; pass++) out = redactSecrets(out);
+  return detectSecrets(out).length > 0 ? "[REDACTED]" : out;
+}
+
+/**
+ * Mechanical hook captures, steps 1 to 4b: built-in redaction, then the owner's filters in order,
+ * then redaction again so a replacement cannot produce a secret. Truncate after, never before.
+ */
+export function filterCapture(text: string, filters: readonly CaptureFilter[]): string {
+  const redacted = redactUntilClean(text);
+  return redactUntilClean(filters.reduce((acc, f) => acc.replace(compileCapturePattern(f.pattern), f.replace), redacted));
+}
+
+/**
+ * Step 5 for filtered text. The cut can turn text no detector matched into a complete secret (it can
+ * create the word boundary a detector needs), so the result is checked again.
+ */
+export function truncateCapture(text: string, maxChars: number, marker = ""): string {
+  if (text.length <= maxChars) return text;
+  const cut = (t: string): string => t.slice(0, Math.max(0, maxChars - marker.length)) + marker;
+  const clean = redactUntilClean(cut(text));
+  if (clean.length <= maxChars) return clean;
+  const shorter = cut(clean); // [REDACTED] can be longer than what it replaced
+  return detectSecrets(shorter).length > 0 ? "[REDACTED]" : shorter;
 }

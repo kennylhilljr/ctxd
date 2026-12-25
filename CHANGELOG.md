@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Owner-defined capture filters ([#386](https://github.com/kennylhilljr/ctxd/issues/386))
+
+`[[capture_filters]]` entries (`pattern`, `replace`) in the config file now run, in order, on the text hooks capture mechanically: commit subjects and file lists, checkpoint text and session journal entries. They run after the built-in redaction and before truncation, and redaction runs again afterwards. Text an agent writes is not filtered. A leading `(?i)`, `(?m)` or `(?s)` sets that flag. A pattern that does not compile makes the config invalid and is named by its position; while the config is invalid or unreadable, hooks store no captured text. Filtering has a time limit, and text a slow pattern does not finish in time is left out rather than stored unfiltered.
+
+Requirement: TS-15; design: [LLD: Write path](docs/lld/LLD-write-path-v1.md) 6.1 step 4b and [LLD: Configuration v4](docs/lld/LLD-configuration-v4.md).
+
 ### Session activity renews the holder's claim ([#383](https://github.com/kennylhilljr/ctxd/issues/383))
 
 A tool call in the session that holds a live claim now extends it once less than half the TTL is left (PostToolUse, installed for Bash). Paths, `base_head`, TTL and the since-claim baseline stay, and a renewal never beats a release or take-over made elsewhere. The new `claims.activity_renewal` flag, on by default, switches it off. A peer on an earlier version ignores the extension and records a `lost` sibling on the task.
