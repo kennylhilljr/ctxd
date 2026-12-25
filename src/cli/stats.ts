@@ -1,6 +1,6 @@
 /** `ctxd stats [--since <time>]` (SPEC v6 section 8.5, 13; BS-20): response sizes per tool and client.
- * With `--since`, also the largest responses and the brief sizes against their budgets. Reads only
- * sizes (`tool_metrics`, with client names), never entry content. */
+ * With `--since`, also the largest responses and the brief sizes against their budgets, reading only
+ * `tool_metrics`, so clients appear by id. Neither form reads entry content. */
 import { parseArgs } from "node:util";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -46,16 +46,15 @@ function briefBudgets(sessionStartMaxChars: number): [tool: string, budget: numb
 function printLargestAndBriefs(db: Database.Database, from: string, sessionStartMaxChars: number): void {
   const largest = db
     .prepare(
-      `SELECT m.at, m.tool, c.name AS client, m.chars, m.est_tokens, m.truncated
-       FROM tool_metrics m JOIN clients c ON c.client_id = m.client_id
-       WHERE m.at >= ? ORDER BY m.chars DESC, m.at DESC LIMIT ?`,
+      `SELECT at, tool, client_id AS client, chars, est_tokens, truncated
+       FROM tool_metrics WHERE at >= ? ORDER BY chars DESC, at DESC LIMIT ?`,
     )
     .all(from, LARGEST_LIMIT) as { at: string; tool: string; client: string; chars: number; est_tokens: number; truncated: number }[];
   console.log("\nLargest responses:");
-  console.log("at                        tool                 client                 chars  est_tokens  truncated");
+  console.log("at                        tool                 client_id                    chars  est_tokens  truncated");
   for (const r of largest) {
     console.log(
-      `${r.at.padEnd(25)} ${r.tool.padEnd(20)} ${r.client.padEnd(20)} ${String(r.chars).padStart(7)}  ${String(r.est_tokens).padStart(10)}  ${(r.truncated ? "yes" : "no").padStart(9)}`,
+      `${r.at.padEnd(25)} ${r.tool.padEnd(20)} ${r.client.padEnd(26)} ${String(r.chars).padStart(7)}  ${String(r.est_tokens).padStart(10)}  ${(r.truncated ? "yes" : "no").padStart(9)}`,
     );
   }
 
@@ -71,14 +70,17 @@ function printLargestAndBriefs(db: Database.Database, from: string, sessionStart
 
 export function printStats(db: Database.Database, since?: SinceOptions): number {
   const from = since ? new Date(since.from).toISOString() : "";
+  // The default report names clients; the --since report reads tool_metrics alone.
+  const [client, source] = since
+    ? ["m.client_id", "tool_metrics m"]
+    : ["c.name", "tool_metrics m JOIN clients c ON c.client_id = m.client_id"];
   const rows = db
     .prepare(
-      `SELECT m.tool AS tool, c.name AS client, COUNT(*) AS calls,
+      `SELECT m.tool AS tool, ${client} AS client, COUNT(*) AS calls,
               CAST(ROUND(AVG(m.est_tokens)) AS INTEGER) AS avg_tokens, MAX(m.est_tokens) AS max_tokens,
               SUM(m.truncated) AS truncated
-       FROM tool_metrics m JOIN clients c ON c.client_id = m.client_id
-       WHERE m.at >= ?
-       GROUP BY m.tool, c.name ORDER BY m.tool, c.name`,
+       FROM ${source} WHERE m.at >= ?
+       GROUP BY m.tool, ${client} ORDER BY m.tool, ${client}`,
     )
     .all(from) as StatsRow[];
 
@@ -86,10 +88,11 @@ export function printStats(db: Database.Database, since?: SinceOptions): number 
     console.log(since ? `No tool calls recorded since ${since.label}.` : "No tool calls recorded yet.");
     return 0;
   }
-  console.log("tool                 client               calls  avg_tokens  max_tokens  truncated");
+  const width = since ? 26 : 20; // a client id is 26 characters
+  console.log(`tool                 ${(since ? "client_id" : "client").padEnd(width)} calls  avg_tokens  max_tokens  truncated`);
   for (const r of rows) {
     console.log(
-      `${r.tool.padEnd(20)} ${r.client.padEnd(20)} ${String(r.calls).padStart(5)}  ${String(r.avg_tokens).padStart(10)}  ${String(r.max_tokens).padStart(10)}  ${String(r.truncated).padStart(9)}`,
+      `${r.tool.padEnd(20)} ${r.client.padEnd(width)} ${String(r.calls).padStart(5)}  ${String(r.avg_tokens).padStart(10)}  ${String(r.max_tokens).padStart(10)}  ${String(r.truncated).padStart(9)}`,
     );
   }
   if (since) printLargestAndBriefs(db, from, since.sessionStartMaxChars);

@@ -68,17 +68,19 @@ export function printShow(db: Database.Database, ref: string, asOf?: string, why
   const parsed = parseRef(ref);
   const id = parsed ? parsed.id : ref;
 
-  const row = asOf
+  // An empty time is still a supplied one, for the date parser to reject.
+  const past = asOf !== undefined;
+  const row = past
     ? reconstructAsOf(db, id, new Date(parseWhen(asOf, Date.now(), { field: asOfFlag })).toISOString())
     : (db.prepare("SELECT * FROM entries WHERE entry_id = ?").get(id) as EntryRow | undefined);
-  if (!row) throw new CtxdError("NOT_FOUND", asOf ? `Entry did not exist as of ${asOf}: ${ref}` : `Entry not found: ${ref}`);
+  if (!row) throw new CtxdError("NOT_FOUND", past ? `Entry did not exist as of ${asOf}: ${ref}` : `Entry not found: ${ref}`);
 
   const by = (clientId: string) => (db.prepare("SELECT name FROM clients WHERE client_id = ?").get(clientId) as { name: string } | undefined)?.name ?? clientId;
-  console.log(`${ref} (${row.kind})${asOf ? ` as of ${asOf}` : ""}`);
+  console.log(`${ref} (${row.kind})${past ? ` as of ${asOf}` : ""}`);
   console.log(`  status: ${row.status}  rev: ${row.content_rev}${row.purged_at ? "  PURGED" : ""}`);
   // KM-AC-2: a superseded entry names the end of its replacement chain. Current state only: an
   // --as-of view shows the entry as it was, so present-day replacements are not attached to it.
-  if (!asOf && row.status === "superseded") {
+  if (!past && row.status === "superseded") {
     const replacement = resolveSupersededBy(resolveHumanRequestContext(db), row.entry_id);
     if (replacement) console.log(`  superseded by: ${formatSupersededBy(replacement)}`);
   }
@@ -108,7 +110,7 @@ export function printShow(db: Database.Database, ref: string, asOf?: string, why
 function printWhy(db: Database.Database, id: string, asOf: string | undefined): void {
   const liveRow = db.prepare("SELECT * FROM entries WHERE entry_id = ?").get(id) as EntryRow | undefined;
   if (!liveRow) return; // purged, or never existed at the current id: nothing to explain
-  if (asOf) console.log("  (--why reflects current importance, not the entry's state as of that time)");
+  if (asOf !== undefined) console.log("  (--why reflects current importance, not the entry's state as of that time)");
   console.log(`  ${explainImportance(entryImportanceDetailed(db, liveRow, Date.now()))}`);
 }
 

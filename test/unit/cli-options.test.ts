@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -12,7 +12,7 @@ import { setEntryStatus } from "../../src/store/tidy.js";
 import { purgeEntry } from "../../src/store/purge.js";
 import { run as runShow } from "../../src/cli/show.js";
 import { run as runLs } from "../../src/cli/ls.js";
-import { run as runStats } from "../../src/cli/stats.js";
+import { printStats, run as runStats } from "../../src/cli/stats.js";
 
 let dataDir = "";
 let out: string[] = [];
@@ -84,6 +84,16 @@ describe("ctxd show --at (KM-8)", () => {
       expect(r.code).toBe(1);
       expect(r.errors).toContain(`Invalid ${flag}`);
       expect(r.errors).toContain("ISO date");
+      expect(r.text).toBe("");
+    }
+  });
+
+  it("an empty time is invalid, not absent (KM-8)", () => {
+    const { ref } = withDb((_db, ctx) => write(ctx, "note", "N"));
+    for (const flag of ["--at", "--as-of"]) {
+      const r = cli(runShow, ref, `${flag}=`);
+      expect(r.code).toBe(1);
+      expect(r.errors).toContain(`Invalid ${flag}`);
       expect(r.text).toBe("");
     }
   });
@@ -199,6 +209,16 @@ describe("ctxd stats --since (BS-20)", () => {
     expect(brief("hook:session-start")).toEqual(["hook:session-start", "2", "9600", "9500", "1"]);
     expect(brief("hook:subagent-start")).toEqual(["hook:subagent-start", "1", "2900", "3000", "0"]);
     expect(brief("context_brief")).toEqual(["context_brief", "1", "1200", "28500", "0"]);
+  });
+
+  it("needs only the tool_metrics table, naming clients by id (BS-20)", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE tool_metrics (at TEXT, client_id TEXT, tool TEXT, scope_id TEXT, chars INTEGER, est_tokens INTEGER, truncated INTEGER)");
+    db.prepare("INSERT INTO tool_metrics VALUES (?, ?, 'context_get', NULL, 400, 100, 0)").run(new Date().toISOString(), humanId);
+    out = [];
+    expect(printStats(db, { from: 0, label: "7d", sessionStartMaxChars: 9500 })).toBe(0);
+    db.close();
+    expect(out.filter((l) => l.includes("context_get") && l.includes(humanId))).toHaveLength(2);
   });
 
   it("leaves the default output without the extra sections (BS-20)", () => {
