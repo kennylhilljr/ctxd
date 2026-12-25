@@ -22,6 +22,9 @@ import {
 } from "../tools/support.js";
 import { resolveSupersededBy } from "../tools/get.js";
 import type { RecoveryIntent } from "../hooks/sessions.js";
+import { readCheckpoint } from "../hooks/checkpoint.js";
+import { commitPointerChangedFiles } from "../store/claim.js";
+import { encodeHlc } from "../core/hlc.js";
 import type { RequestContext } from "../server/context.js";
 import { cutToFit, dropSectionsToFit } from "./budget.js";
 
@@ -53,6 +56,8 @@ export interface BriefInput {
     source: string;
     /** When a resumed session was last seen before this start. */
     previousSeenHlc?: string;
+    /** Where the hooks keep session checkpoints; without it only the database is consulted. */
+    dataDir?: string;
   };
 }
 
@@ -101,27 +106,34 @@ export interface BriefSection {
   entryIds: string[];
 }
 
-/** Bump read_stats.briefed once for every entry in the sections actually delivered (SPEC 11.1), even if two sections show it. */
-export function recordBriefed(db: Database.Database, sections: readonly BriefSection[]): void {
-  for (const id of new Set(sections.flatMap((s) => s.entryIds))) bumpBriefed(db, id);
+/** One notice line, with the entries it names by title; an entry shown only as a ref is not among them. */
+export interface BriefNotice {
+  text: string;
+  entryIds: string[];
+}
+
+/** Bump read_stats.briefed once for every entry in the sections and notices actually delivered (SPEC 11.1), even if two of them show it. */
+export function recordBriefed(db: Database.Database, delivered: readonly Pick<BriefSection, "entryIds">[]): void {
+  for (const id of new Set(delivered.flatMap((s) => s.entryIds))) bumpBriefed(db, id);
 }
 
 /**
  * context_brief's output: the SPEC 8.2 shape, with `brief` the body sections joined. Notices plus
  * `brief` stay within the size's character budget (SPEC 11.1, BS-AC-1): whole sections are dropped
- * from the lowest priority upward, and only the sections delivered count as briefed. Notices and
- * open signals are never dropped; if they alone are over, `brief` is cut, marker included.
+ * from the lowest priority upward, and only the sections and notices delivered count as briefed.
+ * Notices are bounded on their own (fitNotices) and open signals are never dropped; if they alone
+ * are over, `brief` is cut, marker included.
  */
 export function assembleBrief(ctx: RequestContext, input: BriefInput): unknown {
   return fitBrief(ctx, input).result;
 }
 
-/** assembleBrief plus whether anything in `brief` was cut, for metering hook briefs (BS-20); its separate `notices` do not count. */
-export function fitBrief(ctx: RequestContext, input: BriefInput): { result: { brief: string } & Record<string, unknown>; truncated: boolean } {
-  const { notices, sections, truncated, noticesTruncated: _, ...header } = assembleBriefParts(ctx, input);
+/** assembleBrief plus whether anything in `brief` was cut, for metering hook briefs (BS-20); its separate `notices` do not count. A caller that delivers only `brief` passes `noticesDelivered` false, so entries named in notices alone are not counted as briefed. */
+export function fitBrief(ctx: RequestContext, input: BriefInput, noticesDelivered = true): { result: { brief: string } & Record<string, unknown>; truncated: boolean } {
+  const { notices, noticeItems, sections, truncated, noticesTruncated: _, ...header } = assembleBriefParts(ctx, input);
   const budget = BASE_CHARS[input.size];
   const kept = dropSectionsToFit(notices, sections, budget);
-  recordBriefed(ctx.db, kept);
+  recordBriefed(ctx.db, noticesDelivered ? [...noticeItems, ...kept] : kept);
   const noticeText = notices.join(" ");
   const room = budget - (noticeText ? noticeText.length + 2 : 0);
   const body = kept.map((s) => s.text).join("\n\n");
@@ -132,14 +144,15 @@ export function fitBrief(ctx: RequestContext, input: BriefInput): { result: { br
 /**
  * The brief with its body still split into prioritized sections, so a caller with a hard
  * character cap (the SessionStart hook, SPEC 11.1) can drop whole sections instead of cutting text.
- * Records nothing: the caller passes the sections it keeps to `recordBriefed`. `truncated` says
+ * Records nothing: the caller passes the sections and `noticeItems` it delivers to `recordBriefed`
+ * (`notices` is the text of `noticeItems`). `truncated` says
  * whether anything in the sections is already shortened or left out, which their text alone does not
  * tell the caller; `noticesTruncated` says the same of the notices, which not every caller injects.
  */
 export function assembleBriefParts(
   ctx: RequestContext,
   input: BriefInput,
-): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; sections: BriefSection[]; truncated: boolean; noticesTruncated: boolean } {
+): { scope: string; as_of: string; node: string; sync: unknown; session: null; notices: string[]; noticeItems: BriefNotice[]; sections: BriefSection[]; truncated: boolean; noticesTruncated: boolean } {
   const { db } = ctx;
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
@@ -182,17 +195,15 @@ export function assembleBriefParts(
 
   // 2. Notices (section 1, the header, is the scope/as_of/node/sync/session fields returned
   // alongside `brief`, per SPEC v6 8.2's context_brief output shape -- not text in the body).
-  const notices: string[] = [];
   const inNotices = new Shortener();
   const claimNotices = buildClaimNotices(ctx, input, named.row.scope_id, workingIds, now, inNotices);
-  notices.push(...claimNotices.interrupted, ...claimNotices.lost);
   // Active claim overlaps (SPEC 11.1 Notices row, CL-10). persistOverlaps writes both directions
   // and never deletes rows, so keep one row per pair and only pairs whose leases are both live.
   // A row can outlive the claim epoch that wrote it (a reclaim with new paths), and HLC order can't
   // tell under replication, so each candidate pair is re-checked against both leases' current paths.
   const overlapRows = db
     .prepare(
-      `SELECT o.policy, la.paths AS paths_a, lb.paths AS paths_b, la.holder AS holder_a, ea.title AS title_a, lb.holder AS holder_b, eb.title AS title_b
+      `SELECT o.policy, o.task_id AS task_a, o.other_task_id AS task_b, la.paths AS paths_a, lb.paths AS paths_b, la.holder AS holder_a, ea.title AS title_a, lb.holder AS holder_b, eb.title AS title_b
        FROM claim_overlaps o
        JOIN leases la ON la.task_id = o.task_id JOIN leases lb ON lb.task_id = o.other_task_id
        JOIN entries ea ON ea.entry_id = o.task_id JOIN entries eb ON eb.entry_id = o.other_task_id
@@ -203,6 +214,8 @@ export function assembleBriefParts(
     )
     .all(...workingIds, ...workingIds) as {
     policy: string;
+    task_a: string;
+    task_b: string;
     paths_a: string | null;
     paths_b: string | null;
     holder_a: string;
@@ -210,38 +223,45 @@ export function assembleBriefParts(
     holder_b: string;
     title_b: string;
   }[];
-  // At most three overlap notices, then a count, so many mutually overlapping claims stay bounded.
+  // At most three overlap notices (fitNotices may show fewer), then a count, so many mutually overlapping claims stay bounded.
   // Every candidate is re-checked (a stale row must not hide a live one); rows exist only between
   // active leases, so this is the same work each claim already does in scanOverlappingLeases.
   const liveOverlaps = overlapRows
     .map((o) => ({ ...o, pairs: currentOverlap(o.paths_a, o.paths_b) }))
     .filter((o) => o.pairs.length > 0);
-  for (const o of liveOverlaps.slice(0, 3)) {
-    notices.push(
-      `Overlapping claims: ${inNotices.clip(clientName(db, o.holder_a))}'s "${inNotices.clip(o.title_a)}" and ${inNotices.clip(clientName(db, o.holder_b))}'s "${inNotices.clip(o.title_b)}" both intend to write ${inNotices.overlapPairs(o.pairs)} (policy ${o.policy}).`,
-    );
-  }
-  if (liveOverlaps.length > 3) {
-    inNotices.cut = true;
-    notices.push(`Overlapping claims: ${liveOverlaps.length - 3} more overlapping pairs not shown.`);
-  }
-  notices.push(...claimNotices.drift, ...claimNotices.superseded);
+  // A micro brief shows one, with each value clipped harder, as its claim lines do.
+  const wide = micro ? 40 : CLIP_CHARS;
+  const overlaps: NoticeGroup = {
+    items: liveOverlaps.slice(0, micro ? 1 : 3).map((o) => ({
+      text: `Overlapping claims: ${inNotices.clip(clientName(db, o.holder_a), wide)}'s "${inNotices.clip(o.title_a, wide)}" and ${inNotices.clip(clientName(db, o.holder_b), wide)}'s "${inNotices.clip(o.title_b, wide)}" both intend to write ${inNotices.overlapPairs(o.pairs, wide)} (policy ${o.policy}).`,
+      entryIds: [o.task_a, o.task_b],
+    })),
+    total: liveOverlaps.length,
+    more: (n) => `Overlapping claims: ${n} more overlapping pairs not shown.`,
+  };
+  const counts: string[] = [];
   const conflictedCount = (
     db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'conflicted'`).get(
       ...workingIds,
     ) as { n: number }
   ).n;
-  if (conflictedCount > 0) notices.push(`${conflictedCount} conflicted entr${conflictedCount === 1 ? "y" : "ies"} need resolution.`);
+  if (conflictedCount > 0) counts.push(`${conflictedCount} conflicted entr${conflictedCount === 1 ? "y" : "ies"} need resolution.`);
   const proposedCount = (
     db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'proposed'`).get(
       ...workingIds,
     ) as { n: number }
   ).n;
-  if (proposedCount > 0) notices.push(`${proposedCount} proposed entr${proposedCount === 1 ? "y" : "ies"} awaiting review.`);
+  if (proposedCount > 0) counts.push(`${proposedCount} proposed entr${proposedCount === 1 ? "y" : "ies"} awaiting review.`);
   // Sync freshness (M3 slice 7): same "no successful sync in 10 minutes" rule the tentative-claim
   // check uses (Spec 7.4, src/sync/freshness.ts), surfaced here as SPEC 11.1's "stale sync warning".
   const freshness = syncFreshness(db);
-  if (freshness.stale) notices.push("No successful sync in over 10 minutes; this brief may be missing recent changes from other machines.");
+  if (freshness.stale) counts.push("No successful sync in over 10 minutes; this brief may be missing recent changes from other machines.");
+  const fixed: NoticeGroup = { items: counts.map((text) => ({ text, entryIds: [] })), total: counts.length };
+  const noticeItems = fitNotices(
+    [claimNotices.interrupted, claimNotices.lost, overlaps, claimNotices.drift, claimNotices.superseded, fixed],
+    cap(base, NOTICES_PCT),
+    inNotices,
+  );
   // RP-7: one fresh peer must not hide a stale one, so name each peer's own last sync.
   const inPeers = new Shortener();
   const peerLine = isFlagOn(ctx.flags, "sync") ? peerSyncLine(peerLastSyncs(db), inPeers) : null;
@@ -530,7 +550,8 @@ export function assembleBriefParts(
     // The hook-driven session value (SPEC 9.3) has no path into RequestContext yet; see the
     // file-level comment above.
     session: null,
-    notices,
+    notices: noticeItems.map((n) => n.text),
+    noticeItems,
     sections,
     truncated,
     noticesTruncated: inNotices.cut,
@@ -577,17 +598,47 @@ function minute(ms: number): string {
   return `${new Date(ms).toISOString().slice(0, 16)}Z`;
 }
 
-interface ClaimNotices {
-  interrupted: string[];
-  lost: string[];
-  drift: string[];
-  superseded: string[];
+/** The notices' share of a brief's budget, so that they can never use all of it (BS-AC-1). */
+const NOTICES_PCT = 60;
+
+/** Notices of one kind, already capped: `total` counts those left out too, which `more` sums up. A kind without `more` is never shortened. */
+interface NoticeGroup {
+  items: BriefNotice[];
+  total: number;
+  more?: (left: number) => string;
 }
 
 /**
- * The notices about claims and sessions (BS-3, CL-7, CL-8, CL-9, CL-13, KM-5), one line each. Only
- * the working set's readable scopes are read, and an entry outside them, or whose title a brief may
- * not show, appears as its ref. A purge removes the lease these start from.
+ * The groups' notices in order, joined text within `maxChars`, summaries of what is left out
+ * included. While they are over, the group showing the most gives up its last one, later groups first.
+ */
+function fitNotices(groups: readonly NoticeGroup[], maxChars: number, shortener: Shortener): BriefNotice[] {
+  const kept = groups.map((g) => ({ ...g, items: [...g.items] }));
+  const render = (): BriefNotice[] =>
+    kept.flatMap((g) => (g.more && g.total > g.items.length ? [...g.items, { text: g.more(g.total - g.items.length), entryIds: [] }] : g.items));
+  let out = render();
+  while (out.reduce((n, { text }) => n + text.length + 1, -1) > maxChars) {
+    const droppable = kept.filter((g) => g.more && g.items.length > 0);
+    if (droppable.length === 0) break;
+    droppable.reduce((a, b) => (b.items.length >= a.items.length ? b : a)).items.pop();
+    out = render();
+  }
+  if (kept.some((g) => g.total > g.items.length)) shortener.cut = true;
+  return out;
+}
+
+interface ClaimNotices {
+  interrupted: NoticeGroup;
+  lost: NoticeGroup;
+  drift: NoticeGroup;
+  superseded: NoticeGroup;
+}
+
+/**
+ * The notices about claims and sessions (BS-3, CL-7, CL-8, CL-9, CL-13, KM-5), one line each. Claims
+ * come only from the working set's readable scopes. An entry is named by title in any scope the
+ * caller can read, and otherwise, or when a brief may not show its title, by its ref. A purge
+ * removes the lease these start from.
  */
 function buildClaimNotices(
   ctx: RequestContext,
@@ -602,10 +653,11 @@ function buildClaimNotices(
   const snapshot = loadAccessSnapshot(db);
   const scopes = loadScopeInfos(db);
   const scopeNames = new Map(scopes.map(({ row }) => [row.scope_id, row.name]));
-  const readable = scopes
-    .filter(({ row, info }) => workingIds.includes(row.scope_id) && atLeast(accessLevel(client, info, snapshot, now, ctx.assumedPools), "read"))
-    .map(({ row }) => row.scope_id);
-  const marks = readable.map(() => "?").join(",");
+  const readable = new Set(
+    scopes.filter(({ info }) => atLeast(accessLevel(client, info, snapshot, now, ctx.assumedPools), "read")).map(({ row }) => row.scope_id),
+  );
+  const claimScopes = workingIds.filter((id) => readable.has(id));
+  const marks = claimScopes.map(() => "?").join(",");
   const since = now - NOTICE_WINDOW_MS;
   const oneLine = (text: string, max = NOTICE_TITLE_CHARS): string => shortener.clip(text.replace(/\s+/g, " ").trim(), max);
   const holderName = (id: string): string => oneLine(clientName(db, id), 40);
@@ -616,69 +668,59 @@ function buildClaimNotices(
      FROM entries e WHERE e.entry_id = ?`,
   );
   type Named = { scope_id: string; title: string; status: string; created_by: string; purged_at: string | null; unsafe: number };
-  const lookup = (id: string): Named | undefined => entryOf.get(id) as Named | undefined;
-  /** The quoted title, or undefined when this caller's brief may not show it. */
-  const title = (e: Named): string | undefined => {
+  /** An entry as a notice names it: its quoted title, noted in `ids`, or its ref when this caller's brief may not show the title. */
+  const label = (id: string, ids: string[], withRef = false): string => {
+    const e = entryOf.get(id) as Named | undefined;
+    if (!e) return id;
+    const ref = formatRef(scopeNames.get(e.scope_id) ?? e.scope_id, id);
     const hidden =
-      !readable.includes(e.scope_id) ||
+      !readable.has(e.scope_id) ||
       e.purged_at !== null ||
       e.unsafe === 1 ||
       ["flagged", "quarantined", "deleted"].includes(e.status) ||
       (e.status === "proposed" && e.created_by !== clientId);
-    return hidden ? undefined : `"${oneLine(e.title)}"`;
-  };
-  const refOf = (id: string, e: Named): string => formatRef(scopeNames.get(e.scope_id) ?? e.scope_id, id);
-  const label = (id: string): string => {
-    const e = lookup(id);
-    return e ? (title(e) ?? refOf(id, e)) : id;
+    if (hidden) return ref;
+    ids.push(id);
+    return withRef ? `"${oneLine(e.title)}" (${ref})` : `"${oneLine(e.title)}"`;
   };
 
   const max = input.size === "micro" ? 1 : 3;
-  const capped = (lines: readonly string[], heading: string): string[] => {
-    if (lines.length <= max) return [...lines];
-    shortener.cut = true;
-    return [...lines.slice(0, max), `${heading}: ${lines.length - max} more not shown.`];
-  };
-  const out: ClaimNotices = { interrupted: [], lost: [], drift: [], superseded: [] };
-  if (readable.length === 0) return out;
+  /** The first `max` rows as notices; `text` names entries through `label`, passing on the ids it is given. */
+  const group = <T>(rows: readonly T[], heading: string, text: (row: T, ids: string[]) => string): NoticeGroup => ({
+    items: rows.slice(0, max).map((row) => {
+      const entryIds: string[] = [];
+      return { text: text(row, entryIds), entryIds };
+    }),
+    total: rows.length,
+    more: (n) => `${heading}: ${n} more not shown.`,
+  });
 
   const work = interruptedWork(db, clientId, sessionScopeId, input.session, since);
-  if (work) {
-    const task = work.taskId ? label(work.taskId) : `"${oneLine(work.phase)}"`;
-    out.interrupted.push(
-      `Interrupted work: your previous session was working on ${task} (last seen ${minute(work.lastSeenMs)}). Check recent commits and the working tree before redoing anything; do not repeat side effects.`,
-    );
-  }
+  const interrupted = group(work ? [work] : [], "Interrupted work", (w, ids) => {
+    const on = w.taskId ? label(w.taskId, ids) : w.phase ? `"${oneLine(w.phase)}"` : `${w.files} uncommitted file${w.files === 1 ? "" : "s"}`;
+    return `Interrupted work: your previous session was working on ${on} (last seen ${minute(w.lastSeenMs)}). Check recent commits and the working tree before redoing anything; do not repeat side effects.`;
+  });
+  delete interrupted.more; // one line at most, and the brief opens with it: never dropped
 
-  // Both start from leases another client now holds: holding the task again resolves the notice.
-  const lost = db
+  // Tasks another client now holds, with a claim event received in the window: one that won or took over is among those.
+  const contested = db
     .prepare(
-      `SELECT l.task_id, l.holder, MAX(e.received_at, COALESCE((SELECT MIN(w.received_at) FROM events w
-           WHERE w.entry_id = l.task_id AND w.part = 'claim' AND w.op = 'claim' AND w.client_id = l.holder), '')) AS at
-       FROM leases l JOIN entry_siblings s ON s.entry_id = l.task_id AND s.part = 'claim' AND s.reason = 'lost'
-       JOIN events e ON e.event_id = s.event_id
-       WHERE l.scope_id IN (${marks}) AND l.holder != ? AND e.client_id = ?`,
+      `SELECT l.task_id, l.claim_event FROM leases l WHERE l.scope_id IN (${marks}) AND l.holder != ?
+         AND EXISTS (SELECT 1 FROM events e WHERE e.entry_id = l.task_id AND e.part = 'claim' AND e.op = 'claim' AND e.client_id = ?)
+         AND EXISTS (SELECT 1 FROM events e WHERE e.entry_id = l.task_id AND e.part = 'claim' AND e.op = 'claim' AND e.received_at >= ?)`,
     )
-    .all(...readable, clientId, clientId) as { task_id: string; holder: string; at: string }[];
-  // The takeover is read from its event: the new holder's next renewal clears it from the lease.
-  const takenOver = db
-    .prepare(
-      `SELECT l.task_id, e.client_id AS holder, e.received_at AS at FROM leases l JOIN events e ON e.entry_id = l.task_id
-       WHERE l.scope_id IN (${marks}) AND l.holder != ? AND e.part = 'claim' AND e.op = 'claim' AND e.materialized = 1
-         AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.taken_over_from') END = ?
-         AND NOT EXISTS (SELECT 1 FROM entry_siblings s WHERE s.entry_id = e.entry_id AND s.part = 'claim' AND s.event_id = e.event_id)`,
-    )
-    .all(...readable, clientId, clientId) as { task_id: string; holder: string; at: string }[];
-  const gone = new Map<string, { at: number; line: string }>();
-  const addGone = (taskId: string, at: string, line: () => string): void => {
-    const atMs = Date.parse(at);
-    if (atMs >= since && atMs >= (gone.get(taskId)?.at ?? 0)) gone.set(taskId, { at: atMs, line: line() });
-  };
-  for (const r of lost) addGone(r.task_id, r.at, () => `Your claim on ${label(r.task_id)} was lost to an earlier claim by ${holderName(r.holder)}.`);
-  for (const r of takenOver) {
-    addGone(r.task_id, r.at, () => `Your claim on ${label(r.task_id)} was taken over by ${holderName(r.holder)} at ${minute(Date.parse(r.at))}.`);
-  }
-  out.lost = capped([...gone.values()].sort((a, b) => b.at - a.at).map((g) => g.line), "Lost or taken-over claims");
+    .all(...claimScopes, clientId, clientId, new Date(since).toISOString()) as { task_id: string; claim_event: string }[];
+  const gone = contested
+    .flatMap((l) => {
+      const loss = lostClaim(db, l.task_id, l.claim_event, clientId);
+      return loss && loss.atMs >= since ? [{ ...loss, taskId: l.task_id }] : [];
+    })
+    .sort((a, b) => b.atMs - a.atMs);
+  const lost = group(gone, "Lost or taken-over claims", (g, ids) =>
+    g.takenOver
+      ? `Your claim on ${label(g.taskId, ids)} was taken over by ${holderName(g.by)} at ${minute(g.atMs)}.`
+      : `Your claim on ${label(g.taskId, ids)} was lost to an earlier claim by ${holderName(g.by)}.`,
+  );
 
   const drifted = db
     .prepare(
@@ -686,15 +728,12 @@ function buildClaimNotices(
        WHERE scope_id IN (${marks}) AND state = 'released' AND drift IS NOT NULL AND drift != '[]' AND released_at >= ?
        ORDER BY released_at DESC`,
     )
-    .all(...readable, new Date(since).toISOString()) as { task_id: string; holder: string; drift: string; released_at: string }[];
-  out.drift = capped(
-    drifted.map((r) => {
-      const files = JSON.parse(r.drift) as string[];
-      const named = shortener.firstThree(files.map((p) => oneLine(p, 40)));
-      return `Drift: ${holderName(r.holder)} changed ${files.length} file${files.length === 1 ? "" : "s"} outside the declared paths on ${label(r.task_id)}: ${named} (released ${minute(Date.parse(r.released_at))}).`;
-    }),
-    "Releases with drift",
-  );
+    .all(...claimScopes, new Date(since).toISOString()) as { task_id: string; holder: string; drift: string; released_at: string }[];
+  const drift = group(drifted, "Releases with drift", (r, ids) => {
+    const files = JSON.parse(r.drift) as string[];
+    const named = shortener.firstThree(files.slice(0, 4).map((p, i) => (i < 3 ? oneLine(p, 40) : p)));
+    return `Drift: ${holderName(r.holder)} changed ${files.length} file${files.length === 1 ? "" : "s"} outside the declared paths on ${label(r.task_id, ids)}: ${named} (released ${minute(Date.parse(r.released_at))}).`;
+  });
 
   const links = db
     .prepare(
@@ -703,31 +742,76 @@ function buildClaimNotices(
        WHERE l.scope_id IN (${marks}) AND l.holder = ? AND l.state = 'active' AND l.suspended_at IS NULL
        ORDER BY l.claim_hlc DESC, r.target`,
     )
-    .all(...readable, clientId) as { task_id: string; target: string }[];
-  const replaced: string[] = [];
-  for (const link of links) {
-    const id = parseRef(link.target)?.id;
-    const target = id ? lookup(id) : undefined;
-    if (!id || target?.status !== "superseded") continue;
-    const next = resolveSupersededBy(ctx, id);
-    let by = "";
-    if (next !== null && typeof next !== "string") by = ` by ${next.ref}`;
-    else if (next !== null) {
-      const entry = lookup(parseRef(next)!.id);
-      const name = entry && title(entry);
-      by = name ? ` by ${name} (${next})` : ` by ${next}`;
+    .all(...claimScopes, clientId) as { task_id: string; target: string }[];
+  const replaced = links.flatMap((link) => {
+    const targetId = parseRef(link.target)?.id;
+    const target = targetId ? (entryOf.get(targetId) as Named | undefined) : undefined;
+    return targetId && target?.status === "superseded" ? [{ taskId: link.task_id, targetId }] : [];
+  });
+  const superseded = group(replaced, "Superseded decisions", (r, ids) => {
+    const next = resolveSupersededBy(ctx, r.targetId);
+    const by = next === null ? "" : ` by ${typeof next === "string" ? label(parseRef(next)!.id, ids, true) : next.ref}`;
+    return `Your claimed task ${label(r.taskId, ids)} implements ${label(r.targetId, ids)}, which was superseded${by}.`;
+  });
+  return { interrupted, lost, drift, superseded };
+}
+
+/**
+ * How `clientId` last lost its claim on a task whose current claim is `headEvent`, or null when it
+ * did not, or has claimed the task successfully since. Follows the claim lineage (LLD claims 7.5.7)
+ * rather than the lease row, which a renewal, release or later claim overwrites: the one who won or
+ * took over is the client of that very claim, whoever holds the task now. `atMs` is when this node
+ * had both claims, so a loss found at sync counts from the sync.
+ */
+function lostClaim(db: Database.Database, taskId: string, headEvent: string, clientId: string): { by: string; atMs: number; takenOver: boolean } | null {
+  const claims = db
+    .prepare(
+      `SELECT event_id, hlc, client_id, parent_revs, received_at,
+         CASE WHEN json_valid(payload) THEN json_extract(payload, '$.taken_over_from') END AS taken_from
+       FROM events WHERE entry_id = ? AND part = 'claim' AND op = 'claim'`,
+    )
+    .all(taskId) as { event_id: string; hlc: string; client_id: string; parent_revs: string; received_at: string; taken_from: string | null }[];
+  type Claim = (typeof claims)[number];
+  const byHlc = new Map(claims.map((c) => [c.hlc, c]));
+  const byEvent = new Map(claims.map((c) => [c.event_id, c]));
+  /** A claim and those it continues, newest first. */
+  const lineageOf = (eventId: string): Claim[] => {
+    const out = new Set<Claim>();
+    let claim = byEvent.get(eventId);
+    while (claim && !out.has(claim)) {
+      out.add(claim);
+      const parents = JSON.parse(claim.parent_revs) as string[];
+      claim = parents.length === 1 ? byHlc.get(parents[0]!) : undefined;
     }
-    replaced.push(`Your claimed task ${label(link.task_id)} implements ${title(target) ?? refOf(id, target)}, which was superseded${by}.`);
+    return [...out];
+  };
+  const lineage = lineageOf(headEvent);
+  // The client's own latest claim on the lineage settles everything before it.
+  const own = lineage.findIndex((c) => c.client_id === clientId);
+  const unsettled = own === -1 ? lineage : lineage.slice(0, own);
+
+  const losses: { by: string; atMs: number; takenOver: boolean }[] = [];
+  const taker = unsettled.find((c) => c.taken_from === clientId);
+  if (taker) losses.push({ by: taker.client_id, atMs: Date.parse(taker.received_at), takenOver: true });
+  const siblings = db.prepare("SELECT event_id FROM entry_siblings WHERE entry_id = ? AND part = 'claim' AND reason = 'lost'").all(taskId) as { event_id: string }[];
+  for (const { event_id } of siblings) {
+    const mine = byEvent.get(event_id);
+    if (mine?.client_id !== clientId) continue;
+    // The winner continues the claim both branches share, or starts the lineage when they share none.
+    const shared = lineageOf(event_id).find((c) => lineage.includes(c));
+    const winner = lineage[(shared ? lineage.indexOf(shared) : lineage.length) - 1];
+    if (!winner || !unsettled.includes(winner)) continue;
+    losses.push({ by: winner.client_id, atMs: Math.max(Date.parse(mine.received_at), Date.parse(winner.received_at)), takenOver: false });
   }
-  out.superseded = capped(replaced, "Superseded decisions");
-  return out;
+  return losses.sort((a, b) => b.atMs - a.atMs)[0] ?? null;
 }
 
 /**
  * The unfinished work of the session a SessionStart continues (LLD briefs-search 11.1): on resume or
  * compact this session, on startup the client's previous session in the scope when it never ended
- * itself. Unfinished means a recorded phase or a claim still held; a recorded task that is no longer
- * held, or is finished with, is resolved.
+ * itself. Unfinished means a recorded phase, a claim still held, or a last checkpoint with
+ * uncommitted files. A recorded task that is no longer held, or is finished with, is resolved, and
+ * so is the phase, which is a copy of its title; a checkpoint is resolved once its files are committed.
  */
 function interruptedWork(
   db: Database.Database,
@@ -735,7 +819,7 @@ function interruptedWork(
   scopeId: string,
   session: BriefInput["session"],
   since: number,
-): { taskId?: string; phase: string; lastSeenMs: number } | null {
+): { taskId?: string; phase?: string; files?: number; lastSeenMs: number } | null {
   if (!session || !["startup", "resume", "compact"].includes(session.source)) return null;
   const startup = session.source === "startup";
   const row = db
@@ -766,7 +850,23 @@ function interruptedWork(
        ORDER BY l.task_id = ? DESC, l.claim_hlc DESC LIMIT 1`,
     )
     .get(clientId, scopeId, recovery?.task_id ?? null, row.session_ref, recovery?.task_id ?? null) as { task_id: string } | undefined;
-  return claim ? { taskId: claim.task_id, phase: "", lastSeenMs } : null;
+  if (claim) return { taskId: claim.task_id, lastSeenMs };
+
+  // Only the number of files is shown: the checkpoint's reply excerpt is transcript content.
+  const checkpoint = session.dataDir ? readCheckpoint(session.dataDir, row.session_ref) : undefined;
+  if (!checkpoint || checkpoint.head === null || checkpoint.changedFiles.length === 0) return null;
+  const checkpointMs = Date.parse(checkpoint.at);
+  if (checkpointMs < since) return null;
+  if (recovery?.task_id) {
+    // The recorded task was let go after the checkpoint, so that settles what the checkpoint saw.
+    const lease = db.prepare("SELECT released_at, claim_hlc FROM leases WHERE task_id = ?").get(recovery.task_id) as { released_at: string | null; claim_hlc: string } | undefined;
+    if (lease && (lease.released_at ? Date.parse(lease.released_at) : hlcToMs(lease.claim_hlc)) >= checkpointMs) return null;
+  }
+  const committed = new Set(
+    commitPointerChangedFiles(db, { scope_id: scopeId, holder: clientId, claim_hlc: encodeHlc({ physical: checkpointMs, counter: 0, node: "0".repeat(26) }) }),
+  );
+  const files = checkpoint.changedFiles.filter((f) => !committed.has(f)).length;
+  return files > 0 ? { files, lastSeenMs } : null;
 }
 
 /** Shortens the values inside a brief's lines and remembers whether it left anything out, for BS-20's truncated flag. */
@@ -796,8 +896,8 @@ class Shortener {
   }
 
   /** Overlapping pattern pairs as "mine vs theirs", at most three. */
-  overlapPairs(pairs: readonly OverlapPair[]): string {
-    return this.firstThree(pairs.map((p) => `${this.clip(p.mine)} vs ${this.clip(p.theirs)}`));
+  overlapPairs(pairs: readonly OverlapPair[], max = CLIP_CHARS): string {
+    return this.firstThree(pairs.map((p) => `${this.clip(p.mine, max)} vs ${this.clip(p.theirs, max)}`));
   }
 }
 

@@ -405,7 +405,7 @@ function buildClaimStale(db: Database.Database, nodeId: string, scope: { name: s
 }
 
 /** Files from journaled commit pointers (W4) by the holder in this scope since the claim, deduped. */
-function commitPointerChangedFiles(db: Database.Database, lease: LeaseRow): string[] {
+export function commitPointerChangedFiles(db: Database.Database, lease: Pick<LeaseRow, "scope_id" | "holder" | "claim_hlc">): string[] {
   const rows = db
     .prepare(
       `SELECT e.body AS body FROM relations r JOIN entries e ON e.entry_id = r.entry_id

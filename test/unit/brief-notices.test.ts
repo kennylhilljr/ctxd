@@ -1,6 +1,6 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { HlcClock, encodeHlc } from "../../src/core/hlc.js";
@@ -10,9 +10,10 @@ import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { handleClaim } from "../../src/store/claim.js";
 import { purgeEntry } from "../../src/store/purge.js";
 import { applyReplicatedEvent } from "../../src/store/materialize.js";
+import { checkpointPath } from "../../src/hooks/checkpoint.js";
 import { recordRecovery, upsertSession } from "../../src/hooks/sessions.js";
 import { assembleBrief, BASE_CHARS, type BriefInput } from "../../src/brief/assemble.js";
-import { sessionStartBrief } from "../../src/hooks/readMoments.js";
+import { sessionStartBrief, subagentStartBrief } from "../../src/hooks/readMoments.js";
 import type { HookContext } from "../../src/cli/hook.js";
 import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
 import { formatRef } from "../../src/model/refs.js";
@@ -126,6 +127,24 @@ function interrupted(f: Fixture, title = "Sync apply"): string {
   return taskId;
 }
 
+function hookCtx(f: Fixture, overrides: Partial<HookContext> = {}): HookContext {
+  return {
+    db: f.db,
+    nodeId: f.nodeId,
+    clientId: f.agentId,
+    clientName: "claude-code",
+    adapter: CLAUDE_CODE_ADAPTER,
+    event: "session-start",
+    sessionRef: "claude-code:s2",
+    scope: "notes",
+    scopeNotice: null,
+    input: { source: "startup" },
+    dataDir: "",
+    config: undefined,
+    ...overrides,
+  };
+}
+
 const startup = { ref: "claude-code:s2", source: "startup" };
 const INTERRUPTED = "Interrupted work: ";
 
@@ -169,21 +188,71 @@ describe("interrupted-work notice (BS-2, BS-3, HK-13)", () => {
   it("is what the SessionStart hook's brief opens with", () => {
     const f = setup();
     interrupted(f);
-    const ctx: HookContext = {
-      db: f.db,
-      nodeId: f.nodeId,
-      clientId: f.agentId,
-      clientName: "claude-code",
-      adapter: CLAUDE_CODE_ADAPTER,
-      event: "session-start",
-      sessionRef: "claude-code:s2",
+    expect(sessionStartBrief(hookCtx(f))?.text.startsWith(INTERRUPTED)).toBe(true);
+  });
+});
+
+describe("interrupted-work notice from the last checkpoint (BS-3, HK-13)", () => {
+  /** Session s1 stops without a claim, leaving a checkpoint with these uncommitted files. */
+  function checkpointed(f: Fixture, changedFiles: string[], at = now()): string {
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-notices-data-"));
+    hookSession(f, "claude-code:s1", "session-start", true);
+    hookSession(f, "claude-code:s1", "stop");
+    saveCheckpoint(dataDir, changedFiles, at);
+    return dataDir;
+  }
+
+  function saveCheckpoint(dataDir: string, changedFiles: string[], at: string): void {
+    const path = checkpointPath(dataDir, "claude-code:s1");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ at, branch: "main", head: "abc", changedFiles, lastAssistantMessageExcerpt: "private reply" }));
+  }
+
+  function commit(f: Fixture, files: string[]): void {
+    writeEntry(writeCtx(f, f.agentId), {
       scope: "notes",
-      scopeNotice: null,
-      input: { source: "startup" },
-      dataDir: "",
-      config: undefined,
-    };
-    expect(sessionStartBrief(ctx)?.text.startsWith(INTERRUPTED)).toBe(true);
+      kind: "journal",
+      significance: "routine",
+      title: "Commit",
+      body: files.join("\n"),
+      links: [{ type: "points_to", ref: "commit:abc1234" }],
+      request_id: newId(),
+    } as never);
+  }
+
+  it("reports uncommitted files with no recovery value and no claim, without their names or the reply", () => {
+    const f = setup();
+    const dataDir = checkpointed(f, ["src/a.ts", "src/b.ts"]);
+    const [notice] = notices(f, f.agentId, { session: { ...startup, dataDir } });
+    expect(notice).toMatch(/^Interrupted work: your previous session was working on 2 uncommitted files \(last seen /);
+    expect(notice).not.toMatch(/src\/|private reply/);
+    expect(sessionStartBrief(hookCtx(f, { dataDir }))?.text).toContain("2 uncommitted files");
+  });
+
+  it("is resolved by a clean tree, by commits of every file since, and after 7 days", () => {
+    const shown = (f: Fixture, dataDir: string): string[] => starting(notices(f, f.agentId, { session: { ...startup, dataDir } }), INTERRUPTED);
+    const clean = setup();
+    expect(shown(clean, checkpointed(clean, []))).toEqual([]);
+    const old = setup();
+    expect(shown(old, checkpointed(old, ["src/a.ts"], ago(8)))).toEqual([]);
+    const f = setup();
+    const dataDir = checkpointed(f, ["src/a.ts", "src/b.ts"], new Date(Date.now() - 1000).toISOString());
+    commit(f, ["src/a.ts"]);
+    expect(shown(f, dataDir)[0]).toContain("1 uncommitted file (");
+    commit(f, ["src/b.ts"]);
+    expect(shown(f, dataDir)).toEqual([]);
+  });
+
+  it("is resolved by releasing the recorded task, until a later checkpoint finds new work", () => {
+    const f = setup();
+    const taskId = interrupted(f);
+    const dataDir = mkdtempSync(join(tmpdir(), "ctxd-notices-data-"));
+    saveCheckpoint(dataDir, ["src/a.ts"], new Date(Date.now() - 1000).toISOString());
+    release(f, f.agentId, taskId, []);
+    const shown = (): string[] => starting(notices(f, f.agentId, { session: { ...startup, dataDir } }), INTERRUPTED);
+    expect(shown()).toEqual([]); // nor is the released task's title, kept as the phase, shown
+    saveCheckpoint(dataDir, ["src/a.ts"], new Date(Date.now() + 1000).toISOString());
+    expect(shown()).toHaveLength(1);
   });
 });
 
@@ -268,6 +337,40 @@ describe("lost and taken-over claim notices (BS-2, CL-8, CL-9)", () => {
     expect(starting(notices(f, f.agentId), YOURS)).toEqual([]);
   });
 
+  it("does not bring a resolved takeover back when a third client claims the task later", () => {
+    const f = setup();
+    const taskId = takenOver(f);
+    release(f, f.otherId, taskId, []);
+    claim(f, f.agentId, { task_id: taskId });
+    release(f, f.agentId, taskId, []);
+    claim(f, f.humanId, { task_id: taskId });
+    expect(starting(notices(f, f.agentId), YOURS)).toEqual([]);
+  });
+
+  it("does not bring a resolved loss back, or blame a later holder for it", () => {
+    const f = setup();
+    const taskId = claim(f, f.agentId, { title: "Migrate index" });
+    syncEarlierClaim(f, taskId);
+    release(f, f.otherId, taskId, []);
+    claim(f, f.humanId, { task_id: taskId });
+    const lost = 'Your claim on "Migrate index" was lost to an earlier claim by codex.';
+    expect(starting(notices(f, f.agentId), YOURS)).toEqual([lost]);
+    release(f, f.humanId, taskId, []);
+    claim(f, f.agentId, { task_id: taskId });
+    release(f, f.agentId, taskId, []);
+    claim(f, f.humanId, { task_id: taskId });
+    expect(starting(notices(f, f.agentId), YOURS)).toEqual([]);
+  });
+
+  it("dates a loss from the winning claim, not from its renewals", () => {
+    const f = setup();
+    const taskId = claim(f, f.agentId, { title: "Migrate index" });
+    syncEarlierClaim(f, taskId);
+    f.db.prepare("UPDATE events SET received_at = ?").run(ago(8));
+    claim(f, f.otherId, { task_id: taskId });
+    expect(starting(notices(f, f.agentId), YOURS)).toEqual([]);
+  });
+
   it("tells the loser of a race that an earlier claim won", () => {
     const f = setup();
     const taskId = claim(f, f.agentId, { title: "Migrate index" });
@@ -307,6 +410,19 @@ describe("superseded-decision notice (BS-2, CL-13, KM-5)", () => {
     const found = notices(f, f.agentId);
     expect(starting(found, CLAIMED)).toEqual([`Your claimed task "Build cache" implements ${old}, which was superseded by ${next.ref}.`]);
     expect(found.join(" ")).not.toMatch(/flat files|database/);
+  });
+
+  it("names decisions in another scope the caller can read", () => {
+    const f = setup();
+    f.db.prepare("INSERT INTO client_grants (client_id, scope_id, level, expires_at, granted_by) VALUES (?, ?, 'read', ?, 'human')").run(
+      f.agentId,
+      f.hiddenId,
+      new Date(Date.now() + DAY_MS).toISOString(),
+    );
+    const { next } = superseded(f, "project-b");
+    expect(starting(notices(f, f.agentId), CLAIMED)).toEqual([
+      `Your claimed task "Build cache" implements "Use flat files", which was superseded by "Use a database" (${next.ref}).`,
+    ]);
   });
 
   it("never names a purged entry by title", () => {
@@ -364,5 +480,70 @@ describe("notices and the brief's budget (BS-2, BS-AC-1)", () => {
       }
       expect([...out.notices, out.brief].join("  ").length).toBeLessThanOrEqual(BASE_CHARS[size]);
     }
+  });
+
+  it("stays within the budget with maximum-width overlaps and every other kind", () => {
+    const f = setup();
+    const wide = (word: string): string => `${word} ${"very long title ".repeat(12)}`;
+    f.db.prepare("UPDATE clients SET name = name || ? WHERE vendor != 'human'").run("x".repeat(80));
+    interrupted(f, wide("Interrupted"));
+    const paths = Array.from({ length: 5 }, (_, i) => `src/${"p".repeat(200)}${i}/*.ts`);
+    for (let i = 0; i < 4; i++) claim(f, i % 2 ? f.agentId : f.otherId, { title: wide(`Overlap ${i}`), paths });
+    for (let i = 0; i < 5; i++) {
+      const drifted = claim(f, f.agentId, { title: wide(`Drift ${i}`), paths: ["docs/**"] });
+      release(f, f.agentId, drifted, [1, 2, 3, 4].map((n) => `lib/${"d".repeat(100)}${n}.ts`));
+      syncEarlierClaim(f, claim(f, f.agentId, { title: wide(`Lost ${i}`) }));
+      superseded(f, i % 2 ? "notes" : "project-b", wide(`Superseded ${i}`));
+    }
+    for (const size of ["micro", "normal", "full"] as const) {
+      const out = assembleBrief(request(f, f.agentId), { scope: "notes", size, session: startup } as BriefInput) as { brief: string; notices: string[] };
+      const text = out.notices.join(" ");
+      expect(text.length).toBeLessThanOrEqual(BASE_CHARS[size] * 0.6);
+      expect(`${text}\n\n${out.brief}`.length).toBeLessThanOrEqual(BASE_CHARS[size]);
+      expect(out.brief).not.toBe("");
+      expect(out.notices[0]).toContain(INTERRUPTED);
+      // Shown or summed up, all six overlapping pairs and all five of each other kind are accounted for.
+      for (const [prefix, more, total] of [
+        ["Overlapping claims: ", /^Overlapping claims: (\d+) more/, 6],
+        ["Drift: ", /^Releases with drift: (\d+) more/, 5],
+        [YOURS, /^Lost or taken-over claims: (\d+) more/, 5],
+        [CLAIMED, /^Superseded decisions: (\d+) more/, 5],
+      ] as const) {
+        const left = out.notices.flatMap((n) => more.exec(n)?.[1] ?? []).map(Number);
+        const shown = starting(out.notices, prefix).filter((n) => !more.test(n));
+        expect(shown.length + (left[0] ?? 0)).toBe(total);
+      }
+    }
+  });
+});
+
+describe("entries named in notices count as briefed (SPEC 11.1, HK-20)", () => {
+  const briefed = (f: Fixture, ref: string): number =>
+    (f.db.prepare("SELECT briefed FROM read_stats WHERE entry_id = ?").get(ref.slice(-26)) as { briefed: number } | undefined)?.briefed ?? 0;
+
+  it("counts decisions only a notice names, once per brief, and passes them to the sources card", () => {
+    const f = setup();
+    const { old, next } = superseded(f, "notes");
+    assembleBrief(request(f, f.agentId), { scope: "notes", size: "micro" });
+    expect([briefed(f, old), briefed(f, next.ref)]).toEqual([1, 1]);
+    const ids: string[] = [];
+    sessionStartBrief(hookCtx(f, { input: { source: "clear" } }), ids);
+    expect(ids).toEqual(expect.arrayContaining([old.slice(-26), next.id]));
+    expect([briefed(f, old), briefed(f, next.ref)]).toEqual([2, 2]);
+  });
+
+  it("does not count opaque targets, notices left out by the cap, or notices not delivered", () => {
+    const f = setup();
+    const hidden = superseded(f, "project-b", "Hidden decision's task");
+    assembleBrief(request(f, f.agentId), { scope: "notes", size: "micro" });
+    expect([briefed(f, hidden.old), briefed(f, hidden.next.ref)]).toEqual([0, 0]);
+
+    const older = superseded(f, "notes", "Older");
+    const newer = superseded(f, "notes", "Newer");
+    subagentStartBrief(hookCtx(f, { event: "subagent-start" })); // injects the body only
+    sessionStartBrief(hookCtx(f, { input: { source: "clear" }, config: { hooks: { session_start_max_chars: 20 } } as never }));
+    expect(briefed(f, newer.old)).toBe(0);
+    assembleBrief(request(f, f.agentId), { scope: "notes", size: "micro" });
+    expect([briefed(f, newer.old), briefed(f, older.old)]).toEqual([1, 0]);
   });
 });

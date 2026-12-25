@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### Briefs announce interrupted work, drift, lost claims and superseded decisions ([#385](https://github.com/kennylhilljr/ctxd/issues/385))
 
-The brief's notices now say when the previous session's work was left unfinished (SessionStart only), when a recent release changed files outside its declared paths, when your claim was lost to an earlier one or taken over (shown to you only), and when a decision your claimed task implements was superseded. Each notice is one line and each kind is capped, at one in a `micro` brief and three otherwise. Interrupted-work, drift and lost-claim notices stop after 7 days if nothing resolves them sooner. Notices now come in the order of LLD briefs-search 11.1.
+The brief's notices now say when the previous session's work was left unfinished, going by its claim or by uncommitted files in its last checkpoint (SessionStart only), when a recent release changed files outside its declared paths, when your claim was lost to an earlier one or taken over (shown to you only), and when a decision your claimed task implements was superseded. Each notice is one line and each kind is capped, at one in a `micro` brief (overlaps now included) and three otherwise, and all notices together use at most 60% of the brief's budget. Entries a notice names by title count as briefed and reach the sources-used card. Interrupted-work, drift and lost-claim notices stop after 7 days if nothing resolves them sooner. Notices now come in the order of LLD briefs-search 11.1.
 
 ### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
 
