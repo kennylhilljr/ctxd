@@ -82,17 +82,38 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+/** Variables that point Git at a repository, or change how it reads one, whatever the working directory. */
+const GIT_REPO_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+];
+
+/** Every fixture Git call goes through here, so it can only reach the repo at `cwd`. Identity and config variables stay. */
+function gitWithInput(cwd: string, input: string, ...args: string[]): string {
+  const env = { ...process.env };
+  for (const name of GIT_REPO_VARS) delete env[name];
+  return execFileSync("git", args, { cwd, env, input, encoding: "utf8" }).trim();
 }
+
+const git = (cwd: string, ...args: string[]): string => gitWithInput(cwd, "", ...args);
 
 /**
  * Commits on the fixture repo's own HEAD with empty author and committer fields: a real parent chain
  * that names nobody and reads no configured identity, on any machine and from any checkout depth.
  */
 function advanceHead(repo: string, parent?: string): void {
-  const object = (type: string, content: string): string =>
-    execFileSync("git", ["hash-object", "-t", type, "-w", "--stdin"], { cwd: repo, input: content, encoding: "utf8" }).trim();
+  const object = (type: string, content: string): string => gitWithInput(repo, content, "hash-object", "-t", type, "-w", "--stdin");
   const lines = [`tree ${object("tree", "")}`, ...(parent ? [`parent ${parent}`] : []), "author  <> 0 +0000", "committer  <> 0 +0000", "", "fixture commit", ""];
   git(repo, "update-ref", "HEAD", object("commit", lines.join("\n")));
 }
@@ -841,6 +862,8 @@ function endSession(w: World, sessionRef: string): void {
 beforeEach(() => {
   // An ambient CTXD_FEATURE_* or CTXD_BYPASS would override the config file under test.
   for (const def of FLAG_REGISTRY) vi.stubEnv(`CTXD_FEATURE_${def.name.toUpperCase().replace(/\./g, "_")}`, "");
+  // The hooks under test run Git too, in this process and in the CLI they are spawned through.
+  for (const name of GIT_REPO_VARS) vi.stubEnv(name, undefined);
   vi.stubEnv("CTXD_BYPASS", "");
   vi.stubEnv("CLAUDE_PROJECT_DIR", "");
   vi.stubEnv("CTXD_POOL", "");
@@ -857,6 +880,31 @@ afterEach(async () => {
 });
 
 describe("FF-8, NFR-11: every feature flag has an off and on-again case", () => {
+  it("FF-8, NFR-11: the fixture repo ignores an inherited Git environment that points at another repo", async () => {
+    const other = tempDir("other");
+    git(other, "init", "-q");
+    advanceHead(other);
+    // Fixture commits are deterministic and a world makes at most two, so a third shows a stray write.
+    advanceHead(other, headOf(other));
+    advanceHead(other, headOf(other));
+    const head = headOf(other);
+    const files = filesIn(other).sort();
+    const gitDir = join(other, ".git");
+    vi.stubEnv("GIT_DIR", gitDir);
+    vi.stubEnv("GIT_WORK_TREE", other);
+    vi.stubEnv("GIT_COMMON_DIR", gitDir);
+    vi.stubEnv("GIT_INDEX_FILE", join(gitDir, "index"));
+    vi.stubEnv("GIT_OBJECT_DIRECTORY", join(gitDir, "objects"));
+
+    const w = await makeWorld();
+    cleanups.push(() => void w.db.close());
+    advanceAndCheck(w);
+
+    expect(readFileSync(join(gitDir, readFileSync(join(gitDir, "HEAD"), "utf8").replace("ref: ", "").trim()), "utf8").trim()).toBe(head);
+    expect(filesIn(other).sort()).toEqual(files);
+    expect(git(w.repo, "rev-parse", "--absolute-git-dir")).toBe(join(w.repo, ".git"));
+  });
+
   it("FF-8, NFR-11: the cases here are exactly the registered flags", () => {
     expect(Object.keys(CASES).sort()).toEqual(FLAG_REGISTRY.map((d) => d.name).sort());
   });
