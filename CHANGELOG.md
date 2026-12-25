@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Add: `ctxd show --at`, `ctxd ls --all` and `ctxd stats --since` ([#390](https://github.com/kennylhilljr/ctxd/issues/390))
+
+`ctxd show <ref> --at <time>` shows an entry as it was then; `--as-of` still works as an alias. `ctxd ls <path> --all` also lists the quarantined, deleted, superseded, archived and purged entries under the path; a purged entry shows only its reference. `ctxd stats --since <time>` counts only calls from that time on, and adds the five largest responses and the brief sizes against their budgets. A time is an ISO date or an age such as `7d`; an invalid one exits 1. Output without these options is unchanged.
+
 ### The server syncs at start, after local writes and soon after reconnection ([#388](https://github.com/kennylhilljr/ctxd/issues/388))
 
 With `sync` on, `ctxd server` now pulls from every peer when it starts instead of waiting for the first interval. After a local write (from the server, a hook or a CLI command) it sends each peer `POST /v1/notify`, at most once every 5 seconds per peer. A failed pull is retried after 5 seconds, then with a doubling delay up to `sync.interval_seconds`. Shutdown cancels a scheduled pull that is still running and waits for it to end before closing the database.

@@ -1,5 +1,5 @@
-/** `ctxd show <ref> [--as-of <time>] [--why]` (SPEC v6 section 13, 11.3): show an entry, optionally
- * as of a time; `--why` explains its current importance score and its four parts. */
+/** `ctxd show <ref> [--at <time>] [--why]` (SPEC v6 section 13, 11.3): show an entry, optionally
+ * as of a time (`--as-of` is an alias of `--at`); `--why` explains its current importance score and its four parts. */
 import { parseArgs } from "node:util";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -64,12 +64,12 @@ function reconstructAsOf(db: Database.Database, entryId: string, asOfIso: string
   }
 }
 
-export function printShow(db: Database.Database, ref: string, asOf?: string, why?: boolean): number {
+export function printShow(db: Database.Database, ref: string, asOf?: string, why?: boolean, asOfFlag = "--at"): number {
   const parsed = parseRef(ref);
   const id = parsed ? parsed.id : ref;
 
   const row = asOf
-    ? reconstructAsOf(db, id, new Date(parseWhen(asOf, Date.now())).toISOString())
+    ? reconstructAsOf(db, id, new Date(parseWhen(asOf, Date.now(), { field: asOfFlag })).toISOString())
     : (db.prepare("SELECT * FROM entries WHERE entry_id = ?").get(id) as EntryRow | undefined);
   if (!row) throw new CtxdError("NOT_FOUND", asOf ? `Entry did not exist as of ${asOf}: ${ref}` : `Entry not found: ${ref}`);
 
@@ -115,21 +115,26 @@ function printWhy(db: Database.Database, id: string, asOf: string | undefined): 
 export function run(argv: string[]): number {
   const { values, positionals } = parseArgs({
     args: argv,
-    options: { "as-of": { type: "string" }, why: { type: "boolean" }, "data-dir": { type: "string" }, config: { type: "string" } },
+    options: { at: { type: "string" }, "as-of": { type: "string" }, why: { type: "boolean" }, "data-dir": { type: "string" }, config: { type: "string" } },
     allowPositionals: true,
     strict: true,
   });
   const ref = positionals[0];
   if (!ref) {
-    console.error("Usage: ctxd show <ref> [--as-of <time>] [--why]");
+    console.error("Usage: ctxd show <ref> [--at <time>] [--why]");
     return 1;
   }
+  if (values.at !== undefined && values["as-of"] !== undefined) {
+    console.error("ctxd show: use --at or --as-of, not both.");
+    return 1;
+  }
+  const asOfFlag = values["as-of"] === undefined ? "--at" : "--as-of";
   const dataDir = resolveDataDir({ dataDir: values["data-dir"], configPath: values.config });
   const db = openDatabase(join(dataDir, "ctxd.db"));
   try {
-    return printShow(db, ref, values["as-of"], values.why);
+    return printShow(db, ref, values.at ?? values["as-of"], values.why, asOfFlag);
   } catch (err) {
-    console.error(`ctxd show: ${err instanceof CtxdError ? err.message : String(err)}`);
+    console.error(`ctxd show: ${err instanceof CtxdError ? [err.message, err.hint].filter(Boolean).join(". ") : String(err)}`);
     return 1;
   } finally {
     db.close();
