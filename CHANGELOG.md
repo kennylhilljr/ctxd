@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd client add` accepts `--scopes`, `--access` and `--for` ([#391](https://github.com/kennylhilljr/ctxd/issues/391))
+
+`ctxd client add <name> --vendor <v> --scopes a,b --access read|propose|write --for <duration>` registers a client and grants it that level on each listed scope for that long (such as `24h`, `7d` or `2w`), in one step. All three options are needed together. Every scope is checked first, and an unknown scope, the reserved system scope or a holding scope stops the command before anything is created. The grants are ordinary temporary client grants (Spec 10.5): they stop working when the time is up, and `ctxd grant` on the same scope renews one. For lasting access, add the client to a pool. Without the options a new client still gets no grant.
+
 ### Feature: `ctxd review` rejects, edits and approves, and approves and remembers proposed entries ([#371](https://github.com/kennylhilljr/ctxd/issues/371))
 
 `ctxd review --reject <ref>` archives a proposed entry. `--edit <ref>` on a proposed entry changes it and makes it active in one transaction. `--approve <ref> --remember` approves it and adds the auto-accept rule for its scope, kind and author; with `review.remembered_rules` off it changes nothing. All are human only. See [cli-reference-v10](docs/contracts/cli-reference-v10.md).
