@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd client add` accepts `--scopes` and `--access` ([#391](https://github.com/kennylhilljr/ctxd/issues/391))
+
+`ctxd client add <name> --vendor <v> --scopes a,b --access read|propose|write` registers a client and grants it that level on each listed scope in one step. Both options are needed together. Every scope is checked first, and an unknown scope, the reserved system scope or a holding scope stops the command before anything is created. The grants are ordinary client grants with no end date; `ctxd grant` on the same scope replaces one, and `ctxd access <client>` lists them. Without the options a new client still gets no grant.
+
 ### `ctxd tidy` asks before each change, and a snoozed review date is kept ([#389](https://github.com/kennylhilljr/ctxd/issues/389))
 
 Accepting a review finding now appends a status event, so the new review date survives `ctxd rebuild` and reaches other nodes. When standard input is a terminal, `ctxd tidy` shows each finding and asks to accept, skip (the default) or quit. Without a terminal it prints the numbered list as before, and `--apply <n>` is unchanged.
