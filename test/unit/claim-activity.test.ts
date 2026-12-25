@@ -214,6 +214,66 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
     expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(3);
   });
 
+  it("CL-8: claims in a scope the client lost access to do not hold back the others", () => {
+    const n = makeNode("alpha");
+    const other = newId();
+    n.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(other, iso(0));
+    n.db.prepare("INSERT INTO client_grants (client_id, scope_id, level, expires_at, granted_by) VALUES (?, ?, 'write', '2100-01-01T00:00:00.000Z', 'human')").run(AGENT_ID, other);
+    for (let i = 0; i < MAX_RENEWALS_PER_CALL + 1; i++) claim(n, { title: `Task ${i}` });
+    at(1);
+    const task = claim(n, { scope: "notes" });
+    n.db.prepare("UPDATE client_grants SET expires_at = ? WHERE scope_id = ?").run(iso(30), SCOPE_ID);
+    at(62);
+    expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(1);
+    expect(lease(n, task).expires_at).toBe(iso(182));
+  });
+
+  it("CL-8: claims that cannot be renewed are passed over and do not count toward the limit", () => {
+    const n = makeNode("alpha");
+    for (let i = 0; i < MAX_RENEWALS_PER_CALL + 1; i++) claim(n, { title: `Task ${i}` });
+    const later = claim(n, { title: "Later", ttl_minutes: 180 });
+    at(119);
+    // Event time runs ahead of the wall clock, past the first claims' expiry but not the last one's.
+    const ahead = new HlcClock(n.nodeId, () => START + 121 * MINUTE);
+    expect(renewClaimsByActivity({ ...wctx(n), clock: ahead }, SESSION)).toBe(1);
+    expect(lease(n, later).expires_at).toBe(iso(301));
+  });
+
+  it("CL-8: a long renewal history does not cost the hook its budget, and rebuild reads it once", async () => {
+    const n = makeNode("alpha");
+    const task = claim(n);
+    const history = 400;
+    let minute = 0;
+    for (let i = 0; i < history; i++) {
+      at((minute += 61));
+      expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(1);
+    }
+    at((minute += 61));
+    // Every payload parsed costs 1 ms of the hook's time.
+    const parse = JSON.parse;
+    let parsed = 0;
+    const spy = vi.spyOn(JSON, "parse").mockImplementation((...args: Parameters<typeof JSON.parse>) => {
+      parsed += 1;
+      vi.setSystemTime(Date.now() + 1);
+      return parse(...args) as unknown;
+    });
+    try {
+      const deadline = Date.now() + 300;
+      setHookDeadline(deadline);
+      await toolCall(n);
+      expect(Date.now()).toBeLessThan(deadline);
+      expect(renewals(n)).toBe(history + 1);
+      const live = lease(n, task);
+
+      parsed = 0;
+      rebuild(n.db);
+      expect(parsed).toBeLessThan(history * 20); // linear; a scan per renewal would parse about history * history / 2
+      expect(lease(n, task)).toEqual(live);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("CL-8: the event's own handler runs first, and renewal is skipped when it used the budget", async () => {
     const n = makeNode("alpha");
     claim(n);
@@ -308,6 +368,24 @@ describe("automatic renewals at sync (CL-8)", () => {
     }
     expect(lease(observer, task)).toEqual(lease(a, task));
     rebuild(observer.db);
+    expect(lease(observer, task)).toEqual(lease(a, task));
+  });
+
+  it("CL-8: a late renewal makes a stored later one count", async () => {
+    const a = makeNode("alpha");
+    const task = claim(a);
+    for (const minute of [100, 170]) {
+      at(minute);
+      await toolCall(a);
+    }
+    const events = servePull(a.db, "home", { node: newId(), vector: {}, limit: 500 }).events;
+    const [first, second] = events.filter((e) => e.payload.renewal_of !== undefined);
+    const observer = makeNode("gamma");
+    for (const event of events) if (event !== first && event !== second) applyEvent(observer.db, event);
+    applyEvent(observer.db, second!);
+    expect(lease(observer, task).expires_at).toBe(iso(120)); // made at 170, after the only expiry known here
+    applyEvent(observer.db, first!);
+    expect(lease(observer, task).expires_at).toBe(iso(290));
     expect(lease(observer, task)).toEqual(lease(a, task));
   });
 
