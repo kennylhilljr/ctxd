@@ -8,6 +8,14 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 The brief's notices now say when the previous session's work was left unfinished, going by its claim or by uncommitted files in its last checkpoint (SessionStart only), when a recent release changed files outside its declared paths, when your claim was lost to an earlier one or taken over (shown to you only), and when a decision your claimed task implements was superseded. Each notice is one line and each kind is capped, at one in a `micro` brief (overlaps now included) and three otherwise, and all notices together use at most 60% of the brief's budget. Entries a notice names by title count as briefed and reach the sources-used card. Interrupted-work, drift and lost-claim notices stop after 7 days if nothing resolves them sooner. Notices now come in the order of LLD briefs-search 11.1.
 
+### Feature: `ctxd grep` searches within a folder
+
+`ctxd grep <pattern> [<path>]` prints each match under a `ctxd://` folder (every scope without a path) with its path, title and a snippet, using the same search as `context_search`. It is full-text only and read only. The pattern is taken literally as words, a bad path or unknown scope exits 1, and no match exits 0.
+
+### Feature: `ctxd claims` lists claims ([#380](https://github.com/kennylhilljr/ctxd/issues/380))
+
+`ctxd claims [<scope>]` shows each current claim with its task, scope, holder, holder session state, declared paths, expiry, overlaps and drift. A claim past its expiry is marked expired, and a released claim stays listed only if it recorded drift. It changes nothing, and an unknown scope exits 1. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
+
 ### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
 
 The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the winning and the losing version so the loser can be recovered, plus the current one if it has since changed. Proposed entries in a holding scope are now listed only under that scope, not under proposed. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
