@@ -86,6 +86,19 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
+/**
+ * Commits on the fixture repo's own HEAD with empty author and committer fields: a real parent chain
+ * that names nobody and reads no configured identity, on any machine and from any checkout depth.
+ */
+function advanceHead(repo: string, parent?: string): void {
+  const object = (type: string, content: string): string =>
+    execFileSync("git", ["hash-object", "-t", type, "-w", "--stdin"], { cwd: repo, input: content, encoding: "utf8" }).trim();
+  const lines = [`tree ${object("tree", "")}`, ...(parent ? [`parent ${parent}`] : []), "author  <> 0 +0000", "committer  <> 0 +0000", "", "fixture commit", ""];
+  git(repo, "update-ref", "HEAD", object("commit", lines.join("\n")));
+}
+
+const headOf = (repo: string): string => git(repo, "rev-parse", "HEAD");
+
 function addClient(db: Database.Database, nodeId: string, name: string, vendor: string, scopeId?: string, level = "write"): string {
   const clientId = newId();
   db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
@@ -111,10 +124,8 @@ async function makeWorld(): Promise<World> {
   const dataDir = tempDir("data");
   const repo = tempDir("repo");
   const home = tempDir("home");
-  // Checks out this repository's own HEAD commit: the fixture never creates a commit, so it needs no Git identity.
   git(repo, "init", "-q");
-  git(repo, "fetch", "-q", "--depth=1", REPO_ROOT, "HEAD");
-  git(repo, "checkout", "-q", "--detach", "FETCH_HEAD");
+  advanceHead(repo);
   const [mcpPort, syncPort] = (await freePorts(2)) as [number, number];
 
   const configPath = join(home, "config.toml");
@@ -286,15 +297,21 @@ function fakeAge(): void {
 
 const filesIn = (dir: string): string[] => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]) : []);
 
-/** A session that started on another commit than the repo's HEAD has "committed since" (SPEC 9.7). */
-const EARLIER_HEAD = "0".repeat(40);
-
 function claim(w: World, session: string, title: string): string {
   w.db
     .prepare("INSERT OR IGNORE INTO sessions (session_ref, client_id, scope_id, state, started_at, last_seen_hlc, head) VALUES (?, ?, ?, 'active', ?, ?, ?)")
-    .run(session, w.agentId, w.scopeId, new Date().toISOString(), encodeHlc({ physical: Date.now(), counter: 0, node: w.nodeId }), EARLIER_HEAD);
+    .run(session, w.agentId, w.scopeId, new Date().toISOString(), encodeHlc({ physical: Date.now(), counter: 0, node: w.nodeId }), headOf(w.repo));
   const result = handleClaim(writeContext(w, w.agentId), { scope: "notes", action: "claim", title, ttl_minutes: 120, session } as never) as { lease: { task_id: string } };
   return result.lease.task_id;
+}
+
+/** Moves HEAD to a child of the commit the session started on, leaving a clean tree. */
+function advanceAndCheck(w: World): void {
+  const start = headOf(w.repo);
+  advanceHead(w.repo, start);
+  expect(headOf(w.repo)).not.toBe(start);
+  expect(git(w.repo, "rev-parse", "HEAD^")).toBe(start);
+  expect(git(w.repo, "status", "--porcelain")).toBe("");
 }
 
 const leaseState = (w: World, taskId: string): string => (w.db.prepare("SELECT state FROM leases WHERE task_id = ?").get(taskId) as { state: string }).state;
@@ -461,6 +478,7 @@ const CASES: Record<string, Case | Pointer> = {
     offAdds: { events: 1, entries: 1 }, // the session journal entry is still written
     seed: (w) => {
       w.notes.task = claim(w, "claude-code:s1", "First task");
+      advanceAndCheck(w);
     },
     off: (w) => {
       endSession(w, "claude-code:s1");
@@ -468,6 +486,7 @@ const CASES: Record<string, Case | Pointer> = {
     },
     on: (w) => {
       const task = claim(w, "claude-code:s2", "Second task");
+      advanceAndCheck(w);
       endSession(w, "claude-code:s2");
       expect(leaseState(w, task)).toBe("released");
     },
