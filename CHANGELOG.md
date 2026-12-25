@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
+
+The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the winning and the losing version so the loser can be recovered, plus the current one if it has since changed. Proposed entries in a holding scope are now listed only under that scope, not under proposed. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
+
 ### `ctxd client add` accepts `--scopes`, `--access` and `--for` ([#391](https://github.com/kennylhilljr/ctxd/issues/391))
 
 `ctxd client add <name> --vendor <v> --scopes a,b --access read|propose|write --for <duration>` registers a client and grants it that level on each listed scope for that long (such as `24h`, `7d` or `2w`), in one step. All three options are needed together. Every scope is checked first, and an unknown scope, the reserved system scope or a holding scope stops the command before anything is created. The grants are ordinary temporary client grants (Spec 10.5): they stop working when the time is up, and `ctxd grant` on the same scope renews one. For lasting access, add the client to a pool. Without the options a new client still gets no grant.
