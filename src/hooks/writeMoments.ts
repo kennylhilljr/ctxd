@@ -335,12 +335,13 @@ export async function sessionEndHandler(ctx: HookContext, spawnFn: typeof spawnW
 
 /**
  * CL-8, LLD Claims v3 7.5.3: a tool call in the session that holds a live claim keeps it alive.
- * Never throws: a failed renewal leaves the claim as it was.
+ * Stops when `hasTime` says the hook's budget is used up. Never throws: a failed renewal leaves the
+ * claim as it was.
  */
-export function renewClaimActivity(ctx: HookContext): void {
+export function renewClaimActivity(ctx: HookContext, hasTime: () => boolean): void {
   if (!isFlagOn(ctx.flags, "claims.activity_renewal")) return;
   try {
-    renewClaimsByActivity(writeCtxOf(ctx), ctx.sessionRef);
+    renewClaimsByActivity(writeCtxOf(ctx), ctx.sessionRef, hasTime);
   } catch {
     // Best effort (SPEC 9.1): the next tool call tries again.
   }

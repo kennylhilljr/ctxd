@@ -340,25 +340,28 @@ interface RenewableLease {
   payload: string;
 }
 
+/** Claims one hook call renews at most; the rest wait for the next tool call. */
+export const MAX_RENEWALS_PER_CALL = 20;
+
 /**
- * The live claims `sessionRef` holds on this node that are due for renewal: less than half their TTL
- * left. An expired, released, lost, taken-over or suspended claim is never returned, nor is another
- * session's, nor a claim made on another node (sessions are local to a node).
+ * The live claims `sessionRef` holds on this node that are due for renewal (less than half their TTL
+ * left), soonest expiry first, or only `taskId`'s. An expired, released, lost, taken-over or
+ * suspended claim is never returned, nor is another session's, nor a claim made on another node
+ * (sessions are local to a node).
  */
-function claimsDueForRenewal(ctx: WriteContext, sessionRef: string): RenewableLease[] {
-  const rows = ctx.db
+function claimsDueForRenewal(ctx: WriteContext, sessionRef: string, taskId: string | null = null): RenewableLease[] {
+  const now = Date.now();
+  return ctx.db
     .prepare(
       `SELECT l.task_id, l.scope_id, s.name AS scope, l.claim_hlc, l.expires_at, e.payload FROM leases l
        JOIN events e ON e.event_id = l.claim_event JOIN scopes s ON s.scope_id = l.scope_id
-       WHERE l.session_ref = ? AND l.holder = ? AND l.state = 'active' AND l.suspended_at IS NULL AND e.origin_node = ?`,
+       WHERE l.session_ref = @sessionRef AND l.holder = @holder AND l.state = 'active' AND l.suspended_at IS NULL
+         AND e.origin_node = @node AND e.session_ref = l.session_ref AND (@taskId IS NULL OR l.task_id = @taskId)
+         AND l.expires_at >= @nowIso
+         AND ROUND(unixepoch(l.expires_at, 'subsec') * 1000) - @now < json_extract(e.payload, '$.ttl_minutes') * 30000
+       ORDER BY l.expires_at, l.task_id LIMIT @limit`,
     )
-    .all(sessionRef, ctx.clientId, ctx.nodeId) as RenewableLease[];
-  const now = Date.now();
-  return rows.filter((row) => {
-    const left = Date.parse(row.expires_at) - now;
-    const ttlMs = (JSON.parse(row.payload) as { ttl_minutes: number }).ttl_minutes * 60_000;
-    return left >= 0 && left < ttlMs / 2;
-  });
+    .all({ sessionRef, holder: ctx.clientId, node: ctx.nodeId, taskId, now, nowIso: new Date(now).toISOString(), limit: MAX_RENEWALS_PER_CALL }) as RenewableLease[];
 }
 
 /**
@@ -366,37 +369,44 @@ function claimsDueForRenewal(ctx: WriteContext, sessionRef: string): RenewableLe
  * event marked `renewal_of` the claim it extends. Paths, base_head, TTL and claim_hlc (the baseline
  * of every "since claim" fact) stay. The half-TTL rule is the rate limit: at most one event per half
  * TTL per claim. Returns how many claims were renewed.
+ *
+ * `hasTime` is asked before the first read and before each claim, and false stops the work: all of
+ * it is synchronous, so a hook's deadline timer cannot. Each claim has its own transaction, so
+ * stopping keeps what was renewed and the write lock is never held for the whole batch.
  */
-export function renewClaimsByActivity(ctx: WriteContext, sessionRef: string): number {
+export function renewClaimsByActivity(ctx: WriteContext, sessionRef: string, hasTime: () => boolean = () => true): number {
+  if (!hasTime()) return 0;
+  let renewed = 0;
+  // Read without the write lock: almost every tool call has nothing due.
+  for (const { task_id } of claimsDueForRenewal(ctx, sessionRef)) {
+    if (!hasTime()) break;
+    if (ctx.db.transaction(() => renewClaim(ctx, sessionRef, task_id)).immediate()) renewed += 1;
+  }
+  return renewed;
+}
+
+/** Renews one claim, under the write lock; false when it is no longer due, live or allowed. */
+function renewClaim(ctx: WriteContext, sessionRef: string, taskId: string): boolean {
   const { db } = ctx;
-  // Read without the write lock first: almost every tool call has nothing due.
-  if (claimsDueForRenewal(ctx, sessionRef).length === 0) return 0;
-  return db
-    .transaction(() => {
-      const client = loadClient(db, ctx.clientId);
-      if (!client) return 0;
-      const snapshot = loadAccessSnapshot(db);
-      let renewed = 0;
-      // Read again under the write lock, so concurrent hook processes renew a claim once.
-      for (const lease of claimsDueForRenewal(ctx, sessionRef)) {
-        const scope = loadScopeByName(db, lease.scope);
-        if (!scope || !atLeast(accessLevel(client, scope, snapshot, Date.now(), ctx.assumedPools), "propose")) continue;
-        const eventId = newId();
-        const hlc = nextEventHlc(db, ctx.clock);
-        const payload = { ...(JSON.parse(lease.payload) as Record<string, unknown>), taken_over_from: null, renewal_of: lease.claim_hlc };
-        const rev = makeRev(1, eventId);
-        // No parent revs: the renewal is not a step in the claim lineage (LLD Claims v3 7.5.7).
-        db.prepare(
-          `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'claim', 'claim', '[]', ?, ?, ?, NULL, NULL, ?, NULL, ?)`,
-        ).run(eventId, ctx.nodeId, nextOriginSeq(db, ctx.nodeId), hlc, lease.scope_id, lease.task_id, rev, ctx.clientId, sessionRef, canonicalJson(payload), nowIso());
-        signStoredEvent(db, eventId, ctx.flags);
-        applyEvent(db, { eventId, scopeId: lease.scope_id, entryId: lease.task_id, op: "claim", part: "claim", rev, clientId: ctx.clientId, hlc, payload, prev: null });
-        renewed += 1;
-      }
-      return renewed;
-    })
-    .immediate();
+  // Read again under the lock: another hook process may have renewed it, or it may have expired.
+  const [lease] = claimsDueForRenewal(ctx, sessionRef, taskId);
+  const client = loadClient(db, ctx.clientId);
+  const scope = lease && loadScopeByName(db, lease.scope);
+  if (!client || !scope || !atLeast(accessLevel(client, scope, loadAccessSnapshot(db), Date.now(), ctx.assumedPools), "propose")) return false;
+  const hlc = nextEventHlc(db, ctx.clock);
+  // The event's own time decides, here and on every node that applies it (materialize.ts's deriveRenewals).
+  if (decodeHlc(hlc).physical > Date.parse(lease.expires_at)) return false;
+  const eventId = newId();
+  const payload = { ...(JSON.parse(lease.payload) as Record<string, unknown>), taken_over_from: null, renewal_of: lease.claim_hlc };
+  const rev = makeRev(1, eventId);
+  // No parent revs: the renewal is not a step in the claim lineage (LLD Claims v3 7.5.7).
+  db.prepare(
+    `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'claim', 'claim', '[]', ?, ?, ?, NULL, NULL, ?, NULL, ?)`,
+  ).run(eventId, ctx.nodeId, nextOriginSeq(db, ctx.nodeId), hlc, lease.scope_id, lease.task_id, rev, ctx.clientId, sessionRef, canonicalJson(payload), nowIso());
+  signStoredEvent(db, eventId, ctx.flags);
+  applyEvent(db, { eventId, scopeId: lease.scope_id, entryId: lease.task_id, op: "claim", part: "claim", rev, clientId: ctx.clientId, hlc, payload, prev: null });
+  return true;
 }
 
 function intentPolicy(db: Database.Database, scopeId: string): string {

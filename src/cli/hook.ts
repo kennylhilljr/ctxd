@@ -175,8 +175,9 @@ export async function dispatchWithDb(
 
   // HK-13, after the handler so its result never depends on this write, and only with time left for
   // the longest lock wait: the wait is synchronous, so the deadline timer cannot cut it short.
+  const hasTimeForWrite = (): boolean => remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS;
   const recordRecoveryInTime = (): void => {
-    if (remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS) recordRecovery(db, event, sessionRef, client.client_id, upserted?.update);
+    if (hasTimeForWrite()) recordRecovery(db, event, sessionRef, client.client_id, upserted?.update);
   };
 
   const handler = HOOK_HANDLERS[event];
@@ -222,12 +223,12 @@ export async function dispatchWithDb(
     assumedPools,
     lastReadHlc,
   };
-  // Same guard as the recovery write: the renewal may wait for the write lock synchronously.
-  if (event === "post-tool-use" && remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS) renewClaimActivity(ctx);
   try {
     return await handler?.(ctx);
   } finally {
     recordRecoveryInTime();
+    // After the handler, so renewal only uses time the commit journal left over.
+    if (event === "post-tool-use") renewClaimActivity(ctx, hasTimeForWrite);
   }
 }
 
