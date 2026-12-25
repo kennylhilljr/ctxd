@@ -9,7 +9,7 @@ import { parseSkill } from "../skills/skillmd.js";
 import { assembleBrief } from "../brief/assemble.js";
 import { cutToFit } from "../brief/budget.js";
 import { localDate, zonedTime } from "../core/dates.js";
-import type { Kind, ScopeKind } from "../core/kinds.js";
+import type { Kind, RelationType, ScopeKind, Status } from "../core/kinds.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { estimateTokens } from "../core/tokens.js";
 import {
@@ -21,6 +21,7 @@ import {
   clientName,
   loadScopeInfos,
   isHiddenProposedSkill,
+  provenanceLine,
   type EntryRow,
 } from "./support.js";
 import type { RequestContext } from "../server/context.js";
@@ -150,48 +151,67 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     if (replacement) e.superseded_by = replacement;
   }
 
-  if (input.related) {
-    for (const e of entries) {
-      const entryId = e.id as string | undefined;
-      if (!entryId) continue;
-      const rels = db.prepare("SELECT type, target FROM relations WHERE entry_id = ? AND removed_event IS NULL").all(entryId) as {
-        type: string;
-        target: string;
-      }[];
-      const related: unknown[] = [];
-      for (const r of rels) {
+  const entryById = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`);
+  /** One hop to another entry, access checked again. Null when it is missing or hidden (SK-AC-3). */
+  const hop = (entryId: string) => {
+    const row = entryById.get(entryId) as EntryRow | undefined;
+    if (!row || isHiddenProposedSkill(ctx, row)) return null;
+    const scope = scopeById.get(row.scope_id)!;
+    const target = { ref: formatRef(scope.row.name, row.entry_id), row };
+    return visibleOrRestricted(target, scope.info, client, snapshot, ctx.assumedPools, undefined, Date.now());
+  };
+
+  for (const e of entries) {
+    const entryId = e.id as string | undefined;
+    if (!entryId) continue;
+    const outbound = db.prepare("SELECT type, target, note FROM relations WHERE entry_id = ? AND removed_event IS NULL ORDER BY rowid").all(entryId) as {
+      type: RelationType;
+      target: string;
+      note: string | null;
+    }[];
+    e.links = oncePerRestrictedRef(
+      outbound.flatMap((r): Link[] => {
+        const link = { type: r.type, ref: r.target, ...(r.note ? { note: r.note } : {}) };
         const targetRef = parseRef(r.target);
-        if (!targetRef) continue;
-        const targetRow = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`).get(targetRef.id) as
-          | EntryRow
-          | undefined;
-        if (!targetRow || isHiddenProposedSkill(ctx, targetRow)) continue;
-        const targetScope = scopeById.get(targetRow.scope_id)!;
-        const visible = visibleOrRestricted(
-          { ref: formatRef(targetScope.row.name, targetRow.entry_id) },
-          targetScope.info,
-          client,
-          snapshot,
-          ctx.assumedPools,
-          undefined,
-          Date.now(),
-        );
-        if ("restricted" in visible) {
-          related.push(visible);
-        } else {
-          related.push({
-            ref: visible.ref,
-            type: r.type,
-            direction: "outbound",
-            kind: targetRow.kind,
-            title: targetRow.title,
-            summary: targetRow.summary,
-            status: targetRow.status,
-          });
-        }
-      }
-      if (related.length) e.related = related;
-    }
+        if (!targetRef) return [link]; // file:, commit: and url: targets name no entry
+        const target = hop(targetRef.id);
+        // A missing entry cannot be checked, so nothing about the link shows. A hidden skill answers
+        // the same way, so the two cannot be told apart (SK-AC-3).
+        if (!target) return [{ ref: r.target, restricted: true }];
+        return ["restricted" in target ? target : { ...link, ref: target.ref }];
+      }),
+    );
+    const siblings = db.prepare("SELECT part, rev, reason FROM entry_siblings WHERE entry_id = ? ORDER BY part, rev").all(entryId);
+    if (siblings.length) e.siblings = siblings;
+
+    // A fetched skill lists its lessons whether or not related entries were asked for (SK-8).
+    const lessonsOnly = !input.related;
+    if (lessonsOnly && e.kind !== "skill") continue;
+    // ULIDs use only [0-9A-Z], so the id never contains a LIKE wildcard. parseRef drops url: and
+    // other targets that merely end in it.
+    const inbound = (
+      db.prepare("SELECT entry_id, type, target FROM relations WHERE target LIKE ? AND removed_event IS NULL ORDER BY rowid").all(`%${entryId}`) as {
+        entry_id: string;
+        type: RelationType;
+        target: string;
+      }[]
+    ).filter((r) => parseRef(r.target)?.id === entryId);
+    const hops = [
+      ...outbound.map((r) => ({ type: r.type, direction: "outbound", id: parseRef(r.target)?.id })),
+      ...inbound.map((r) => ({ type: r.type, direction: "inbound", id: r.entry_id })),
+    ];
+    const related = oncePerRestrictedRef(
+      hops.flatMap(({ type, direction, id }): Related[] => {
+        const other = id ? hop(id) : null;
+        if (!other) return [];
+        // A restricted entry's kind is unknown to the caller, so it cannot be listed as a lesson.
+        if ("restricted" in other) return lessonsOnly ? [] : [other];
+        const { kind, title, summary, status } = other.row;
+        if (lessonsOnly ? kind !== "lesson" || !isListed(other.row) : direction === "inbound" && WITHDRAWN.has(status)) return [];
+        return [{ ref: other.ref, type, direction, kind, title, summary, status }];
+      }),
+    );
+    if (related.length) e.related = related;
   }
 
   let truncated = false;
@@ -209,6 +229,10 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     }
     // Without a brief, the first entry is always returned, however large.
     while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
+    // Any number of entries can link to one, so related lists are cut too.
+    for (const e of entries) {
+      if (e.related) dropLast(e.related as Related[], excess(), 0);
+    }
     // Still over: shorten folders, then leave them out, last one first and briefs after the others.
     // The first brief is never left out, only shortened.
     if (excess() > 0 && folders.length) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
@@ -217,9 +241,9 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     for (const folder of [...folders.filter((f) => byBrief.has(f)), ...folders.filter((f) => !byBrief.has(f))].reverse()) {
       if (excess() <= 0) break;
       // A brief's text matters most; elsewhere the children do, and the overview only repeats them.
-      if (byBrief.has(folder)) dropChildren(folder, excess(), 1);
+      if (byBrief.has(folder)) dropLast(folder.children, excess(), 1);
       while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
-      if (folder === first || !byBrief.has(folder)) dropChildren(folder, excess(), 0);
+      if (folder === first || !byBrief.has(folder)) dropLast(folder.children, excess(), 0);
       if (folder !== first && excess() > 0) folders.splice(folders.indexOf(folder), 1);
     }
   }
@@ -232,9 +256,27 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   return response();
 }
 
-/** Drop a folder's last children until `over` characters are gone or `keep` are left. */
-function dropChildren(folder: FolderOut, over: number, keep: number): void {
-  while (over > 0 && folder.children.length > keep) over -= JSON.stringify(folder.children.pop()).length;
+type Restricted = { ref: string; restricted: true };
+type Link = { type: RelationType; ref: string; note?: string } | Restricted;
+type Related = { ref: string; type: RelationType; direction: string; kind: Kind; title: string; summary: string; status: Status } | Restricted;
+
+/** Inbound sources that are not offered as related: anyone able to link could push them into a read. */
+const WITHDRAWN: ReadonlySet<Status> = new Set(["quarantined", "deleted"]);
+
+/** Several relations with one unreadable entry show as one placeholder, not as a count of them. */
+function oncePerRestrictedRef<T extends Link | Related>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    if (!("restricted" in item)) return true;
+    if (seen.has(item.ref)) return false;
+    seen.add(item.ref);
+    return true;
+  });
+}
+
+/** Drop the last items until `over` serialized characters, separators included, are gone or `keep` items are left. */
+function dropLast(items: unknown[], over: number, keep: number): void {
+  while (over > 0 && items.length > keep) over -= JSON.stringify(items.pop()).length + 1;
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */
@@ -298,6 +340,7 @@ function toEntryOut(db: Database.Database, row: EntryRow, scope: string, scopeKi
     kind: row.kind,
     title: row.title,
     summary: row.summary,
+    provenance: provenanceLine(db, formatRef(scope, row.entry_id), row),
     body: row.body,
     tags: JSON.parse(row.tags),
     status: row.status,
