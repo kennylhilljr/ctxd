@@ -7,7 +7,7 @@ import { CtxdError } from "../core/errors.js";
 import { nowIso } from "../core/time.js";
 import { peerLastSyncs, syncFreshness } from "../sync/freshness.js";
 import { parseSkill, catalogLine, buildCatalog } from "../skills/skillmd.js";
-import { formatRef } from "../model/refs.js";
+import { formatRef, parseRef } from "../model/refs.js";
 import { intentOverlaps, type OverlapPair } from "../claims/intent.js";
 import {
   entryColumns,
@@ -20,6 +20,8 @@ import {
   sessionWorkingSet,
   type EntryRow,
 } from "../tools/support.js";
+import { resolveSupersededBy } from "../tools/get.js";
+import type { RecoveryIntent } from "../hooks/sessions.js";
 import type { RequestContext } from "../server/context.js";
 import { cutToFit, dropSectionsToFit } from "./budget.js";
 
@@ -32,10 +34,9 @@ import { cutToFit, dropSectionsToFit } from "./budget.js";
  * - The brief's own "session" value depends on a session ref reaching this call; nothing between
  *   the hook dispatcher and the MCP tool layer threads one into `RequestContext` yet, so this
  *   stays `null` (not a sync concern, out of scope for M3 slice 7).
- * - Overlap notices (SPEC 11.1's Notices row, CL-10) are surfaced from claim_overlaps, active pairs
- *   only (both leases active and not suspended), alongside proposed/conflicted counts and the sync
- *   freshness notice (M3 slice 7, below). Interrupted-work, lost/taken-over claim and drift notices
- *   are still not surfaced here.
+ * - Notices (LLD briefs-search 11.1) come in this order: interrupted work, lost or taken-over claims,
+ *   overlaps, drift, superseded decisions, conflicts, the proposed count and stale sync. The LLD
+ *   gives no end time for the claim notices, so they stop after NOTICE_WINDOW_MS here.
  * - BASE_CHARS below is SPEC 11.1's character budget for a plain context_brief tool call. Section
  *   soft caps add up to the whole budget before headings, hints and notices, so assembleBrief
  *   enforces the total by dropping whole sections, lowest priority first (BS-AC-1, src/brief/budget.ts).
@@ -45,6 +46,14 @@ import { cutToFit, dropSectionsToFit } from "./budget.js";
 export interface BriefInput {
   scope: string;
   size: "micro" | "normal" | "full";
+  /** The SessionStart hook's session, for the interrupted-work notice (BS-3); a tool call has none. */
+  session?: {
+    ref: string;
+    /** SessionStart's source: "startup", "resume", "compact" and so on. */
+    source: string;
+    /** When a resumed session was last seen before this start. */
+    previousSeenHlc?: string;
+  };
 }
 
 const DAY_MS = 86_400_000;
@@ -175,18 +184,8 @@ export function assembleBriefParts(
   // alongside `brief`, per SPEC v6 8.2's context_brief output shape -- not text in the body).
   const notices: string[] = [];
   const inNotices = new Shortener();
-  const proposedCount = (
-    db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'proposed'`).get(
-      ...workingIds,
-    ) as { n: number }
-  ).n;
-  if (proposedCount > 0) notices.push(`${proposedCount} proposed entr${proposedCount === 1 ? "y" : "ies"} awaiting review.`);
-  const conflictedCount = (
-    db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'conflicted'`).get(
-      ...workingIds,
-    ) as { n: number }
-  ).n;
-  if (conflictedCount > 0) notices.push(`${conflictedCount} conflicted entr${conflictedCount === 1 ? "y" : "ies"} need resolution.`);
+  const claimNotices = buildClaimNotices(ctx, input, named.row.scope_id, workingIds, now, inNotices);
+  notices.push(...claimNotices.interrupted, ...claimNotices.lost);
   // Active claim overlaps (SPEC 11.1 Notices row, CL-10). persistOverlaps writes both directions
   // and never deletes rows, so keep one row per pair and only pairs whose leases are both live.
   // A row can outlive the claim epoch that wrote it (a reclaim with new paths), and HLC order can't
@@ -226,6 +225,19 @@ export function assembleBriefParts(
     inNotices.cut = true;
     notices.push(`Overlapping claims: ${liveOverlaps.length - 3} more overlapping pairs not shown.`);
   }
+  notices.push(...claimNotices.drift, ...claimNotices.superseded);
+  const conflictedCount = (
+    db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'conflicted'`).get(
+      ...workingIds,
+    ) as { n: number }
+  ).n;
+  if (conflictedCount > 0) notices.push(`${conflictedCount} conflicted entr${conflictedCount === 1 ? "y" : "ies"} need resolution.`);
+  const proposedCount = (
+    db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE scope_id IN (${inList(workingIds)}) AND status = 'proposed'`).get(
+      ...workingIds,
+    ) as { n: number }
+  ).n;
+  if (proposedCount > 0) notices.push(`${proposedCount} proposed entr${proposedCount === 1 ? "y" : "ies"} awaiting review.`);
   // Sync freshness (M3 slice 7): same "no successful sync in 10 minutes" rule the tentative-claim
   // check uses (Spec 7.4, src/sync/freshness.ts), surfaced here as SPEC 11.1's "stale sync warning".
   const freshness = syncFreshness(db);
@@ -556,6 +568,206 @@ function fitHandoffs(items: readonly { head: string; body: string }[], maxChars:
 }
 
 const CLIP_CHARS = 80;
+const NOTICE_TITLE_CHARS = 60;
+/** How long a lost, taken-over, drift or interrupted-work notice lasts when nothing resolves it sooner. */
+const NOTICE_WINDOW_MS = 7 * DAY_MS;
+
+/** "2026-01-02T03:04Z" */
+function minute(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16)}Z`;
+}
+
+interface ClaimNotices {
+  interrupted: string[];
+  lost: string[];
+  drift: string[];
+  superseded: string[];
+}
+
+/**
+ * The notices about claims and sessions (BS-3, CL-7, CL-8, CL-9, CL-13, KM-5), one line each. Only
+ * the working set's readable scopes are read, and an entry outside them, or whose title a brief may
+ * not show, appears as its ref. A purge removes the lease these start from.
+ */
+function buildClaimNotices(
+  ctx: RequestContext,
+  input: BriefInput,
+  sessionScopeId: string,
+  workingIds: readonly string[],
+  now: number,
+  shortener: Shortener,
+): ClaimNotices {
+  const { db, clientId } = ctx;
+  const client = clientInfoOf(ctx);
+  const snapshot = loadAccessSnapshot(db);
+  const scopes = loadScopeInfos(db);
+  const scopeNames = new Map(scopes.map(({ row }) => [row.scope_id, row.name]));
+  const readable = scopes
+    .filter(({ row, info }) => workingIds.includes(row.scope_id) && atLeast(accessLevel(client, info, snapshot, now, ctx.assumedPools), "read"))
+    .map(({ row }) => row.scope_id);
+  const marks = readable.map(() => "?").join(",");
+  const since = now - NOTICE_WINDOW_MS;
+  const oneLine = (text: string, max = NOTICE_TITLE_CHARS): string => shortener.clip(text.replace(/\s+/g, " ").trim(), max);
+  const holderName = (id: string): string => oneLine(clientName(db, id), 40);
+
+  const entryOf = db.prepare(
+    `SELECT e.scope_id, e.title, e.status, e.created_by, e.purged_at,
+       EXISTS (SELECT 1 FROM flags f WHERE f.entry_id = e.entry_id AND f.problem = 'unsafe' AND f.resolved IS NULL) AS unsafe
+     FROM entries e WHERE e.entry_id = ?`,
+  );
+  type Named = { scope_id: string; title: string; status: string; created_by: string; purged_at: string | null; unsafe: number };
+  const lookup = (id: string): Named | undefined => entryOf.get(id) as Named | undefined;
+  /** The quoted title, or undefined when this caller's brief may not show it. */
+  const title = (e: Named): string | undefined => {
+    const hidden =
+      !readable.includes(e.scope_id) ||
+      e.purged_at !== null ||
+      e.unsafe === 1 ||
+      ["flagged", "quarantined", "deleted"].includes(e.status) ||
+      (e.status === "proposed" && e.created_by !== clientId);
+    return hidden ? undefined : `"${oneLine(e.title)}"`;
+  };
+  const refOf = (id: string, e: Named): string => formatRef(scopeNames.get(e.scope_id) ?? e.scope_id, id);
+  const label = (id: string): string => {
+    const e = lookup(id);
+    return e ? (title(e) ?? refOf(id, e)) : id;
+  };
+
+  const max = input.size === "micro" ? 1 : 3;
+  const capped = (lines: readonly string[], heading: string): string[] => {
+    if (lines.length <= max) return [...lines];
+    shortener.cut = true;
+    return [...lines.slice(0, max), `${heading}: ${lines.length - max} more not shown.`];
+  };
+  const out: ClaimNotices = { interrupted: [], lost: [], drift: [], superseded: [] };
+  if (readable.length === 0) return out;
+
+  const work = interruptedWork(db, clientId, sessionScopeId, input.session, since);
+  if (work) {
+    const task = work.taskId ? label(work.taskId) : `"${oneLine(work.phase)}"`;
+    out.interrupted.push(
+      `Interrupted work: your previous session was working on ${task} (last seen ${minute(work.lastSeenMs)}). Check recent commits and the working tree before redoing anything; do not repeat side effects.`,
+    );
+  }
+
+  // Both start from leases another client now holds: holding the task again resolves the notice.
+  const lost = db
+    .prepare(
+      `SELECT l.task_id, l.holder, MAX(e.received_at, COALESCE((SELECT MIN(w.received_at) FROM events w
+           WHERE w.entry_id = l.task_id AND w.part = 'claim' AND w.op = 'claim' AND w.client_id = l.holder), '')) AS at
+       FROM leases l JOIN entry_siblings s ON s.entry_id = l.task_id AND s.part = 'claim' AND s.reason = 'lost'
+       JOIN events e ON e.event_id = s.event_id
+       WHERE l.scope_id IN (${marks}) AND l.holder != ? AND e.client_id = ?`,
+    )
+    .all(...readable, clientId, clientId) as { task_id: string; holder: string; at: string }[];
+  // The takeover is read from its event: the new holder's next renewal clears it from the lease.
+  const takenOver = db
+    .prepare(
+      `SELECT l.task_id, e.client_id AS holder, e.received_at AS at FROM leases l JOIN events e ON e.entry_id = l.task_id
+       WHERE l.scope_id IN (${marks}) AND l.holder != ? AND e.part = 'claim' AND e.op = 'claim' AND e.materialized = 1
+         AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.taken_over_from') END = ?
+         AND NOT EXISTS (SELECT 1 FROM entry_siblings s WHERE s.entry_id = e.entry_id AND s.part = 'claim' AND s.event_id = e.event_id)`,
+    )
+    .all(...readable, clientId, clientId) as { task_id: string; holder: string; at: string }[];
+  const gone = new Map<string, { at: number; line: string }>();
+  const addGone = (taskId: string, at: string, line: () => string): void => {
+    const atMs = Date.parse(at);
+    if (atMs >= since && atMs >= (gone.get(taskId)?.at ?? 0)) gone.set(taskId, { at: atMs, line: line() });
+  };
+  for (const r of lost) addGone(r.task_id, r.at, () => `Your claim on ${label(r.task_id)} was lost to an earlier claim by ${holderName(r.holder)}.`);
+  for (const r of takenOver) {
+    addGone(r.task_id, r.at, () => `Your claim on ${label(r.task_id)} was taken over by ${holderName(r.holder)} at ${minute(Date.parse(r.at))}.`);
+  }
+  out.lost = capped([...gone.values()].sort((a, b) => b.at - a.at).map((g) => g.line), "Lost or taken-over claims");
+
+  const drifted = db
+    .prepare(
+      `SELECT task_id, holder, drift, released_at FROM leases
+       WHERE scope_id IN (${marks}) AND state = 'released' AND drift IS NOT NULL AND drift != '[]' AND released_at >= ?
+       ORDER BY released_at DESC`,
+    )
+    .all(...readable, new Date(since).toISOString()) as { task_id: string; holder: string; drift: string; released_at: string }[];
+  out.drift = capped(
+    drifted.map((r) => {
+      const files = JSON.parse(r.drift) as string[];
+      const named = shortener.firstThree(files.map((p) => oneLine(p, 40)));
+      return `Drift: ${holderName(r.holder)} changed ${files.length} file${files.length === 1 ? "" : "s"} outside the declared paths on ${label(r.task_id)}: ${named} (released ${minute(Date.parse(r.released_at))}).`;
+    }),
+    "Releases with drift",
+  );
+
+  const links = db
+    .prepare(
+      `SELECT DISTINCT l.task_id, r.target, l.claim_hlc FROM leases l
+       JOIN relations r ON r.entry_id = l.task_id AND r.type = 'implements' AND r.removed_event IS NULL
+       WHERE l.scope_id IN (${marks}) AND l.holder = ? AND l.state = 'active' AND l.suspended_at IS NULL
+       ORDER BY l.claim_hlc DESC, r.target`,
+    )
+    .all(...readable, clientId) as { task_id: string; target: string }[];
+  const replaced: string[] = [];
+  for (const link of links) {
+    const id = parseRef(link.target)?.id;
+    const target = id ? lookup(id) : undefined;
+    if (!id || target?.status !== "superseded") continue;
+    const next = resolveSupersededBy(ctx, id);
+    let by = "";
+    if (next !== null && typeof next !== "string") by = ` by ${next.ref}`;
+    else if (next !== null) {
+      const entry = lookup(parseRef(next)!.id);
+      const name = entry && title(entry);
+      by = name ? ` by ${name} (${next})` : ` by ${next}`;
+    }
+    replaced.push(`Your claimed task ${label(link.task_id)} implements ${title(target) ?? refOf(id, target)}, which was superseded${by}.`);
+  }
+  out.superseded = capped(replaced, "Superseded decisions");
+  return out;
+}
+
+/**
+ * The unfinished work of the session a SessionStart continues (LLD briefs-search 11.1): on resume or
+ * compact this session, on startup the client's previous session in the scope when it never ended
+ * itself. Unfinished means a recorded phase or a claim still held; a recorded task that is no longer
+ * held, or is finished with, is resolved.
+ */
+function interruptedWork(
+  db: Database.Database,
+  clientId: string,
+  scopeId: string,
+  session: BriefInput["session"],
+  since: number,
+): { taskId?: string; phase: string; lastSeenMs: number } | null {
+  if (!session || !["startup", "resume", "compact"].includes(session.source)) return null;
+  const startup = session.source === "startup";
+  const row = db
+    .prepare(
+      `SELECT session_ref, state, ended_by, recovery, last_seen_hlc FROM sessions
+       WHERE client_id = ? AND scope_id = ? AND session_ref ${startup ? "!=" : "="} ? ORDER BY last_seen_hlc DESC LIMIT 1`,
+    )
+    .get(clientId, scopeId, session.ref) as
+    | { session_ref: string; state: string; ended_by: string | null; recovery: string | null; last_seen_hlc: string }
+    | undefined;
+  if (!row || (startup && row.state === "ended" && row.ended_by !== "sweep")) return null;
+  const lastSeenMs = hlcToMs((!startup && session.previousSeenHlc) || row.last_seen_hlc);
+  if (lastSeenMs < since) return null;
+
+  let recovery: Partial<RecoveryIntent> | null = null;
+  try {
+    recovery = row.recovery ? (JSON.parse(row.recovery) as Partial<RecoveryIntent>) : null;
+  } catch {
+    // an unreadable value records nothing
+  }
+  if (recovery?.phase && !recovery.task_id) return { phase: recovery.phase, lastSeenMs };
+  // The recorded task while this client still holds it, else the session's newest claim.
+  const claim = db
+    .prepare(
+      `SELECT l.task_id FROM leases l JOIN entries e ON e.entry_id = l.task_id
+       WHERE l.holder = ? AND l.scope_id = ? AND l.state = 'active' AND l.suspended_at IS NULL
+         AND e.status NOT IN ('superseded','archived','deleted') AND (l.task_id = ? OR l.session_ref = ?)
+       ORDER BY l.task_id = ? DESC, l.claim_hlc DESC LIMIT 1`,
+    )
+    .get(clientId, scopeId, recovery?.task_id ?? null, row.session_ref, recovery?.task_id ?? null) as { task_id: string } | undefined;
+  return claim ? { taskId: claim.task_id, phase: "", lastSeenMs } : null;
+}
 
 /** Shortens the values inside a brief's lines and remembers whether it left anything out, for BS-20's truncated flag. */
 class Shortener {

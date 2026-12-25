@@ -211,7 +211,8 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
       }
       scope = meName;
     }
-    const { notices, sections, truncated, noticesTruncated } = assembleBriefParts(rc, { scope, size });
+    const session = { ref: ctx.sessionRef, source: sessionStartVariant(ctx), previousSeenHlc: ctx.lastReadHlc };
+    const { notices, sections, truncated, noticesTruncated } = assembleBriefParts(rc, { scope, size, session });
     let changes: ReturnType<typeof changesSection> = { cut: false };
     try {
       if (ctx.lastReadHlc) changes = changesSection(rc, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
