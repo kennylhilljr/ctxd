@@ -122,3 +122,16 @@ export function filterCapture(text: string, filters: readonly CaptureFilter[]): 
   const redacted = redactUntilClean(text);
   return redactUntilClean(filters.reduce((acc, f) => acc.replace(compileCapturePattern(f.pattern), f.replace), redacted));
 }
+
+/**
+ * Step 5 for filtered text. The cut can turn text no detector matched into a complete secret (it can
+ * create the word boundary a detector needs), so the result is checked again.
+ */
+export function truncateCapture(text: string, maxChars: number, marker = ""): string {
+  if (text.length <= maxChars) return text;
+  const cut = (t: string): string => t.slice(0, Math.max(0, maxChars - marker.length)) + marker;
+  const clean = redactUntilClean(cut(text));
+  if (clean.length <= maxChars) return clean;
+  const shorter = cut(clean); // [REDACTED] can be longer than what it replaced
+  return detectSecrets(shorter).length > 0 ? "[REDACTED]" : shorter;
+}

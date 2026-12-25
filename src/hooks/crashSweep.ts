@@ -25,7 +25,7 @@ import type Database from "better-sqlite3";
 import { decodeHlc } from "../core/hlc.js";
 import { isFlagOn } from "../config/flags.js";
 import { readStateFile, withLock } from "./stateFile.js";
-import { applySessionEndTicket, loadCaptureFilters, performSessionEnd, type CaptureFilters, type SessionEndTicket } from "./writeMoments.js";
+import { applySessionEndTicket, loadCaptureFilters, newCaptureBudget, performSessionEnd, type CaptureFilters, type SessionEndTicket } from "./writeMoments.js";
 import { sweptSessionPools } from "./sessionPersona.js";
 import { runSkillSyncTicket, type SkillSyncTicket } from "../skills/sync.js";
 
@@ -53,6 +53,7 @@ export function crashSweep(
     .all(nodeId) as { session_ref: string; client_id: string; client_name: string; scope_id: string | null; cwd: string | null; started_at: string; last_seen_hlc: string }[];
 
   const swept: SweptSession[] = [];
+  const captureBudget = newCaptureBudget();
   const finalize = db.prepare("UPDATE sessions SET state = 'ended', ended_by = 'sweep' WHERE session_ref = ?");
   for (const row of candidates) {
     if (decodeHlc(row.last_seen_hlc).physical >= cutoff) continue;
@@ -75,6 +76,7 @@ export function crashSweep(
             startedAtMs: Date.parse(row.started_at),
             flags,
             captureFilters,
+            captureBudget,
             // The pools its SessionStart recorded, or _me-only: never a persona guessed from the scope (issue 286).
             assumedPools: sweptSessionPools(db, dataDir, row.session_ref, row.client_id),
           });
@@ -104,6 +106,7 @@ export async function sweepLeftoverTickets(
   if (!existsSync(sessionsDir)) return [];
   const cutoff = Date.now() - graceMinutes * 60_000;
   const swept: string[] = [];
+  const captureBudget = newCaptureBudget();
 
   for (const file of readdirSync(sessionsDir)) {
     if (!file.endsWith(".ticket.json")) continue;
@@ -119,7 +122,7 @@ export async function sweepLeftoverTickets(
     await withLock(path, () => {
       const ticket = readStateFile<SessionEndTicket | SkillSyncTicket>(path);
       if (ticket?.kind === "skill-sync") runSkillSyncTicket(db, configPath);
-      else if (ticket) applySessionEndTicket(db, nodeId, ticket, flags, loadCaptureFilters(configPath));
+      else if (ticket) applySessionEndTicket(db, nodeId, ticket, flags, loadCaptureFilters(configPath), captureBudget);
       if (existsSync(path)) unlinkSync(path);
     });
     swept.push(file);

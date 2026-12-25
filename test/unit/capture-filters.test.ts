@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stringify } from "smol-toml";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config/config.js";
 import { newId } from "../../src/core/ids.js";
 import { HlcClock } from "../../src/core/hlc.js";
@@ -12,7 +12,8 @@ import { writeEntry } from "../../src/store/write.js";
 import { filterCapture } from "../../src/security/redact.js";
 import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
 import { crashSweep, sweepLeftoverTickets } from "../../src/hooks/crashSweep.js";
-import { postToolUseHandler, preCompactHandler, sessionEndTicketPath } from "../../src/hooks/writeMoments.js";
+import { runInterruptible, setHookDeadline } from "../../src/hooks/deadline.js";
+import { loadCaptureFilters, postToolUseHandler, preCompactHandler, sessionEndHandler, sessionEndTicketPath } from "../../src/hooks/writeMoments.js";
 import { processTicketFile } from "../../src/cli/worker.js";
 import type { HookContext } from "../../src/cli/hook.js";
 
@@ -198,5 +199,125 @@ describe("TS-15: invalid config at hook time stores no unfiltered captured text"
     expect(body).toContain("Client: claude-code");
     expect(body).not.toMatch(/Branch|Latest handoff|internal\.example/i);
     db.close();
+  });
+});
+
+describe("TS-15: a config that cannot be read is not a missing one", () => {
+  it("TS-15: no path or no file means no filters", () => {
+    expect(loadCaptureFilters(undefined)).toEqual([]);
+    expect(loadCaptureFilters(join(tmpdir(), "ctxd-no-such-config.toml"))).toEqual([]);
+  });
+
+  it("TS-15: a path that fails for another reason stores no captured text", async () => {
+    const loop = join(mkdtempSync(join(tmpdir(), "ctxd-capture-loop-")), "config.toml");
+    symlinkSync(loop, loop);
+    expect(loadCaptureFilters(loop)).toBeNull();
+    const f = setup();
+    await preCompactHandler(f.ctx(loop, { event: "pre-compact" }));
+    postToolUseHandler(f.ctx(loop));
+    expect(f.checkpoint()).not.toMatch(/internal\.example/i);
+    expect(f.journal()).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("TS-15: a config in a directory without search permission stores no captured text", () => {
+    const path = writeConfig(FILTERS);
+    chmodSync(dirname(path), 0o000);
+    try {
+      expect(loadCaptureFilters(path)).toBeNull();
+    } finally {
+      chmodSync(dirname(path), 0o700);
+    }
+  });
+});
+
+describe("TS-15: a SessionEnd under an invalid config stays suppressed after the config is fixed", () => {
+  /** Runs SessionEnd with an invalid config, then replaces that config with a valid one without filters. */
+  async function endThenFix(f: ReturnType<typeof setup>): Promise<{ ticketPath: string; configPath: string }> {
+    f.handoff();
+    const configPath = writeConfig(BAD_FILTERS);
+    let ticketPath = "";
+    await sessionEndHandler(f.ctx(configPath, { event: "session-end" }), (path) => void (ticketPath = path));
+    renameSync(writeConfig(""), configPath);
+    expect(loadCaptureFilters(configPath)).toEqual([]);
+    return { ticketPath, configPath };
+  }
+
+  it("TS-15: in the worker", async () => {
+    const f = setup();
+    const { ticketPath, configPath } = await endThenFix(f);
+    await processTicketFile(ticketPath, f.dataDir, configPath);
+    expect(f.journal()).toHaveLength(1);
+    expect(f.journal()[0]!.body).not.toMatch(/Branch|Latest handoff|internal\.example/i);
+  });
+
+  it("TS-15: in the leftover-ticket sweep", async () => {
+    const f = setup();
+    const { configPath } = await endThenFix(f);
+    await new Promise((r) => setTimeout(r, 20));
+    await sweepLeftoverTickets(f.db, f.nodeId, f.dataDir, 0, undefined, configPath);
+    expect(f.journal()).toHaveLength(1);
+    expect(f.journal()[0]!.body).not.toMatch(/Branch|Latest handoff|internal\.example/i);
+  });
+
+  it("TS-15: a valid config leaves the ticket unmarked", async () => {
+    const f = setup();
+    let ticketPath = "";
+    await sessionEndHandler(f.ctx(writeConfig(FILTERS), { event: "session-end" }), (path) => void (ticketPath = path));
+    expect(JSON.parse(readFileSync(ticketPath, "utf8"))).not.toHaveProperty("suppressCapture");
+  });
+});
+
+describe("TS-15: truncation cannot complete a secret", () => {
+  const filterTo = (replace: string) => writeConfig(`[[capture_filters]]\npattern = "HERE"\nreplace = "${replace}"\n`);
+
+  it("TS-15: in the checkpoint excerpt", async () => {
+    const f = setup();
+    const ctx = f.ctx(filterTo("AKIA" + "Q".repeat(17)), { event: "pre-compact" });
+    ctx.input.last_assistant_message = `${" ".repeat(480)}HERE`;
+    await preCompactHandler(ctx);
+    const excerpt = (JSON.parse(f.checkpoint()) as { lastAssistantMessageExcerpt: string }).lastAssistantMessageExcerpt;
+    expect(excerpt.trim()).toBe("[REDACTED]");
+    expect(excerpt.length).toBeLessThanOrEqual(500);
+  });
+
+  it("TS-15: in the commit summary, which is still journaled", () => {
+    const f = setup();
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", `${"x".repeat(178)} HERE`], { cwd: f.repo });
+    postToolUseHandler(f.ctx(filterTo("AKIA" + "Q".repeat(30))));
+    expect(f.journal()).toHaveLength(1);
+    expect(f.journal()[0]!.summary).toBe(`${"x".repeat(178)} [REDACTED]…`);
+  });
+});
+
+describe("TS-15: a slow pattern cannot hold a hook past its deadline", () => {
+  const SLOW = `[[capture_filters]]\npattern = "^(a+)+$"\nreplace = "x"\n`;
+  const slowText = `${"a".repeat(5000)}!`;
+  afterEach(() => setHookDeadline(undefined));
+
+  it("TS-15: drops only the checkpoint text that ran out of time", async () => {
+    const f = setup();
+    const ctx = f.ctx(writeConfig(SLOW), { event: "pre-compact" });
+    ctx.input.last_assistant_message = slowText;
+    const startedAt = Date.now();
+    setHookDeadline(startedAt + 1000);
+    await expect(preCompactHandler(ctx)).resolves.toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    expect(JSON.parse(f.checkpoint())).toMatchObject({ branch: "fix-BUILD.internal.example", changedFiles: [`${HOST}.log`], lastAssistantMessageExcerpt: null });
+  });
+
+  it("TS-15: journals no commit whose subject ran out of time", () => {
+    const f = setup();
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", slowText], { cwd: f.repo });
+    const startedAt = Date.now();
+    expect(postToolUseHandler(f.ctx(writeConfig(SLOW)))).toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+    expect(f.journal()).toEqual([]);
+  });
+
+  it("TS-15: gives nothing when no time is left or the work throws", () => {
+    expect(runInterruptible(200, () => "done")).toBe("done");
+    expect(runInterruptible(200, () => { throw new Error("no"); })).toBeUndefined();
+    setHookDeadline(Date.now() - 1);
+    expect(runInterruptible(200, () => "done")).toBeUndefined();
   });
 });
