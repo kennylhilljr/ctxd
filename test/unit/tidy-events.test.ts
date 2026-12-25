@@ -7,10 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { run, type TidyPrompt } from "../../src/cli/tidy.js";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
+import { flagEntry } from "../../src/store/flag.js";
 import { openDatabase } from "../../src/store/db.js";
 import { purgeEntry } from "../../src/store/purge.js";
 import { rebuild } from "../../src/store/rebuild.js";
-import { applyTidyFinding, findTidyCandidates, setEntryStatus, type TidyFinding } from "../../src/store/tidy.js";
+import { applyTidyFinding, findTidyCandidates, setEntryStatus, setReviewAfter, type TidyFinding } from "../../src/store/tidy.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { applyEvent } from "../../src/sync/apply.js";
 import { servePull } from "../../src/sync/pull.js";
@@ -55,11 +56,10 @@ function pull(from: Node, to: Node): void {
   }
 }
 
-/** A `status` entry (14-day default) whose review date passed, written so the past date is in the event log. */
+/** A `status` entry (14-day default) whose review date passed, set by the ordinary review-date event. */
 function dueEntry(n: Node, title = "Sample-app rollout"): { id: string; ref: string } {
   const created = writeEntry(ctx(n), { scope: "notes", kind: "status", title, body: "b", request_id: newId() } as never) as { id: string; ref: string };
-  n.db.prepare("UPDATE events SET payload = json_set(payload, '$.review_after', '2000-01-01') WHERE entry_id = ? AND op = 'create'").run(created.id);
-  n.db.prepare("UPDATE entries SET review_after = '2000-01-01' WHERE entry_id = ?").run(created.id);
+  setReviewAfter(ctx(n), created.id, "2000-01-01");
   return created;
 }
 
@@ -153,6 +153,34 @@ describe("CH-10, KM-12: a snoozed review date is a status event (SPEC 7.6.7)", (
     expect(eventCount(n)).toBe(before);
     expect(row(n, id)).toEqual(purged);
   });
+
+  it("CH-10, CH-11: a purge from another connection cannot land between the check and the event", () => {
+    const n = makeNode(newId());
+    const { id, ref } = dueEntry(n);
+    const other = openDatabase(join(n.dir, "ctxd.db"));
+    other.pragma("busy_timeout = 0");
+    let attempted = false;
+    let refused: unknown;
+    // The clock is read while the event is being built, after the entry has been checked.
+    class PurgingClock extends HlcClock {
+      override wallTime(): number {
+        if (!attempted) {
+          attempted = true;
+          try {
+            purgeEntry({ ...ctx(n), db: other, clock: new HlcClock(n.nodeId) }, ref, "sample reason");
+          } catch (err) {
+            refused = err;
+          }
+        }
+        return super.wallTime();
+      }
+    }
+    setReviewAfter({ ...ctx(n), clock: new PurgingClock(n.nodeId) }, id, "2030-01-01");
+    other.close();
+
+    expect(refused).toMatchObject({ code: "SQLITE_BUSY" });
+    expect(row(n, id).review_after).toBe("2030-01-01");
+  });
 });
 
 /** Answers in order; records what was asked. */
@@ -241,5 +269,71 @@ describe("CH-11: ctxd tidy asks before each change", () => {
       expect(p.asked).toHaveLength(0);
       expect(snoozedCount(n, ids)).toBe(1);
     }
+  });
+
+  /** Answers "a" to the first question, after `change` has run through a second connection. */
+  async function acceptAfter(n: Node, change: (other: WriteContext) => void): Promise<number> {
+    const other = openDatabase(join(n.dir, "ctxd.db"));
+    let asked = 0;
+    const p: TidyPrompt = {
+      interactive: true,
+      async ask() {
+        if (asked++ > 0) return "q";
+        change({ ...ctx(n), db: other, clock: new HlcClock(n.nodeId) });
+        return "a";
+      },
+    };
+    const code = await run(["--data-dir", n.dir], p);
+    other.close();
+    return code;
+  }
+
+  it.each(["2099-01-01", "2001-01-01"])("CH-11: a review date set to %s while the question is open is kept", async (date) => {
+    const n = makeNode(newId());
+    const { id } = dueEntry(n);
+    const out = output();
+    expect(await acceptAfter(n, (other) => setReviewAfter(other, id, date))).toBe(0);
+    expect(row(n, id).review_after).toBe(date);
+    expect(out()).toContain("changed while you were deciding");
+  });
+
+  it("CH-11: a stale entry updated while the question is open is not archived", async () => {
+    const n = makeNode(newId());
+    const created = writeEntry(ctx(n), { scope: "notes", kind: "note", title: "Sample-app note", body: "b", request_id: newId() } as never) as { id: string };
+    // Read-side ageing only: the entry's events stay as written.
+    const later = Date.now() + 500 * 86_400_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    const out = output();
+    await acceptAfter(n, (other) => {
+      clock.mockRestore();
+      setEntryStatus(other, created.id, "active");
+    });
+    expect(out()).toContain("archive-stale");
+    expect(out()).toContain("changed while you were deciding");
+    expect(row(n, created.id).status).toBe("active");
+  });
+
+  it("CH-11: a flag added while the question is open is not closed with the old one", async () => {
+    const n = makeNode(newId());
+    const created = writeEntry(ctx(n), { scope: "notes", kind: "note", title: "Sample-app note", body: "b", request_id: newId() } as never) as { id: string; ref: string };
+    flagEntry(ctx(n), { ref: created.ref, problem: "stale", reason: "sample reason" } as never);
+    const later = Date.now() + 8 * 86_400_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    const out = output();
+    await acceptAfter(n, (other) => void flagEntry(other, { ref: created.ref, problem: "unsafe", reason: "sample reason" } as never));
+    expect(out()).toContain("changed while you were deciding");
+    expect(row(n, created.id).status).toBe("flagged");
+  });
+
+  it("CH-11: asking about each finding does not rescan every entry", async () => {
+    const { n, argv } = threeDue();
+    output();
+    const prepare = vi.spyOn(Object.getPrototypeOf(n.db) as Database.Database, "prepare");
+    const p = prompt(true, []);
+    await run(argv, p);
+    expect(p.asked).toHaveLength(3);
+    const scans = prepare.mock.calls.filter(([sql]) => sql.includes("e.status = 'active'") && !sql.includes("e.entry_id IN"));
+    // The first listing only: one scan for stale entries, one for duplicates.
+    expect(scans).toHaveLength(2);
   });
 });

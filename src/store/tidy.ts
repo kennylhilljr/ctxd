@@ -49,13 +49,24 @@ export interface TidyFinding {
 
 type Row = EntryRow & { scope_name: string };
 
-/** `extraArgs` bind to `?` placeholders in `where`, in order, before the scope filter's own. */
-function loadRows(db: Database.Database, where: string, scopeId: string | undefined, extraArgs: readonly unknown[] = []): Row[] {
-  const scopeFilter = scopeId ? `AND e.scope_id = ?` : "";
-  const args = scopeId ? [...extraArgs, scopeId] : [...extraArgs];
+/** Which entries a finder looks at: every one, one scope's, or just those of a finding being rechecked. */
+interface Filter {
+  scopeId?: string;
+  entryIds?: readonly string[];
+}
+
+function filterSql({ scopeId, entryIds }: Filter): { sql: string; args: string[] } {
+  const scope = scopeId ? " AND e.scope_id = ?" : "";
+  const ids = entryIds ? ` AND e.entry_id IN (${entryIds.map(() => "?").join(", ")})` : "";
+  return { sql: scope + ids, args: [...(scopeId ? [scopeId] : []), ...(entryIds ?? [])] };
+}
+
+/** `extraArgs` bind to `?` placeholders in `where`, in order, before the filter's own. */
+function loadRows(db: Database.Database, where: string, filter: Filter, extraArgs: readonly unknown[] = []): Row[] {
+  const { sql, args } = filterSql(filter);
   return db
-    .prepare(`SELECT ${entryColumns("e")}, s.name AS scope_name FROM entries e JOIN scopes s ON s.scope_id = e.scope_id WHERE ${where} ${scopeFilter}`)
-    .all(...args) as Row[];
+    .prepare(`SELECT ${entryColumns("e")}, s.name AS scope_name FROM entries e JOIN scopes s ON s.scope_id = e.scope_id WHERE ${where}${sql}`)
+    .all(...extraArgs, ...args) as Row[];
 }
 
 /** Jaccard similarity over lowercase word sets; a simple, explainable heuristic, not a model. */
@@ -70,8 +81,8 @@ function titleSimilarity(a: string, b: string): number {
   return intersection / union;
 }
 
-function findSupersededToArchive(db: Database.Database, scopeId: string | undefined, now: number): TidyFinding[] {
-  return loadRows(db, "e.status = 'superseded'", scopeId)
+function findSupersededToArchive(db: Database.Database, filter: Filter, now: number): TidyFinding[] {
+  return loadRows(db, "e.status = 'superseded'", filter)
     .map((row) => ({ row, ageDays: (now - hlcToMs(row.updated_hlc)) / DAY_MS }))
     .filter(({ ageDays }) => ageDays > SUPERSEDED_ARCHIVE_DAYS)
     .map(({ row, ageDays }) => ({
@@ -81,9 +92,9 @@ function findSupersededToArchive(db: Database.Database, scopeId: string | undefi
     }));
 }
 
-function findStaleToArchive(db: Database.Database, scopeId: string | undefined, now: number): TidyFinding[] {
+function findStaleToArchive(db: Database.Database, filter: Filter, now: number): TidyFinding[] {
   const findings: TidyFinding[] = [];
-  for (const row of loadRows(db, "e.status = 'active'", scopeId)) {
+  for (const row of loadRows(db, "e.status = 'active'", filter)) {
     const ageDays = (now - hlcToMs(row.updated_hlc)) / DAY_MS;
     if (ageDays <= STALE_ARCHIVE_AGE_DAYS) continue;
     const stats = db.prepare("SELECT last_read_at FROM read_stats WHERE entry_id = ?").get(row.entry_id) as { last_read_at: string } | undefined;
@@ -101,19 +112,19 @@ function findStaleToArchive(db: Database.Database, scopeId: string | undefined, 
   return findings;
 }
 
-function findReviewDue(db: Database.Database, scopeId: string | undefined): TidyFinding[] {
+function findReviewDue(db: Database.Database, filter: Filter): TidyFinding[] {
   const today = nowIso().slice(0, 10);
   return loadRows(
     db,
     "e.review_after IS NOT NULL AND e.review_after <= ? AND e.status NOT IN ('archived','deleted','superseded','quarantined')",
-    scopeId,
+    filter,
     [today],
   ).map((row) => ({ kind: "review-due" as const, ref: formatRef(row.scope_name, row.entry_id), reason: `review-by date ${row.review_after} has passed` }));
 }
 
-function findDuplicates(db: Database.Database, scopeId: string | undefined): TidyFinding[] {
+function findDuplicates(db: Database.Database, filter: Filter): TidyFinding[] {
   const groups = new Map<string, Row[]>();
-  for (const row of loadRows(db, "e.status = 'active'", scopeId)) {
+  for (const row of loadRows(db, "e.status = 'active'", filter)) {
     const key = `${row.scope_id}:${row.kind}`;
     const group = groups.get(key);
     if (group) group.push(row);
@@ -137,14 +148,13 @@ function findDuplicates(db: Database.Database, scopeId: string | undefined): Tid
   return findings;
 }
 
-function findStaleFlags(db: Database.Database, scopeId: string | undefined, now: number): TidyFinding[] {
-  const scopeFilter = scopeId ? "AND e.scope_id = ?" : "";
-  const args = scopeId ? [scopeId] : [];
+function findStaleFlags(db: Database.Database, filter: Filter, now: number): TidyFinding[] {
+  const { sql, args } = filterSql(filter);
   const rows = db
     .prepare(
       `SELECT f.flagged_hlc, e.entry_id, s.name AS scope_name FROM flags f
        JOIN entries e ON e.entry_id = f.entry_id JOIN scopes s ON s.scope_id = e.scope_id
-       WHERE f.resolved IS NULL ${scopeFilter}`,
+       WHERE f.resolved IS NULL${sql}`,
     )
     .all(...args) as { flagged_hlc: string; entry_id: string; scope_name: string }[];
   return rows
@@ -157,16 +167,31 @@ function findStaleFlags(db: Database.Database, scopeId: string | undefined, now:
     }));
 }
 
+const FINDERS: Readonly<Record<TidyKind, (db: Database.Database, filter: Filter, now: number) => TidyFinding[]>> = {
+  "archive-superseded": findSupersededToArchive,
+  "archive-stale": findStaleToArchive,
+  "review-due": findReviewDue,
+  duplicate: findDuplicates,
+  "stale-flag": findStaleFlags,
+};
+
 /** Read-only: every current finding, across every scope the caller has already read (filter by scopeId if given). Never changes anything. */
 export function findTidyCandidates(db: Database.Database, scopeId?: string): TidyFinding[] {
   const now = Date.now();
-  return [
-    ...findSupersededToArchive(db, scopeId, now),
-    ...findStaleToArchive(db, scopeId, now),
-    ...findReviewDue(db, scopeId),
-    ...findDuplicates(db, scopeId),
-    ...findStaleFlags(db, scopeId, now),
-  ];
+  return Object.values(FINDERS).flatMap((find) => find(db, { scopeId }, now));
+}
+
+/**
+ * Whether one finding still holds, looking only at its own entry or pair. `state` identifies what
+ * those entries held: any content or status change, or a new flag, gives a different value.
+ */
+export function recheckTidyFinding(db: Database.Database, finding: TidyFinding): { finding: TidyFinding; state: string } | undefined {
+  const refs = finding.other === undefined ? [finding.ref] : [finding.ref, finding.other];
+  const entryIds = refs.map((ref) => parseRef(ref)?.id ?? ref);
+  const current = FINDERS[finding.kind](db, { entryIds }, Date.now())[0];
+  if (!current) return undefined;
+  const revs = db.prepare("SELECT content_rev, status_rev, purged_at FROM entries WHERE entry_id = ?");
+  return { finding: current, state: JSON.stringify(entryIds.map((id) => [revs.get(id), openFlagIds(db, id)])) };
 }
 
 interface ResolvedEntry {
@@ -175,6 +200,7 @@ interface ResolvedEntry {
   status: string;
   status_rev: string;
   kind: string;
+  review_after: string | null;
   purged_at: string | null;
 }
 
@@ -182,7 +208,7 @@ interface ResolvedEntry {
 function resolveEntryRow(db: Database.Database, ref: string): ResolvedEntry {
   const parsed = parseRef(ref);
   const id = parsed ? parsed.id : ref;
-  const row = db.prepare("SELECT entry_id, scope_id, status, status_rev, kind, purged_at FROM entries WHERE entry_id = ?").get(id) as ResolvedEntry | undefined;
+  const row = db.prepare("SELECT entry_id, scope_id, status, status_rev, kind, review_after, purged_at FROM entries WHERE entry_id = ?").get(id) as ResolvedEntry | undefined;
   if (!row || row.purged_at !== null) throw new CtxdError("NOT_FOUND", `Entry not found: ${ref}`, {}, "ref");
   return row;
 }
@@ -215,22 +241,22 @@ export function setEntryStatus(ctx: WriteContext, ref: string, newStatus: string
  */
 export function setReviewAfter(ctx: WriteContext, entryId: string, value: string | null): void {
   const { db } = ctx;
-  const row = resolveEntryRow(db, entryId);
-  const current = db.prepare("SELECT review_after FROM entries WHERE entry_id = ?").get(row.entry_id) as { review_after: string | null };
-  const eventId = newId();
-  const hlc = nextEventHlc(db, ctx.clock);
-  const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
-  const payload = { review_after: value };
-  const prev = { review_after: current.review_after };
-  const nextSeq = allocateOriginSeq(db, ctx.nodeId);
+  // Immediate: the write lock is held from the read on, so no purge or status change can land in between.
   db.transaction(() => {
+    const row = resolveEntryRow(db, entryId);
+    const eventId = newId();
+    const hlc = nextEventHlc(db, ctx.clock);
+    const rev = makeRev(revVersion(row.status_rev) + 1, eventId);
+    const payload = { review_after: value };
+    const prev = { review_after: row.review_after };
+    const nextSeq = allocateOriginSeq(db, ctx.nodeId);
     db.prepare(
       `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
        VALUES (?, ?, ?, ?, ?, ?, 'status', 'status', ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
     ).run(eventId, ctx.nodeId, nextSeq, hlc, row.scope_id, row.entry_id, canonicalJson([row.status_rev]), rev, ctx.clientId, authoredPayloadJson(db, ctx.clientId, "status", "status", payload), canonicalJson(prev), nowIso());
     signStoredEvent(db, eventId, ctx.flags);
     applyEvent(db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev });
-  })();
+  }).immediate();
 }
 
 /** Pushes review_after forward by this entry's own default period again, i.e. "I reviewed it, remind me later." A kind with no default cannot reach a review-due finding in the first place. */
@@ -279,4 +305,12 @@ export function applyTidyFinding(ctx: WriteContext, finding: TidyFinding): TidyA
         "ref",
       );
   }
+}
+
+/**
+ * Applies a finding the user accepted, only if it still holds and nothing about its entries changed
+ * since `state` was read. The check and the write share one transaction. Undefined: nothing applied.
+ */
+export function applyTidyFindingIfUnchanged(ctx: WriteContext, finding: TidyFinding, state: string): TidyApplyResult | undefined {
+  return ctx.db.transaction(() => (recheckTidyFinding(ctx.db, finding)?.state === state ? applyTidyFinding(ctx, finding) : undefined)).immediate();
 }

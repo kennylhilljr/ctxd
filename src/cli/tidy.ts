@@ -14,7 +14,7 @@ import { parseArgs } from "node:util";
 import { join } from "node:path";
 import { resolveDataDir, resolveHumanWriteContext } from "./common.js";
 import { openDatabase } from "../store/db.js";
-import { findTidyCandidates, applyTidyFinding, type TidyFinding } from "../store/tidy.js";
+import { findTidyCandidates, applyTidyFinding, applyTidyFindingIfUnchanged, recheckTidyFinding, type TidyFinding } from "../store/tidy.js";
 import { CtxdError } from "../core/errors.js";
 
 function resolveScopeId(db: import("better-sqlite3").Database, scopeName: string | undefined): string | undefined {
@@ -56,20 +56,20 @@ function describeFinding(f: TidyFinding): string {
 }
 
 /** Asks about each finding in turn and applies only the accepted ones. Returns the exit code. */
-async function askEach(db: import("better-sqlite3").Database, scopeId: string | undefined, findings: TidyFinding[], prompt: TidyPrompt): Promise<number> {
+async function askEach(db: import("better-sqlite3").Database, findings: TidyFinding[], prompt: TidyPrompt): Promise<number> {
   const ctx = resolveHumanWriteContext(db);
   let code = 0;
   for (const finding of findings) {
     // An earlier answer, or another process, may have settled this one since the list was made.
-    const holds = findTidyCandidates(db, scopeId).some((f) => f.kind === finding.kind && f.ref === finding.ref && f.other === finding.other);
-    if (!holds) continue;
-    console.log(describeFinding(finding));
+    const shown = recheckTidyFinding(db, finding);
+    if (!shown) continue;
+    console.log(describeFinding(shown.finding));
     const answer = (await prompt.ask("[a]ccept, [s]kip, [q]uit (default: skip): ")).trim().toLowerCase();
     if (answer === "q" || answer === "quit") break;
     if (answer !== "a" && answer !== "accept") continue;
     try {
-      const result = applyTidyFinding(ctx, finding);
-      console.log(`ctxd tidy: ${result.ref} -> ${result.action}`);
+      const result = applyTidyFindingIfUnchanged(ctx, shown.finding, shown.state);
+      console.log(result ? `ctxd tidy: ${result.ref} -> ${result.action}` : `ctxd tidy: ${shown.finding.ref} changed while you were deciding; nothing applied.`);
     } catch (err) {
       if (!(err instanceof CtxdError)) throw err;
       console.error(`ctxd tidy: ${err.message}`);
@@ -102,7 +102,7 @@ export async function run(argv: string[], prompt: TidyPrompt = terminalPrompt): 
     const findings = findTidyCandidates(db, scopeId);
 
     if (values.apply === undefined) {
-      if (prompt.interactive && findings.length > 0) return await askEach(db, scopeId, findings, prompt);
+      if (prompt.interactive && findings.length > 0) return await askEach(db, findings, prompt);
       printFindings(findings);
       return 0;
     }
