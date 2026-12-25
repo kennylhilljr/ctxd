@@ -69,11 +69,12 @@ function remote(f: Fixture, entryId: string, parentRev: string, physical: number
 }
 
 /** A brief with two concurrent edits: `losing` has the earlier HLC. */
-function lwwConflict(f: Fixture, title: string, losing: string, winning: string): { id: string; ref: string } {
+function lwwConflict(f: Fixture, title: string, losing: string, winning: string): { id: string; ref: string; wonRev: string } {
   const created = write(f, f.humanId, "brief", title, "v0");
   applyEvent(f.db, remote(f, created.id, created.rev, 1000, "content", { body: losing }));
-  applyEvent(f.db, remote(f, created.id, created.rev, 2000, "content", { body: winning }));
-  return created;
+  const winner = remote(f, created.id, created.rev, 2000, "content", { body: winning });
+  applyEvent(f.db, winner);
+  return { ...created, wonRev: winner.rev };
 }
 
 function output(f: Fixture): string {
@@ -102,7 +103,38 @@ describe("TS-5: auto-resolved conflicts show the losing version", () => {
     applyEvent(f.db, remote(f, created.id, created.rev, 2000, "status", { status: "archived" }));
     applyEvent(f.db, remote(f, created.id, created.rev, 1000, "status", { status: "superseded" }));
 
-    expect(output(f)).toContain("current status: archived; losing status: superseded");
+    expect(output(f)).toContain("winning status: archived; losing status: superseded");
+  });
+
+  it("keeps showing the original winner after later edits and a second conflict", () => {
+    const f = setup();
+    const first = lwwConflict(f, "Daily", "first loser", "first winner");
+    const later = remote(f, first.id, first.wonRev, 3000, "content", { body: "later edit" });
+    applyEvent(f.db, later);
+
+    expect(buildReviewReport(f.db).auto_resolved).toMatchObject([{ won: { body: "first winner" }, lost: { body: "first loser" }, current: { body: "later edit" } }]);
+    expect(output(f)).toMatch(/winning version:[^]*\| first winner[^]*losing version:[^]*\| first loser[^]*current version:[^]*\| later edit/);
+
+    applyEvent(f.db, remote(f, first.id, later.rev, 4000, "content", { body: "second loser" }));
+    applyEvent(f.db, remote(f, first.id, later.rev, 5000, "content", { body: "second winner" }));
+
+    expect(buildReviewReport(f.db).auto_resolved).toMatchObject([
+      { won: { body: "second winner" }, lost: { body: "second loser" } },
+      { won: { body: "first winner" }, lost: { body: "first loser" } },
+    ]);
+  });
+
+  it("keeps showing the winning status after the status changes again", () => {
+    const f = setup();
+    const created = write(f, f.humanId, "task", "T", "b");
+    const winner = remote(f, created.id, created.rev, 2000, "status", { status: "archived" });
+    applyEvent(f.db, winner);
+    applyEvent(f.db, remote(f, created.id, created.rev, 1000, "status", { status: "superseded" }));
+    applyEvent(f.db, remote(f, created.id, winner.rev, 3000, "status", { status: "active" }));
+
+    const out = output(f);
+    expect(out).toContain("winning status: archived; losing status: superseded");
+    expect(out).toContain("current status: active");
   });
 
   it("never shows a purged losing version, even if its sibling row survives", () => {
@@ -173,11 +205,15 @@ describe("TS-5: holding scopes", () => {
     expect(output(f)).not.toContain("Holding scopes");
   });
 
-  it("bounds the entries of one scope and counts the rest", () => {
+  it("bounds the entries of one scope, counts the rest and lists none of them under Proposed", () => {
     const f = setup();
     for (let i = 0; i < REVIEW_LIMITS.heldPerScope + 4; i++) write(f, f.agentId, "note", `Held ${i}`, "b");
+    const ids = (f.db.prepare("SELECT entry_id FROM entries ORDER BY created_hlc").all() as { entry_id: string }[]).map((r) => r.entry_id);
 
     const out = output(f);
+    const times = (id: string) => out.split(`ctxd:_hold.agent-a/${id}`).length - 1;
+    expect(ids.map(times)).toEqual(ids.map((_, i) => (i < REVIEW_LIMITS.heldPerScope ? 1 : 0)));
+    expect(out).not.toContain("Proposed:");
     expect(out).toContain(`${REVIEW_LIMITS.heldPerScope + 4} waiting`);
     expect(out).toContain("4 more waiting left out");
   });

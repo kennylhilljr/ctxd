@@ -32,7 +32,7 @@ import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { listAccessRequests, type AccessRequestView } from "./hold.js";
 import { nextEventHlc } from "./hlc.js";
-import { contentConflictSiblingIds, contentStateAt, statusStateAt } from "./status-history.js";
+import { contentConflictSiblingIds, contentStateAt, revChain, statusStateAt } from "./status-history.js";
 
 export interface ReviewRule {
   kind: string;
@@ -102,12 +102,13 @@ export interface ContentVersion {
 }
 
 /**
- * A last-writer-wins outcome (SPEC 7.4): the entry's current version and the one that lost, so the
- * owner can recover it. `lost` is null when this node cannot rebuild the losing version.
+ * A last-writer-wins outcome (SPEC 7.4): the revision that won the fork, the one that lost, so the
+ * owner can recover it, and the entry as it is now, which later changes may have moved on. `won` or
+ * `lost` is null when this node cannot rebuild that revision.
  */
 export type AutoResolved = { ref: string; at: string } & (
-  | { part: "content"; current: ContentVersion; lost: ContentVersion | null }
-  | { part: "status"; current: string; lost: string | null }
+  | { part: "content"; won: ContentVersion | null; lost: ContentVersion | null; current: ContentVersion }
+  | { part: "status"; won: string | null; lost: string | null; current: string }
 );
 
 /** An open quarantine batch and how many of its entries still wait for a release or revert. */
@@ -166,11 +167,13 @@ function entryRef(db: Database.Database, scopeId: string, entryId: string): stri
   return formatRef(scope.name, entryId);
 }
 
-function itemsByStatus(db: Database.Database, status: string): ReviewItem[] {
+/** Proposed entries in a holding scope are left to the bounded holding scopes section (TS-5). */
+function itemsByStatus(db: Database.Database, status: "proposed" | "conflicted"): ReviewItem[] {
+  const listedElsewhere = status === "proposed" ? "AND e.scope_id NOT IN (SELECT scope_id FROM scopes WHERE kind = 'hold')" : "";
   const rows = db
     .prepare(
       `SELECT e.entry_id, e.scope_id, e.kind, e.title, e.created_by, e.created_hlc
-       FROM entries e WHERE e.status = ? ORDER BY e.created_hlc DESC`,
+       FROM entries e WHERE e.status = ? ${listedElsewhere} ORDER BY e.created_hlc DESC`,
     )
     .all(status) as { entry_id: string; scope_id: string; kind: string; title: string; created_by: string; created_hlc: string }[];
   return rows.map((r) => ({
@@ -212,6 +215,17 @@ function flaggedEntries(db: Database.Database): FlaggedEntry[] {
 }
 
 /**
+ * The revision that beat `lostRev` (SPEC 7.4): the first one the winning history, the chain under
+ * `headRev`, took after the point where the two forked. Later changes on that chain are not it.
+ */
+function winningRev(db: Database.Database, entryId: string, headRev: string, lostRev: string): string | undefined {
+  const lost = new Set(revChain(db, entryId, lostRev).map((e) => e.rev));
+  const winning = revChain(db, entryId, headRev);
+  const fork = winning.findIndex((e) => lost.has(e.rev));
+  return fork > 0 && winning[fork]!.rev !== lostRev ? winning[fork - 1]!.rev : undefined;
+}
+
+/**
  * Newest first. A purged entry is never listed: purge drops its siblings, and the `purged_at` filter
  * keeps any row that survived from showing erased content (SPEC 7.6.6).
  */
@@ -223,7 +237,7 @@ function autoResolved(db: Database.Database): { items: AutoResolved[]; omitted: 
   const total = (db.prepare(`SELECT COUNT(*) AS n ${from}`).get() as { n: number }).n;
   const rows = db
     .prepare(
-      `SELECT es.part, es.rev, e.entry_id, e.scope_id, e.title, e.summary, e.body, e.tags, e.status, ev.hlc ${from}
+      `SELECT es.part, es.rev, e.entry_id, e.scope_id, e.title, e.summary, e.body, e.tags, e.status, e.content_rev, e.status_rev, ev.hlc ${from}
        ORDER BY ev.hlc DESC, es.event_id LIMIT ?`,
     )
     .all(REVIEW_LIMITS.autoResolved) as {
@@ -236,6 +250,8 @@ function autoResolved(db: Database.Database): { items: AutoResolved[]; omitted: 
     body: string;
     tags: string;
     status: string;
+    content_rev: string;
+    status_rev: string;
     hlc: string;
   }[];
   const version = (v: { title: string; summary: string; body: string; tags: string }): ContentVersion => ({
@@ -246,9 +262,16 @@ function autoResolved(db: Database.Database): { items: AutoResolved[]; omitted: 
   });
   const items = rows.map((r): AutoResolved => {
     const base = { ref: entryRef(db, r.scope_id, r.entry_id), at: r.hlc };
-    if (r.part === "status") return { ...base, part: "status", current: r.status, lost: statusStateAt(db, r.entry_id, r.rev)?.status ?? null };
-    const lost = contentStateAt(db, r.entry_id, r.rev);
-    return { ...base, part: "content", current: version(r), lost: lost ? version(lost) : null };
+    const won = winningRev(db, r.entry_id, r.part === "status" ? r.status_rev : r.content_rev, r.rev);
+    if (r.part === "status") {
+      const statusAt = (rev: string) => statusStateAt(db, r.entry_id, rev)?.status ?? null;
+      return { ...base, part: "status", won: won ? statusAt(won) : null, lost: statusAt(r.rev), current: r.status };
+    }
+    const contentAt = (rev: string) => {
+      const state = contentStateAt(db, r.entry_id, rev);
+      return state ? version(state) : null;
+    };
+    return { ...base, part: "content", won: won ? contentAt(won) : null, lost: contentAt(r.rev), current: version(r) };
   });
   return { items, omitted: total - items.length };
 }

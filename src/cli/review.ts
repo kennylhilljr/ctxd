@@ -95,12 +95,15 @@ export function printReport(report: ReviewReport): void {
     for (const i of report.auto_resolved) {
       console.log(`  ${i.ref} (${i.at})`);
       if (i.part === "status") {
-        console.log(`    current status: ${i.current}; losing status: ${i.lost ?? "unavailable"}`);
+        console.log(`    winning status: ${i.won ?? "unavailable"}; losing status: ${i.lost ?? "unavailable"}`);
+        if (i.current !== i.won) console.log(`    current status: ${i.current}`);
         continue;
       }
-      printVersion("current version", i.current, i.lost);
-      if (i.lost) printVersion("losing version", i.lost, i.current);
+      if (i.won) printVersion("winning version", i.won, i.lost);
+      else console.log("    winning version: unavailable");
+      if (i.lost) printVersion("losing version", i.lost, i.won);
       else console.log("    losing version: unavailable");
+      if (JSON.stringify(i.current) !== JSON.stringify(i.won)) printVersion("current version", i.current, i.won);
     }
     printLeftOut(report.auto_resolved_omitted, "auto-resolved");
   }

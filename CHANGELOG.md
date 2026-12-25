@@ -6,7 +6,7 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
 
-The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the losing version next to the current one so it can be recovered. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
+The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the winning and the losing version so the loser can be recovered, plus the current one if it has since changed. Proposed entries in a holding scope are now listed only under that scope, not under proposed. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
 
 ### `ctxd client add` accepts `--scopes`, `--access` and `--for` ([#391](https://github.com/kennylhilljr/ctxd/issues/391))
 
