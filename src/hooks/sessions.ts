@@ -52,6 +52,16 @@ export function lastSeenHlc(db: Database.Database, sessionRef: string, clientId:
   return row?.last_seen_hlc;
 }
 
+/**
+ * What one event wrote to its session row, to tell later whether a newer event has replaced it.
+ * The state is part of it because hook processes that start in the same millisecond can stamp the
+ * same HLC; two that also share a state are the same kind of event and record the same thing.
+ */
+export interface SessionUpdate {
+  state: SessionState;
+  lastSeenHlc: string;
+}
+
 const PHASE_MAX_CHARS = 200;
 
 /** The session's newest active claim: not released, expired or suspended (SPEC 7.6.2). */
@@ -75,8 +85,12 @@ function activeClaim(db: Database.Database, sessionRef: string, clientId: string
  * state update or the hook its result (SPEC 9.1). The claim is read under the write lock
  * (IMMEDIATE), so a purge commits either before it, and there is no claim to copy a title from, or
  * after it, and clears what was written (Spec 7.6.6).
+ *
+ * `update` is the session update this event made: when a newer event has replaced it (a startup
+ * that cleared the value while a slow Stop was still running), nothing is written. The SessionEnd
+ * worker passes none, since it only ever clears a value no claim backs.
  */
-export function recordRecovery(db: Database.Database, event: CtxdHookEvent, sessionRef: string, clientId: string): void {
+export function recordRecovery(db: Database.Database, event: CtxdHookEvent, sessionRef: string, clientId: string, update?: SessionUpdate): void {
   if (event !== "stop" && event !== "session-end") return;
   try {
     db.transaction(() => {
@@ -85,17 +99,24 @@ export function recordRecovery(db: Database.Database, event: CtxdHookEvent, sess
       const recovery: RecoveryIntent | null = claim
         ? { task_id: claim.task_id, phase: sanitizeCapture(claim.title ?? "", PHASE_MAX_CHARS).replace(/\s+/g, " ").trim(), last_request_summary: "" }
         : null;
-      db.prepare("UPDATE sessions SET recovery = ? WHERE session_ref = ? AND client_id = ?").run(recovery && JSON.stringify(recovery), sessionRef, clientId);
+      db.prepare(
+        `UPDATE sessions SET recovery = ? WHERE session_ref = ? AND client_id = ?
+         AND state = COALESCE(?, state) AND last_seen_hlc = COALESCE(?, last_seen_hlc)`,
+      ).run(recovery && JSON.stringify(recovery), sessionRef, clientId, update?.state ?? null, update?.lastSeenHlc ?? null);
     }).immediate();
   } catch {
     // Best effort: the previous value stays.
   }
 }
 
-/** Upserts the row and returns the `last_seen_hlc` it had before, which this call overwrites (read moment R2); undefined for a new row or an event that changes no state. */
-export function upsertSession(db: Database.Database, input: UpsertSessionInput): string | undefined {
+/**
+ * Upserts the row and returns this call's update with the `last_seen_hlc` the row had before, which
+ * this call overwrites (read moment R2; undefined for a new row). Undefined for an event that
+ * changes no state.
+ */
+export function upsertSession(db: Database.Database, input: UpsertSessionInput): { previousSeen: string | undefined; update: SessionUpdate } | undefined {
   const state = STATE_FOR_EVENT[input.event];
-  if (!state) return;
+  if (!state) return undefined;
   const previousSeen = lastSeenHlc(db, input.sessionRef, input.clientId);
   const hlc = new HlcClock(input.nodeId).tick();
   const existing = db.prepare("SELECT started_at FROM sessions WHERE session_ref = ?").get(input.sessionRef) as
@@ -114,5 +135,5 @@ export function upsertSession(db: Database.Database, input: UpsertSessionInput):
        client_id = excluded.client_id, scope_id = excluded.scope_id, state = excluded.state,
        last_seen_hlc = excluded.last_seen_hlc, head = excluded.head${setRecovery}`,
   ).run(input.sessionRef, input.clientId, input.scopeId, state, startedAt, hlc, input.head ?? null, input.cwd ?? null, recovery);
-  return previousSeen;
+  return { previousSeen, update: { state, lastSeenHlc: hlc } };
 }

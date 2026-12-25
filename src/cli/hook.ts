@@ -152,7 +152,7 @@ export async function dispatchWithDb(
   // and PostToolUse fire once per tool call and must stay cheap.
   const head = eventTouchesSessionState(event) ? gitHead(cwd) : undefined;
 
-  const previousSeen = upsertSession(db, {
+  const upserted = upsertSession(db, {
     sessionRef,
     clientId: client.client_id,
     scopeId: scopeRow?.scope_id ?? null,
@@ -166,7 +166,7 @@ export async function dispatchWithDb(
   // R2: a resume reads from this session's own last visit. A fork has a new session id, so it reads
   // from the parent's, and only when the hook input names the parent.
   const variant = event === "session-start" ? (sourceField ?? triggerField) : undefined;
-  let lastReadHlc = variant === "resume" ? previousSeen : undefined;
+  let lastReadHlc = variant === "resume" ? upserted?.previousSeen : undefined;
   const parentId = input.parent_session_id;
   if (variant === "fork" && typeof parentId === "string" && isSafeSessionRef(parentId)) {
     lastReadHlc = lastSeenHlc(db, `${clientName}:${parentId}`, client.client_id);
@@ -175,7 +175,7 @@ export async function dispatchWithDb(
   // HK-13, after the handler so its result never depends on this write, and only with time left for
   // the longest lock wait: the wait is synchronous, so the deadline timer cannot cut it short.
   const recordRecoveryInTime = (): void => {
-    if (remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS) recordRecovery(db, event, sessionRef, client.client_id);
+    if (remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS) recordRecovery(db, event, sessionRef, client.client_id, upserted?.update);
   };
 
   const handler = HOOK_HANDLERS[event];

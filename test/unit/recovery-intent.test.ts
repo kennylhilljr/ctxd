@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import * as fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
@@ -12,7 +12,7 @@ import { purgeEntry } from "../../src/store/purge.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { applyEvent } from "../../src/sync/apply.js";
 import { servePull } from "../../src/sync/pull.js";
-import { dispatchWithDb, type HookResult } from "../../src/cli/hook.js";
+import { dispatchWithDb, HOOK_HANDLERS, type HookResult } from "../../src/cli/hook.js";
 import "../../src/hooks/handlers.js";
 import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
 import type { CtxdHookEvent } from "../../src/hooks/adapters.js";
@@ -265,6 +265,39 @@ describe("HK-13 recovery intent", () => {
     expect(fired()).toBe(true);
     expect(recovery(f)).toBeNull();
     other.close();
+  });
+
+  // With the clock frozen both hooks stamp the same last_seen_hlc, as two processes in one millisecond can.
+  it.each([
+    ["later", false],
+    ["in the same millisecond", true],
+  ])("HK-13: a Stop still running when a new startup arrives %s does not bring the value back", async (_when, frozen) => {
+    const f = setup();
+    await stoppedWithClaim(f);
+    const stop = HOOK_HANDLERS.stop!;
+    let resumeStop!: () => void;
+    const paused = new Promise<void>((resolve) => (resumeStop = resolve));
+    HOOK_HANDLERS.stop = async (ctx) => {
+      await paused;
+      return stop(ctx);
+    };
+    if (frozen) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1000 });
+    try {
+      const stopping = hook(f, "stop", { last_assistant_message: "Done. The task is complete." });
+      if (!frozen) await new Promise((resolve) => setTimeout(resolve, 5));
+      await hook(f, "session-start", { source: "startup" });
+      expect(recovery(f)).toBeNull();
+      resumeStop();
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+      HOOK_HANDLERS.stop = stop;
+    }
+    expect(recovery(f)).toBeNull();
+    expect(f.db.prepare("SELECT state FROM sessions WHERE session_ref = ?").get(SESSION)).toEqual({ state: "active" });
+
+    await hook(f, "stop"); // the new session's own Stop still records
+    expect(recovery(f)).not.toBeNull();
   });
 });
 
