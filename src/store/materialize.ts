@@ -816,6 +816,9 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     const before = db.prepare("SELECT rowid, title, body, tags, purged_at, updated_hlc FROM entries WHERE entry_id = ?").get(e.entryId) as
       | { rowid: number; title: string; body: string; tags: string; purged_at: string | null; updated_hlc: string }
       | undefined;
+    // A session's recovery intent holds a copy of the task title (HK-13). It is local to this node,
+    // not part of the convergent row, so every purge erases it, a stale one included.
+    db.prepare("UPDATE sessions SET recovery = NULL WHERE CASE WHEN json_valid(recovery) THEN json_extract(recovery, '$.task_id') END = ?").run(e.entryId);
     // Two nodes can each independently purge the same entry while partitioned (their own,
     // possibly differently-fingerprinted, unsynced content). Sync's apply.ts lets every purge
     // event through rather than treating the second one as a stripped late arrival, so that
@@ -839,8 +842,6 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // this purge strips too, so a rebuild or a node that first syncs after the purge never has them
     // (Spec 7.3, 7.6.6, #354). Drop them here, live and in replay alike, so every node converges.
     db.prepare("DELETE FROM leases WHERE task_id = ?").run(e.entryId);
-    // A session's recovery intent holds a copy of the task title (HK-13), so it goes too.
-    db.prepare("UPDATE sessions SET recovery = NULL WHERE CASE WHEN json_valid(recovery) THEN json_extract(recovery, '$.task_id') END = ?").run(e.entryId);
     db.prepare("DELETE FROM entry_siblings WHERE entry_id = ? AND part = 'claim'").run(e.entryId);
     db.prepare("DELETE FROM claim_overlaps WHERE task_id = ? OR other_task_id = ?").run(e.entryId, e.entryId);
     // UPSERT, not a plain UPDATE (SPEC v7 7.6.6): a rebuild replays the create event neutered to

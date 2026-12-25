@@ -21,9 +21,9 @@ import { openDatabase } from "../store/db.js";
 import { isSafeSessionRef } from "../hooks/checkpoint.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent, type HookAdapter } from "../hooks/adapters.js";
 import { isBypassed, resolveScope } from "../hooks/scope.js";
-import { eventTouchesSessionState, lastSeenHlc, recoveryForEvent, upsertSession } from "../hooks/sessions.js";
+import { eventTouchesSessionState, lastSeenHlc, recordRecovery, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
-import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
+import { HOOK_EXIT_RESERVE_MS, remainingHookMs, setHookDeadline } from "../hooks/deadline.js";
 import { personaScope, resolveSessionPersona, sessionDir } from "../access/persona.js";
 import { recordSessionPersona } from "../hooks/sessionPersona.js";
 
@@ -159,7 +159,6 @@ export async function dispatchWithDb(
     event,
     nodeId: node.node_id,
     clearRecovery,
-    recovery: recoveryForEvent(db, event, sessionRef, client.client_id),
     head,
     cwd,
   });
@@ -173,8 +172,17 @@ export async function dispatchWithDb(
     lastReadHlc = lastSeenHlc(db, `${clientName}:${parentId}`, client.client_id);
   }
 
+  // HK-13, after the handler so its result never depends on this write, and only with time left for
+  // the longest lock wait: the wait is synchronous, so the deadline timer cannot cut it short.
+  const recordRecoveryInTime = (): void => {
+    if (remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS) recordRecovery(db, event, sessionRef, client.client_id);
+  };
+
   const handler = HOOK_HANDLERS[event];
-  if (!handler) return undefined;
+  if (!handler) {
+    recordRecoveryInTime();
+    return undefined;
+  }
 
   // The persona, as the launcher chooses it (LLD MCP server 8.4 steps 1, 3 and 4): an explicit
   // --scope, else the scope of the session's directory (CLAUDE_PROJECT_DIR when the client sets
@@ -212,7 +220,11 @@ export async function dispatchWithDb(
     assumedPools,
     lastReadHlc,
   };
-  return await handler(ctx);
+  try {
+    return await handler(ctx);
+  } finally {
+    recordRecoveryInTime();
+  }
 }
 
 /**

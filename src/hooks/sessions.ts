@@ -32,7 +32,7 @@ export interface UpsertSessionInput {
   nodeId: string;
   /** SessionStart "startup" clears recovery; "resume" and "compact" keep it (SPEC 9.2). */
   clearRecovery?: boolean;
-  /** Explicit recovery to set (null clears it; see recoveryForEvent); omit to leave the existing value alone. */
+  /** Explicit recovery to set (null clears it); omit to leave the existing value alone. Hooks record theirs with recordRecovery instead. */
   recovery?: RecoveryIntent | null;
   head?: string | null;
   /** The session's cwd, recorded only on its first upsert (SessionStart): left out of the ON CONFLICT SET below so it survives for the session's life rather than tracking whatever cwd a later event happens to report. */
@@ -67,30 +67,28 @@ function activeClaim(db: Database.Database, sessionRef: string, clientId: string
 
 /**
  * HK-13's `recovery` update for one event (SPEC 9.2): Stop records the claimed task, SessionEnd
- * clears the value when no claim is held, and every other case returns undefined (keep it). The
- * task title is the only text stored, redacted; prompt and reply text never are. PreCompact has
- * no request summary to record (the LLD's accepted limitation), so it stays empty. Never throws.
+ * clears the value when no claim is held, and every other event keeps it. The task title is the
+ * only text stored, redacted; prompt and reply text never are. PreCompact has no request summary
+ * to record (the LLD's accepted limitation), so it stays empty.
+ *
+ * Kept apart from upsertSession, and never throws, so a failure here cannot cost the session its
+ * state update or the hook its result (SPEC 9.1). The claim is read under the write lock
+ * (IMMEDIATE), so a purge commits either before it, and there is no claim to copy a title from, or
+ * after it, and clears what was written (Spec 7.6.6).
  */
-export function recoveryForEvent(db: Database.Database, event: CtxdHookEvent, sessionRef: string, clientId: string): RecoveryIntent | null | undefined {
-  if (event !== "stop" && event !== "session-end") return undefined;
+export function recordRecovery(db: Database.Database, event: CtxdHookEvent, sessionRef: string, clientId: string): void {
+  if (event !== "stop" && event !== "session-end") return;
   try {
-    const claim = activeClaim(db, sessionRef, clientId);
-    if (event === "session-end") return claim ? undefined : null;
-    if (!claim) return undefined;
-    const phase = sanitizeCapture(claim.title ?? "", PHASE_MAX_CHARS).replace(/\s+/g, " ").trim();
-    return { task_id: claim.task_id, phase, last_request_summary: "" };
+    db.transaction(() => {
+      const claim = activeClaim(db, sessionRef, clientId);
+      if ((event === "stop") !== (claim !== undefined)) return; // Stop without a claim, or SessionEnd with one: keep the value
+      const recovery: RecoveryIntent | null = claim
+        ? { task_id: claim.task_id, phase: sanitizeCapture(claim.title ?? "", PHASE_MAX_CHARS).replace(/\s+/g, " ").trim(), last_request_summary: "" }
+        : null;
+      db.prepare("UPDATE sessions SET recovery = ? WHERE session_ref = ? AND client_id = ?").run(recovery && JSON.stringify(recovery), sessionRef, clientId);
+    }).immediate();
   } catch {
-    return undefined; // recording is never worth changing what the hook does (SPEC 9.1)
-  }
-}
-
-/** Clears `recovery` once the session holds no claim, for the SessionEnd worker, whose mechanical release runs after the hook. Never throws. */
-export function clearRecoveryIfUnclaimed(db: Database.Database, sessionRef: string, clientId: string): void {
-  try {
-    if (activeClaim(db, sessionRef, clientId)) return;
-    db.prepare("UPDATE sessions SET recovery = NULL WHERE session_ref = ? AND client_id = ?").run(sessionRef, clientId);
-  } catch {
-    // A failed record is not worth failing the SessionEnd work over.
+    // Best effort: the previous value stays.
   }
 }
 
@@ -100,10 +98,13 @@ export function upsertSession(db: Database.Database, input: UpsertSessionInput):
   if (!state) return;
   const previousSeen = lastSeenHlc(db, input.sessionRef, input.clientId);
   const hlc = new HlcClock(input.nodeId).tick();
-  const existing = db.prepare("SELECT recovery, started_at FROM sessions WHERE session_ref = ?").get(input.sessionRef) as
-    | { recovery: string | null; started_at: string }
+  const existing = db.prepare("SELECT started_at FROM sessions WHERE session_ref = ?").get(input.sessionRef) as
+    | { started_at: string }
     | undefined;
-  const recovery = input.clearRecovery ? null : input.recovery !== undefined ? (input.recovery ? JSON.stringify(input.recovery) : null) : existing?.recovery ?? null;
+  const recovery = input.clearRecovery || !input.recovery ? null : JSON.stringify(input.recovery);
+  // A kept value is left out of the update, not read and written back: that could restore a task
+  // title another process purged in between.
+  const setRecovery = input.clearRecovery || input.recovery !== undefined ? ", recovery = excluded.recovery" : "";
   const startedAt = existing?.started_at ?? nowIso();
 
   db.prepare(
@@ -111,7 +112,7 @@ export function upsertSession(db: Database.Database, input: UpsertSessionInput):
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (session_ref) DO UPDATE SET
        client_id = excluded.client_id, scope_id = excluded.scope_id, state = excluded.state,
-       last_seen_hlc = excluded.last_seen_hlc, head = excluded.head, recovery = excluded.recovery`,
+       last_seen_hlc = excluded.last_seen_hlc, head = excluded.head${setRecovery}`,
   ).run(input.sessionRef, input.clientId, input.scopeId, state, startedAt, hlc, input.head ?? null, input.cwd ?? null, recovery);
   return previousSeen;
 }
