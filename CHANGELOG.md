@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Feature: `ctxd review` rejects, edits and approves, and approves and remembers proposed entries ([#371](https://github.com/kennylhilljr/ctxd/issues/371))
+
+`ctxd review --reject <ref>` archives a proposed entry. `--edit <ref>` on a proposed entry changes it and makes it active in one transaction. `--approve <ref> --remember` approves it and adds the auto-accept rule for its scope, kind and author; with `review.remembered_rules` off it changes nothing. All are human only. See [cli-reference-v10](docs/contracts/cli-reference-v10.md).
+
 ### Add: `ctxd show --at`, `ctxd ls --all` and `ctxd stats --since` ([#390](https://github.com/kennylhilljr/ctxd/issues/390))
 
 `ctxd show <ref> --at <time>` shows an entry as it was then; `--as-of` still works as an alias. `ctxd ls <path> --all` also lists the quarantined, deleted, superseded, archived and purged entries under the path; a purged entry shows only its reference. `ctxd stats --since <time>` counts only calls from that time on, and adds the five largest responses and the brief sizes against their budgets; this report reads only the metrics, so it names clients by id. A time is an ISO date or an age such as `7d`; an invalid one exits 1. Output without these options is unchanged.
