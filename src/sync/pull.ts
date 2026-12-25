@@ -10,6 +10,8 @@ import { verifySigningCutoff, type SigningCutoff } from "../security/event-signa
 import type { SealedKeyProvider } from "../sealed/key-provider.js";
 import { decryptSealed, encryptSealed, type CiphertextEnvelope } from "../sealed/crypto.js";
 import type { SealedPoolStore } from "../sealed/store.js";
+import { purgedSlug } from "../fsview/paths.js";
+import { requestHash } from "../store/idempotency.js";
 import { scrubAfterPurge } from "../store/purge.js";
 import { syncSignalsForScope } from "../journal/sync.js";
 
@@ -22,8 +24,6 @@ export interface PullRequest {
   withheld?: WithheldFrom[];
   /** The `late` of this server's last response: how far the requester has read its late events. */
   late?: number;
-  /** Ids of events the requester holds of entries this server announced as `purged`: proof that it has them. */
-  have?: string[];
 }
 
 /** From `from` on, the requester has not been sent `origin`'s events in `scope`, because a pool's replication default withheld them (PA-8). */
@@ -43,8 +43,8 @@ export interface PullResponse {
   resumed?: { scope: string; origin: string; from: number | null }[];
   /** How far this response has read the server's `late_events`; the puller sends it back. */
   late?: number;
-  /** On the last page: the entries purged in each scope a pool default withholds from the requester, as SHA-256 of the entry id. */
-  purged?: { scope: string; entries: string[] }[];
+  /** On the last page: purges the requester may not have in full, for it to erase its copy and to pass on. */
+  purge_notices?: PurgeNotice[];
   /**
    * The serving node's own signature cutoff, signed with its key (#113, LLD replication 7.7): a
    * puller that binds this node accepts its unsigned events below it. Absent when the node has
@@ -52,6 +52,13 @@ export interface PullResponse {
    */
   signing?: SigningCutoff;
 }
+
+/**
+ * A purge event without its payload (the fingerprint and the reason), its entry id replaced by the
+ * id's SHA-256. The signature covers the entry id and the payload's hash, so a node that has the
+ * entry can verify the notice, and a node that does not can only pass it on.
+ */
+export type PurgeNotice = WireEvent;
 
 export interface EncryptedWireEvent { sealed: true; pool_id: string; event_id: string; envelope: CiphertextEnvelope }
 
@@ -65,15 +72,33 @@ function parseWithheld(value: unknown): WithheldFrom[] | undefined {
 }
 
 /** The optional catch-up fields of an untrusted request, without anything malformed. */
-export function parseCatchUp(body: Partial<PullRequest>): Pick<PullRequest, "withheld" | "late" | "have"> {
+export function parseCatchUp(body: Partial<PullRequest>): Pick<PullRequest, "withheld" | "late"> {
   return {
     withheld: parseWithheld(body.withheld),
     late: Number.isSafeInteger(body.late) ? body.late : undefined,
-    have: Array.isArray(body.have) ? body.have.filter((id) => typeof id === "string") : undefined,
   };
 }
 
 const hashId = (entryId: string): string => createHash("sha256").update(entryId).digest("hex");
+
+/** The notice with only its known fields, in a fixed order; every field a purge event always leaves empty is set here, not read. */
+function toNotice(e: Pick<WireEvent, "eventId" | "schemaVersion" | "originNode" | "originSeq" | "hlc" | "scopeId" | "entryId" | "rev" | "clientId" | "payloadHash" | "prevHash" | "signature" | "publicKey">): PurgeNotice {
+  return {
+    eventId: e.eventId, schemaVersion: e.schemaVersion ?? 1, originNode: e.originNode, originSeq: e.originSeq, hlc: e.hlc, scopeId: e.scopeId, entryId: e.entryId,
+    op: "purge", part: "meta", parentRevs: [], rev: e.rev, clientId: e.clientId, sessionRef: null, requestId: null, requestHash: null, payload: {}, prev: null,
+    payloadHash: e.payloadHash ?? null, prevHash: e.prevHash ?? null, signature: e.signature ?? null, publicKey: e.publicKey ?? null, payloadStripped: true,
+  };
+}
+
+/** An untrusted notice, or undefined when it is malformed. */
+function parseNotice(value: unknown): PurgeNotice | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const v = value as Record<string, unknown>;
+  const text = ["eventId", "originNode", "hlc", "scopeId", "rev", "clientId"].every((key) => typeof v[key] === "string");
+  const optional = ["payloadHash", "prevHash", "signature", "publicKey"].every((key) => v[key] == null || typeof v[key] === "string");
+  if (!text || !optional || !Number.isSafeInteger(v.originSeq) || !Number.isSafeInteger(v.schemaVersion)) return undefined;
+  return typeof v.entryId === "string" && /^[0-9a-f]{64}$/.test(v.entryId) ? toNotice(value as WireEvent) : undefined;
+}
 
 const withheldKey = (scope: string, origin: string): string => JSON.stringify([scope, origin]);
 
@@ -92,10 +117,10 @@ const withheldKey = (scope: string, origin: string): string => JSON.stringify([s
  * withheld or refused upstream at first). `late_events` lists those, and each requester reads that
  * list with a cursor of its own, so a gap closes along a chain of relays.
  *
- * A purge in a withheld scope must still reach a peer that has the entry, but its payload is not
- * for others, and neither a cursor nor a claimed node id shows who has it. So the last page only
- * announces hashed entry ids, and the purge goes to a requester that answers with the id of one of
- * the entry's own events, which only a node that has been sent the entry can know.
+ * A purge in a withheld scope must still reach every node that has the entry, but its payload is not
+ * for others, and nothing a requester says shows whether it has the entry. So the last page carries
+ * the purge without its payload (`PurgeNotice`), to whoever pulls, and this node also passes on
+ * every notice it was given itself. The full event follows once the scope is allowed.
  */
 export function servePull(
   db: Database.Database,
@@ -112,7 +137,7 @@ export function servePull(
               (SELECT pg.pool_id FROM pool_grants pg JOIN pools p ON p.pool_id = pg.pool_id
                WHERE pg.scope_id = e.scope_id AND p.storage = 'sealed' LIMIT 1) AS sealed_pool_id
        FROM events e JOIN scopes s ON s.scope_id = e.scope_id
-       WHERE ${where}`,
+       WHERE NOT (e.op = 'purge' AND e.payload_stripped = 1) AND ${where}`, // a purge known only from a notice is passed on as one
     ).all(...args) as PullRow[];
   };
   /** What `select` finds in the main database and in every sealed pool the requester is enrolled in. */
@@ -134,13 +159,13 @@ export function servePull(
     );
 
   const events: (WireEvent | EncryptedWireEvent)[] = [];
+  const isEnrolled = (poolId: string): boolean => db.prepare("SELECT 1 FROM pool_enrollments WHERE pool_id = ? AND node_id = ?").get(poolId, req.node) !== undefined;
   const send = (row: PullRow): void => {
     if (!row.sealed_pool_id) {
       events.push(toWireEvent(row));
       return;
     }
-    const enrolled = db.prepare("SELECT 1 FROM pool_enrollments WHERE pool_id = ? AND node_id = ?").get(row.sealed_pool_id, req.node);
-    if (!enrolled || !sealedKeys) return;
+    if (!sealedKeys || !isEnrolled(row.sealed_pool_id)) return;
     const wire = toWireEvent(row);
     events.push({ sealed: true, pool_id: row.sealed_pool_id, event_id: row.event_id, envelope: encryptSealed(Buffer.from(JSON.stringify(wire)), sealedKeys.get(row.sealed_pool_id), row.event_id) });
   };
@@ -211,7 +236,7 @@ export function servePull(
     if (behind.length === 0) return [];
     return selectWhere(
       source,
-      `${behind.map(() => "(e.origin_node = ? AND e.origin_seq > ?)").join(" OR ")} ORDER BY e.origin_node, e.origin_seq`,
+      `(${behind.map(() => "(e.origin_node = ? AND e.origin_seq > ?)").join(" OR ")}) ORDER BY e.origin_node, e.origin_seq`,
       behind.flatMap((origin) => [origin.origin_node, req.vector[origin.origin_node] ?? 0]),
     );
   });
@@ -223,17 +248,8 @@ export function servePull(
     offer(row);
   }
 
-  // 4. Purges in withheld scopes: sent for an entry the requester proved it has, announced on the last page.
-  const proven = new Set(
-    fromAll((source) => {
-      const entryOf = source.prepare("SELECT entry_id FROM events WHERE event_id = ? AND part != 'meta'");
-      return (req.have ?? []).flatMap((id) => entryOf.all(id) as { entry_id: string }[]);
-    }).map((row) => row.entry_id),
-  );
-  for (const row of collect((source) => [...proven].flatMap((id) => selectWhere(source, "e.entry_id = ? AND e.op = 'purge'", [id])))) {
-    if (mayReplicate(row.scope_replication, requesterRole)) send(row);
-  }
-  const purged = more ? [] : purgedInWithheldScopes();
+  // 4. Purges the requester may not have in full.
+  const notices = more ? [] : purgeNotices();
 
   return {
     events,
@@ -242,18 +258,24 @@ export function servePull(
     ...(withheld.size > 0 && { withheld: [...withheld.values()] }),
     ...(resumed.length > 0 && { resumed }),
     ...(late !== (req.late ?? 0) && { late }),
-    ...(purged.length > 0 && { purged }),
+    ...(notices.length > 0 && { purge_notices: notices }),
   };
 
-  function purgedInWithheldScopes(): { scope: string; entries: string[] }[] {
-    const scopes = (db.prepare("SELECT scope_id, replication FROM scopes WHERE scope_id IN (SELECT scope_id FROM pool_grants)").all() as { scope_id: string; replication: Replication }[]).filter(
-      (s) => mayReplicate(s.replication, requesterRole) && !isAllowed(s.scope_id, s.replication),
-    );
-    if (scopes.length === 0) return [];
-    return fromAll((source) => {
-      const select = source.prepare("SELECT entry_id FROM entries WHERE scope_id = ? AND purged_at IS NOT NULL ORDER BY entry_id");
-      return scopes.map((s) => ({ scope: s.scope_id, entries: (select.all(s.scope_id) as { entry_id: string }[]).map((e) => hashId(e.entry_id)) }));
-    }).filter((s) => s.entries.length > 0);
+  function purgeNotices(): PurgeNotice[] {
+    const mayAnnounce = (row: { scope_replication: Replication; sealed_pool_id: string | null }): boolean =>
+      mayReplicate(row.scope_replication, requesterRole) && (row.sealed_pool_id === null || isEnrolled(row.sealed_pool_id));
+    // Those of other nodes, whatever this node's own default says now: it has no full event to send instead.
+    const passedOn = (
+      db.prepare(
+        `SELECT n.notice, s.replication AS scope_replication,
+                (SELECT pg.pool_id FROM pool_grants pg JOIN pools p ON p.pool_id = pg.pool_id WHERE pg.scope_id = n.scope_id AND p.storage = 'sealed' LIMIT 1) AS sealed_pool_id
+         FROM purge_notices n JOIN scopes s ON s.scope_id = n.scope_id ORDER BY n.event_id, n.notice`,
+      ).all() as { notice: string; scope_replication: Replication; sealed_pool_id: string | null }[]
+    ).filter(mayAnnounce).map((row) => JSON.parse(row.notice) as PurgeNotice);
+    const granted = db.prepare("SELECT scope_id, replication FROM scopes WHERE scope_id IN (SELECT scope_id FROM pool_grants)").all() as { scope_id: string; replication: Replication }[];
+    if (granted.every((s) => isAllowed(s.scope_id, s.replication))) return passedOn;
+    const own = collect((source) => selectWhere(source, "e.op = 'purge' AND e.entry_id IN (SELECT entry_id FROM entries WHERE purged_at IS NOT NULL)", []));
+    return [...own.filter((row) => mayAnnounce(row) && !isAllowed(row.scope_id, row.scope_replication)).map((row) => toNotice({ ...toWireEvent(row), entryId: hashId(row.entry_id) })), ...passedOn];
   }
 }
 
@@ -400,14 +422,12 @@ export async function pullFromPeer(
     };
 
     let more = true;
-    let have: string[] = [];
-    let proved = false;
-    while (more || have.length > 0) {
+    while (more) {
       const cursor = loadCursor(db, peer.name);
       const res = await fetchImpl(new URL("/v1/pull", peer.url), {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${peer.outgoingToken}` },
-        body: JSON.stringify({ node: selfNodeId, limit: 500, ...cursor, ...(have.length > 0 && { have }) } satisfies PullRequest),
+        body: JSON.stringify({ node: selfNodeId, limit: 500, ...cursor } satisfies PullRequest),
       });
       if (!res.ok) throw new Error(`pull from ${peer.name} failed: HTTP ${res.status}`);
       const body = (await res.json()) as PullResponse;
@@ -415,21 +435,24 @@ export async function pullFromPeer(
       let stale = false;
       inBatch((signalScopes) => {
         adoptSigningCutoff(body.signing, signalScopes);
-        for (const incoming of body.events) attempt(incoming, signalScopes);
         // Another pull from this peer (a notify, `ctxd sync`) may have moved the cursor since this
-        // page was requested. Its events are good to keep, but its progress describes a state that is
-        // gone, so it is dropped and the loop goes on from the current one. The cursor never returns
-        // to an earlier state (seqs and ids only rise), so equal means untouched.
+        // page was requested. The page is then dropped whole and the loop goes on from the current
+        // cursor. Its progress describes a state that is gone, and its events without that progress
+        // could show this node's own pullers a later seq before the gap below it is on record. The
+        // cursor never returns to an earlier state (seqs and ids only rise), so equal means untouched.
         stale = JSON.stringify(loadCursor(db, peer.name)) !== JSON.stringify(cursor);
-        if (!stale) storeCursor(db, peer.name, body);
+        if (stale) return;
+        for (const incoming of body.events) attempt(incoming, signalScopes);
+        storeCursor(db, peer.name, body);
+        if (body.more) return;
+        storePurgeNotices(db, peer.name, binding, body.purge_notices);
+        const erased = applyPurgeNotices(db, signalScopes, sealedStore);
+        tally.pulled += erased.applied;
+        tally.rejected += erased.refused;
+        if (erased.applied > 0) purgedMain = true;
       });
       if (!stale) lastThrough = body.through;
       more = stale || body.more;
-      have = [];
-      if (!more && !proved) {
-        proved = true; // once per pull: a purge that is refused here must not be asked for forever
-        have = proofOfPurged(db, body.purged, sealedStore);
-      }
     }
   } finally {
     // LLD context hygiene v3 7.6.6 step 6: once per pull that applied a purge to the main database,
@@ -566,7 +589,8 @@ export interface PeerBinding {
  */
 export function assertPeerMayDeliver(db: Database.Database, peerName: string, binding: PeerBinding, event: WireEvent, target: Database.Database = db): void {
   if ((binding.nodeId == null && binding.publicKey == null) || event.signature != null) return;
-  if (target.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) return;
+  // Not for a purge known only from a notice: this event would still set its payload.
+  if (target.prepare("SELECT 1 FROM events WHERE event_id = ? AND NOT (op = 'purge' AND payload_stripped = 1)").get(event.eventId)) return;
   if (isOwnHistory(db, binding, event)) return;
   throw new Error(`pull from ${peerName}: refused unsigned event ${event.eventId} claiming origin ${event.originNode}; a key-bound peer may only deliver signed events, apart from its own events from before it signed`);
 }
@@ -660,48 +684,74 @@ function recordIfLate(db: Database.Database, event: WireEvent): void {
   if (passed !== null && event.originSeq <= passed) db.prepare("INSERT OR IGNORE INTO late_events (event_id) VALUES (?)").run(event.eventId);
 }
 
-/** Keeps a request well under the sync listener's body limit. */
-const MAX_PROOF = 3000;
-
-/**
- * Event ids that prove to the peer that this node holds content of an entry it announced as purged
- * (`PullResponse.purged`): stored and not yet erased here, or refused and kept for a retry.
- */
-function proofOfPurged(db: Database.Database, announced: PullResponse["purged"], sealedStore?: SealedPoolStore): string[] {
-  const proof: string[] = [];
-  for (const item of Array.isArray(announced) ? announced : []) {
-    if (typeof item?.scope !== "string" || !Array.isArray(item.entries)) continue;
-    const hashes = new Set(item.entries);
-    const prove = (source: Database.Database): string[] => {
-      const rows = source.prepare(
-        `SELECT entry_id, event_id FROM events WHERE scope_id = ? AND part != 'meta' AND payload_stripped = 0
-           AND entry_id NOT IN (SELECT entry_id FROM entries WHERE purged_at IS NOT NULL) ORDER BY entry_id, hlc`,
-      ).all(item.scope) as { entry_id: string; event_id: string }[];
-      return ofEntries(rows, hashes);
-    };
-    proof.push(...prove(db));
-    const pool = db.prepare("SELECT p.pool_id FROM pool_grants g JOIN pools p ON p.pool_id = g.pool_id WHERE g.scope_id = ? AND p.storage = 'sealed'").get(item.scope) as { pool_id: string } | undefined;
-    if (pool && sealedStore) {
-      try {
-        proof.push(...sealedStore.withPool(pool.pool_id, prove));
-      } catch (err) {
-        if (isEnvironmentalFailure(err)) throw err; // otherwise the pool cannot be opened now; the next pull is told again
-      }
+/** Keeps the notices of a page that this peer could have delivered as events; whether one is authentic shows only next to the entry. */
+function storePurgeNotices(db: Database.Database, peerName: string, binding: PeerBinding, value: unknown): void {
+  const insert = db.prepare("INSERT OR IGNORE INTO purge_notices (notice, event_id, scope_id) VALUES (?, ?, ?)");
+  for (const notice of (Array.isArray(value) ? value : []).map(parseNotice)) {
+    if (!notice) continue;
+    try {
+      assertPeerMayDeliver(db, peerName, binding, notice);
+    } catch (err) {
+      if (isEnvironmentalFailure(err)) throw err;
+      continue; // the peer sends it again on every pull, so there is nothing to keep for a retry
     }
-    proof.push(...ofEntries(db.prepare("SELECT entry_id, event_id FROM sync_rejections WHERE entry_id IS NOT NULL AND raw IS NOT NULL ORDER BY entry_id").all() as { entry_id: string; event_id: string }[], hashes));
+    insert.run(JSON.stringify(notice), notice.eventId, notice.scopeId);
   }
-  return [...new Set(proof)].slice(0, MAX_PROOF); // the rest on later pulls, once these are erased
 }
 
-/** The first few events of each entry whose hashed id is in `hashes`: the peer may lack some, but has the oldest if it has the entry. */
-function ofEntries(rows: readonly { entry_id: string; event_id: string }[], hashes: ReadonlySet<string>): string[] {
-  const counts = new Map<string, number>();
-  return rows.flatMap(({ entry_id, event_id }) => {
-    let seen = counts.get(entry_id);
-    if (seen === undefined) seen = hashes.has(hashId(entry_id)) ? 0 : Infinity;
-    counts.set(entry_id, seen + 1);
-    return seen < 3 ? [event_id] : [];
-  });
+/**
+ * Erases every entry this node has, stored or refused and kept for a retry, that a stored notice
+ * purges. The purge event goes into the log without its payload, so a rebuild erases the entry too.
+ * All notices are tried on every pull: an entry can arrive after its notice, from a peer that has
+ * not heard of the purge, and a refusal can heal (an origin key pinned later).
+ */
+function applyPurgeNotices(db: Database.Database, signalScopes: Set<string>, sealedStore?: SealedPoolStore): { applied: number; refused: number } {
+  const tally = { applied: 0, refused: 0 };
+  const byScope = new Map<string, PurgeNotice[]>();
+  for (const row of db.prepare("SELECT notice, scope_id FROM purge_notices ORDER BY event_id, notice").all() as { notice: string; scope_id: string }[]) {
+    byScope.set(row.scope_id, [...(byScope.get(row.scope_id) ?? []), JSON.parse(row.notice) as PurgeNotice]);
+  }
+  if (byScope.size === 0) return tally;
+  const refusedItems = (db.prepare("SELECT DISTINCT entry_id FROM sync_rejections WHERE entry_id IS NOT NULL AND raw IS NOT NULL").all() as { entry_id: string }[]).map((r) => r.entry_id);
+
+  for (const [scopeId, notices] of byScope) {
+    const erase = (target: Database.Database, alsoRefused: readonly string[]): void => {
+      const stored = target.prepare("SELECT DISTINCT entry_id FROM events WHERE scope_id = ? AND part != 'meta'").all(scopeId) as { entry_id: string }[];
+      const isPurged = target.prepare("SELECT 1 FROM entries WHERE entry_id = ? AND purged_at IS NOT NULL");
+      const held = new Map([...stored.map((r) => r.entry_id), ...alsoRefused].filter((id) => !isPurged.get(id)).map((id) => [hashId(id), id]));
+      for (const notice of notices) {
+        if (target.prepare("SELECT 1 FROM events WHERE event_id = ? AND payload_stripped = 0").get(notice.eventId)) {
+          db.prepare("DELETE FROM purge_notices WHERE event_id = ?").run(notice.eventId); // the full event is served instead
+          continue;
+        }
+        const entryId = held.get(notice.entryId);
+        if (entryId === undefined) continue;
+        const entry = target.prepare("SELECT kind, title, body FROM entries WHERE entry_id = ?").get(entryId) as { kind: string; title: string; body: string } | undefined;
+        // Until the full event arrives, this node's own copy gives the fingerprint that blocks writing it again.
+        const payload = { fingerprint: entry ? requestHash({ title: entry.title, body: entry.body }) : null, scope_id: scopeId, kind: entry?.kind ?? "note", slug: purgedSlug(entryId) };
+        try {
+          const { outcome } = applyEvent(target, { ...notice, entryId, payload }, { withheldPurge: true, ...(target === db && { signalScopes }) });
+          if (outcome === "already-known") continue; // a forged notice that reuses the id of an event stored for another entry
+        } catch (err) {
+          if (isEnvironmentalFailure(err)) throw err;
+          tally.refused++;
+          continue;
+        }
+        held.delete(notice.entryId);
+        db.prepare("DELETE FROM sync_rejections WHERE entry_id = ?").run(entryId);
+        tally.applied++;
+      }
+    };
+    const pool = db.prepare("SELECT p.pool_id FROM pool_grants g JOIN pools p ON p.pool_id = g.pool_id WHERE g.scope_id = ? AND p.storage = 'sealed'").get(scopeId) as { pool_id: string } | undefined;
+    erase(db, pool ? [] : refusedItems);
+    if (!pool || !sealedStore) continue;
+    try {
+      sealedStore.withPool(pool.pool_id, (target) => erase(target, refusedItems));
+    } catch (err) {
+      if (isEnvironmentalFailure(err)) throw err; // otherwise the pool cannot be opened now; a later pull tries again
+    }
+  }
+  return tally;
 }
 
 /**

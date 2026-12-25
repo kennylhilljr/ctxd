@@ -43,6 +43,7 @@ const CARRY_BEFORE_REBUILD = [
   "sync_withheld",
   "late_events",
   "sync_late",
+  "purge_notices",
   "sync_rejections",
   "pool_enrollments",
   "sealed_purge_queue",

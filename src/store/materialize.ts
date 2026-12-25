@@ -808,7 +808,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // `payload.slug` is ignored on purpose: the stub's slug is always the id-derived placeholder, so
     // purge events from older nodes, and those already in a log, that still carry the title-derived
     // slug materialize the same neutral stub as new ones (LLD context hygiene v2 7.6.6, Spec 7.3).
-    const payload = e.payload as { fingerprint: string; scope_id: string; kind: string };
+    const payload = e.payload as { fingerprint: string | null; scope_id: string; kind: string };
     const before = db.prepare("SELECT rowid, title, body, tags, purged_at, updated_hlc FROM entries WHERE entry_id = ?").get(e.entryId) as
       | { rowid: number; title: string; body: string; tags: string; purged_at: string | null; updated_hlc: string }
       | undefined;
@@ -822,7 +822,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // keeps its fingerprint (untouched by the rewrite below), but it does not become the entry's
     // `purge_fingerprint`, so reinsertion-blocking only covers whichever fingerprint's HLC won.
     const alreadyPurged = before?.purged_at != null;
-    if (alreadyPurged && isStaleByHlc(e.hlc, before.updated_hlc)) return;
+    // An equal HLC is this same purge, first applied without its payload, now with it (Spec 7.2, PA-8).
+    if (alreadyPurged && compareHlc(e.hlc, before.updated_hlc) < 0) return;
     // Flag rows, status lww siblings and content conflict siblings all derive from events this
     // purge strips; a rebuild clears them and cannot re-derive them (Spec 7.4.2, 7.4.3), so the
     // winning purge drops them on every path alike (#322, #340). Revert conflict siblings survive a
@@ -857,7 +858,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
          purged_at, purge_fingerprint, created_by, updated_by, created_hlc, updated_hlc
        ) VALUES (?, ?, ?, ?, '[purged]', '', '', '[]', ?, 1, 'archived', ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (entry_id) DO UPDATE SET
-         slug = excluded.slug, title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
+         kind = excluded.kind, slug = excluded.slug, title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
          significance = NULL, skill_name = NULL, status_before = NULL, review_after = NULL,
          approved_by = NULL, approved_hlc = NULL, supersedes = NULL, confirmed_by_user = 0,
          content_rev = excluded.content_rev, content_version = excluded.content_version,
