@@ -4,11 +4,12 @@ import { recordAccessDenied } from "../store/rejections.js";
 import { sealedPoolsForEntry, sealedPoolsForSkill } from "../sealed/lookup.js";
 import { loadAccessSnapshot } from "../store/snapshot.js";
 import { CtxdError } from "../core/errors.js";
-import { parsePath, entryPath, folderFor, type ParsedPath } from "../fsview/paths.js";
+import { parsePath, entryPath, folderFor, type FolderRef, type ParsedPath } from "../fsview/paths.js";
+import { parseSkill } from "../skills/skillmd.js";
 import { assembleBrief } from "../brief/assemble.js";
 import { cutToFit } from "../brief/budget.js";
 import { localDate, zonedTime } from "../core/dates.js";
-import type { Kind, ScopeKind } from "../core/kinds.js";
+import type { Kind, RelationType, ScopeKind, Status } from "../core/kinds.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { estimateTokens } from "../core/tokens.js";
 import {
@@ -20,6 +21,7 @@ import {
   clientName,
   loadScopeInfos,
   isHiddenProposedSkill,
+  provenanceLine,
   type EntryRow,
 } from "./support.js";
 import type { RequestContext } from "../server/context.js";
@@ -149,48 +151,67 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     if (replacement) e.superseded_by = replacement;
   }
 
-  if (input.related) {
-    for (const e of entries) {
-      const entryId = e.id as string | undefined;
-      if (!entryId) continue;
-      const rels = db.prepare("SELECT type, target FROM relations WHERE entry_id = ? AND removed_event IS NULL").all(entryId) as {
-        type: string;
-        target: string;
-      }[];
-      const related: unknown[] = [];
-      for (const r of rels) {
+  const entryById = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`);
+  /** One hop to another entry, access checked again. Null when it is missing or hidden (SK-AC-3). */
+  const hop = (entryId: string) => {
+    const row = entryById.get(entryId) as EntryRow | undefined;
+    if (!row || isHiddenProposedSkill(ctx, row)) return null;
+    const scope = scopeById.get(row.scope_id)!;
+    const target = { ref: formatRef(scope.row.name, row.entry_id), row };
+    return visibleOrRestricted(target, scope.info, client, snapshot, ctx.assumedPools, undefined, Date.now());
+  };
+
+  for (const e of entries) {
+    const entryId = e.id as string | undefined;
+    if (!entryId) continue;
+    const outbound = db.prepare("SELECT type, target, note FROM relations WHERE entry_id = ? AND removed_event IS NULL ORDER BY rowid").all(entryId) as {
+      type: RelationType;
+      target: string;
+      note: string | null;
+    }[];
+    e.links = oncePerRestrictedRef(
+      outbound.flatMap((r): Link[] => {
+        const link = { type: r.type, ref: r.target, ...(r.note ? { note: r.note } : {}) };
         const targetRef = parseRef(r.target);
-        if (!targetRef) continue;
-        const targetRow = db.prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.entry_id = ?`).get(targetRef.id) as
-          | EntryRow
-          | undefined;
-        if (!targetRow || isHiddenProposedSkill(ctx, targetRow)) continue;
-        const targetScope = scopeById.get(targetRow.scope_id)!;
-        const visible = visibleOrRestricted(
-          { ref: formatRef(targetScope.row.name, targetRow.entry_id) },
-          targetScope.info,
-          client,
-          snapshot,
-          ctx.assumedPools,
-          undefined,
-          Date.now(),
-        );
-        if ("restricted" in visible) {
-          related.push(visible);
-        } else {
-          related.push({
-            ref: visible.ref,
-            type: r.type,
-            direction: "outbound",
-            kind: targetRow.kind,
-            title: targetRow.title,
-            summary: targetRow.summary,
-            status: targetRow.status,
-          });
-        }
-      }
-      if (related.length) e.related = related;
-    }
+        if (!targetRef) return [link]; // file:, commit: and url: targets name no entry
+        const target = hop(targetRef.id);
+        // A missing entry cannot be checked, so nothing about the link shows. A hidden skill answers
+        // the same way, so the two cannot be told apart (SK-AC-3).
+        if (!target) return [{ ref: r.target, restricted: true }];
+        return ["restricted" in target ? target : { ...link, ref: target.ref }];
+      }),
+    );
+    const siblings = db.prepare("SELECT part, rev, reason FROM entry_siblings WHERE entry_id = ? ORDER BY part, rev").all(entryId);
+    if (siblings.length) e.siblings = siblings;
+
+    // A fetched skill lists its lessons whether or not related entries were asked for (SK-8).
+    const lessonsOnly = !input.related;
+    if (lessonsOnly && e.kind !== "skill") continue;
+    // ULIDs use only [0-9A-Z], so the id never contains a LIKE wildcard. parseRef drops url: and
+    // other targets that merely end in it.
+    const inbound = (
+      db.prepare("SELECT entry_id, type, target FROM relations WHERE target LIKE ? AND removed_event IS NULL ORDER BY rowid").all(`%${entryId}`) as {
+        entry_id: string;
+        type: RelationType;
+        target: string;
+      }[]
+    ).filter((r) => parseRef(r.target)?.id === entryId);
+    const hops = [
+      ...outbound.map((r) => ({ type: r.type, direction: "outbound", id: parseRef(r.target)?.id })),
+      ...inbound.map((r) => ({ type: r.type, direction: "inbound", id: r.entry_id })),
+    ];
+    const related = oncePerRestrictedRef(
+      hops.flatMap(({ type, direction, id }): Related[] => {
+        const other = id ? hop(id) : null;
+        if (!other) return [];
+        // A restricted entry's kind is unknown to the caller, so it cannot be listed as a lesson.
+        if ("restricted" in other) return lessonsOnly ? [] : [other];
+        const { kind, title, summary, status } = other.row;
+        if (lessonsOnly ? kind !== "lesson" || !isListed(other.row) : direction === "inbound" && WITHDRAWN.has(status)) return [];
+        return [{ ref: other.ref, type, direction, kind, title, summary, status }];
+      }),
+    );
+    if (related.length) e.related = related;
   }
 
   let truncated = false;
@@ -208,6 +229,10 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     }
     // Without a brief, the first entry is always returned, however large.
     while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
+    // Any number of entries can link to one, so related lists are cut too.
+    for (const e of entries) {
+      if (e.related) dropLast(e.related as Related[], excess(), 0);
+    }
     // Still over: shorten folders, then leave them out, last one first and briefs after the others.
     // The first brief is never left out, only shortened.
     if (excess() > 0 && folders.length) hint = "Some paths were cut short or left out: fetch them one at a time, or raise max_tokens.";
@@ -216,9 +241,9 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     for (const folder of [...folders.filter((f) => byBrief.has(f)), ...folders.filter((f) => !byBrief.has(f))].reverse()) {
       if (excess() <= 0) break;
       // A brief's text matters most; elsewhere the children do, and the overview only repeats them.
-      if (byBrief.has(folder)) dropChildren(folder, excess(), 1);
+      if (byBrief.has(folder)) dropLast(folder.children, excess(), 1);
       while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
-      if (folder === first || !byBrief.has(folder)) dropChildren(folder, excess(), 0);
+      if (folder === first || !byBrief.has(folder)) dropLast(folder.children, excess(), 0);
       if (folder !== first && excess() > 0) folders.splice(folders.indexOf(folder), 1);
     }
   }
@@ -231,9 +256,27 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
   return response();
 }
 
-/** Drop a folder's last children until `over` characters are gone or `keep` are left. */
-function dropChildren(folder: FolderOut, over: number, keep: number): void {
-  while (over > 0 && folder.children.length > keep) over -= JSON.stringify(folder.children.pop()).length;
+type Restricted = { ref: string; restricted: true };
+type Link = { type: RelationType; ref: string; note?: string } | Restricted;
+type Related = { ref: string; type: RelationType; direction: string; kind: Kind; title: string; summary: string; status: Status } | Restricted;
+
+/** Inbound sources that are not offered as related: anyone able to link could push them into a read. */
+const WITHDRAWN: ReadonlySet<Status> = new Set(["quarantined", "deleted"]);
+
+/** Several relations with one unreadable entry show as one placeholder, not as a count of them. */
+function oncePerRestrictedRef<T extends Link | Related>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    if (!("restricted" in item)) return true;
+    if (seen.has(item.ref)) return false;
+    seen.add(item.ref);
+    return true;
+  });
+}
+
+/** Drop the last items until `over` serialized characters, separators included, are gone or `keep` items are left. */
+function dropLast(items: unknown[], over: number, keep: number): void {
+  while (over > 0 && items.length > keep) over -= JSON.stringify(items.pop()).length + 1;
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */
@@ -297,6 +340,7 @@ function toEntryOut(db: Database.Database, row: EntryRow, scope: string, scopeKi
     kind: row.kind,
     title: row.title,
     summary: row.summary,
+    provenance: provenanceLine(db, formatRef(scope, row.entry_id), row),
     body: row.body,
     tags: JSON.parse(row.tags),
     status: row.status,
@@ -338,32 +382,25 @@ function resolvePath(
   maxTokens: number,
 ): boolean {
   const { db } = ctx;
-  const visible = (r: EntryRow): boolean => !isHiddenProposedSkill(ctx, r);
   if (parsed.type === "root") {
-    const readableScopes = [...scopeByName.values()].filter((s) => canRead(s.row.scope_id) && s.info.kind !== "hold");
-    folders.push({
-      path: "ctxd://",
-      abstract: `${readableScopes.length} readable scopes`,
-      overview: readableScopes.map((s) => s.row.name).join("\n"),
-      children: readableScopes.map((s) => ({ path: `ctxd://${s.row.name}/`, summary: s.row.name })),
-    });
+    folders.push(rootFolder(ctx, scopeByName, canRead));
     return true;
   }
-  // Any path inside a scope the client cannot read is a denied read (PA-AC-1), including path
-  // types not resolved below (summary files).
-  const target = parsed.type === "summary" ? (parsed.of.at === "root" ? undefined : parsed.of.scope) : parsed.scope;
-  if (target === undefined) return true; // the root's own summary files
+  if (parsed.type === "summary" && parsed.of.at === "root") {
+    folders.push(summaryFile(rootFolder(ctx, scopeByName, canRead), parsed.file));
+    return true;
+  }
+  // Any path inside a scope the client cannot read is a denied read (PA-AC-1), summary files included.
+  const target = parsed.type === "summary" ? (parsed.of as Exclude<FolderRef, { at: "root" }>).scope : parsed.scope;
   const scope = scopeByName.get(target);
   if (!scope || !readOrDeny(scope.row.scope_id)) return false;
   const root = `ctxd://${scope.row.name}/`;
-  /** Rows of one kind the caller may see, oldest first, narrowed in SQL by `where`; listings skip the bodies. */
-  const rowsOf = (kind: Kind, where = "", params: readonly string[] = [], columns = entryColumns("e")): EntryRow[] =>
-    (db.prepare(`SELECT ${columns} FROM entries e WHERE e.scope_id = ? AND e.kind = ? ${where} ORDER BY e.created_hlc, e.entry_id`).all(scope.row.scope_id, kind, ...params) as EntryRow[]).filter(visible);
+  const rowsOf = scopeRows(ctx, scope.row.scope_id);
   const child = (path: string, r: EntryRow): FolderOut["children"][number] => ({
     path,
     ref: formatRef(scope.row.name, r.entry_id),
     kind: r.kind,
-    summary: r.summary,
+    summary: labeled(r),
     status: r.status,
   });
   /** A file path: its entry, or, when several match, a listing of all of them (LLD 4.2 "Collisions"). */
@@ -373,62 +410,23 @@ function resolvePath(
       folders.push({
         path,
         abstract: `${rows.length} entries share this path`,
-        overview: clipOverview(rows.map((r) => r.summary)),
+        overview: clipOverview(rows.map(labeled)),
         children: rows.map((r) => child(path, r)),
       });
   };
-  if (parsed.type === "scope" || parsed.type === "folder") {
-    if (parsed.type === "scope") {
-      // Another agent's proposed skill does not count toward the listing (SK-AC-3).
-      const queried = db
-        .prepare(
-          `SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status NOT IN ('deleted','purged')
-             AND NOT (kind = 'skill' AND status = 'proposed' AND ? = 0 AND created_by != ?)
-           GROUP BY kind`,
-        )
-        .all(scope.row.scope_id, ctx.vendor === "human" ? 1 : 0, ctx.clientId) as { kind: Kind; n: number }[];
-      const counts =
-        scope.info.kind === "me"
-          ? [
-              ...ME_FOLDER_KINDS.map((kind) => ({ kind, n: queried.find((c) => c.kind === kind)?.n ?? 0 })),
-              ...queried.filter((c) => !ME_FOLDER_KINDS.includes(c.kind)),
-            ]
-          : queried;
-      folders.push({
-        path: `ctxd://${parsed.scope}/`,
-        abstract: scope.row.name,
-        overview: counts.map((c) => `${c.kind}: ${c.n}`).join("\n"),
-        children: counts.map((c) => ({ path: childFolderPath(parsed.scope, c.kind, scope.info.kind), summary: `${c.n} ${c.kind} entries` })),
-      });
-      return true;
-    }
-    const kindRows = db
-      .prepare(`SELECT ${entryColumns("e")} FROM entries e WHERE e.scope_id = ? AND e.kind = ? AND e.status IN ('active','proposed')`)
-      .all(scope.row.scope_id, parsed.kind)
-      .filter((r) => visible(r as EntryRow)) as EntryRow[];
-    const now = Date.now();
-    const ranked = kindRows.map((r) => ({ r, imp: entryImportance(db, r, now) })).sort((a, b) => b.imp - a.imp).slice(0, 15);
-    folders.push({
-      path: `ctxd://${parsed.scope}/${parsed.folder}/`,
-      abstract: `${kindRows.length} entries${ranked[0] ? `; top: ${ranked[0].r.summary}` : ""}`,
-      overview: ranked.map(({ r }) => r.summary).join("\n"),
-      children: ranked.map(({ r }) => ({
-        path: `ctxd://${parsed.scope}/${parsed.folder}/${r.slug}.md`,
-        ref: formatRef(scope.row.name, r.entry_id),
-        kind: r.kind,
-        summary: r.summary,
-        status: r.status,
-      })),
-    });
-    return true;
-  }
-  if (parsed.type === "entry") {
+  if (parsed.type === "scope") {
+    folders.push(scopeFolder(ctx, scope));
+  } else if (parsed.type === "folder") {
+    folders.push(kindFolder(ctx, scope, parsed.folder, parsed.kind));
+  } else if (parsed.type === "summary") {
+    const folder = summarized(ctx, scope, parsed.of as Exclude<FolderRef, { at: "root" }>);
+    // A skill the caller cannot see answers like one that does not exist (SK-AC-3).
+    if (!folder) return false;
+    folders.push(summaryFile(folder, parsed.file));
+  } else if (parsed.type === "entry") {
     file(`${root}${parsed.folder}/${parsed.slug}.md`, rowsOf(parsed.kind, "AND e.slug = ?", [parsed.slug]));
   } else if (parsed.type === "brief") {
-    // The brief entry in force; a proposed one stands in only while there is none (LLD 4.2, KM-17).
-    const rows = rowsOf("brief");
-    const current = rows.filter((r) => r.status === "active" || r.status === "flagged");
-    const stored = current.length ? current : rows.filter((r) => r.status === "proposed");
+    const stored = briefsInForce(rowsOf("brief"));
     const entry = stored.length === 1 ? toEntryOut(db, stored[0]!, scope.row.name, scope.info.kind) : undefined;
     if (entry) entries.push(entry);
     // The assembled brief always comes with it, sized by what is left of the budget; contextGet
@@ -442,26 +440,11 @@ function resolvePath(
       folders.push(folder);
       briefs.push({ folder, stored: entry });
     }
-  } else if (parsed.type === "skill" || parsed.type === "skills") {
-    // A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3).
-    const byName = new Map<string, EntryRow>();
-    const skillRows = parsed.type === "skill" ? rowsOf("skill", "AND e.skill_name = ?", [parsed.name]) : rowsOf("skill", "", [], LISTING_COLUMNS);
-    for (const r of skillRows.filter(isListed)) {
-      const held = byName.get(r.skill_name!);
-      if (!held || (held.status !== "active" && r.status === "active")) byName.set(r.skill_name!, r);
-    }
-    if (parsed.type === "skill") {
-      const row = byName.get(parsed.name);
-      if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
-    } else {
-      const skills = [...byName.values()].sort((a, b) => (a.skill_name! < b.skill_name! ? -1 : 1));
-      folders.push({
-        path: `${root}skills/`,
-        abstract: `${skills.length} skills`,
-        overview: clipOverview(skills.map((r) => `${r.skill_name}: ${r.summary}`)),
-        children: skills.map((r) => child(`${root}skills/${r.skill_name}/SKILL.md`, r)),
-      });
-    }
+  } else if (parsed.type === "skill") {
+    const row = servedSkills(rowsOf("skill", "AND e.skill_name = ?", [parsed.name]))[0];
+    if (row) entries.push(toEntryOut(db, row, scope.row.name, scope.info.kind));
+  } else if (parsed.type === "skills") {
+    folders.push(skillsFolder(ctx, scope));
   } else if (parsed.type === "journalDay") {
     const bySlug = parsed.slug === undefined ? "" : "AND e.slug = ?";
     const range = journalRange(parsed.year, parsed.month, parsed.day);
@@ -473,10 +456,173 @@ function resolvePath(
     if (parsed.slug !== undefined) file(`${path}#${parsed.slug}`, onDay);
     else for (const r of onDay.filter(isListed)) entries.push(toEntryOut(db, r, scope.row.name, scope.info.kind));
   } else if (parsed.type === "journal") {
-    const rows = parsed.year === undefined ? rowsOf("journal", "", [], LISTING_COLUMNS) : rowsOf("journal", JOURNAL_RANGE, journalRange(parsed.year, parsed.month), LISTING_COLUMNS);
-    folders.push(journalFolder(db, root, rows.filter(isListed), parsed.year, parsed.month));
+    folders.push(journalListing(ctx, scope, parsed.year, parsed.month));
   }
-  return true; // summary files inside a readable scope are not served yet
+  return true;
+}
+
+type ReadableScope = { row: { scope_id: string; name: string }; info: ScopeInfo };
+
+/**
+ * Rows of one kind in one scope that the caller may see, oldest first, narrowed in SQL by `where`.
+ * Callers check the scope's access first.
+ */
+function scopeRows(ctx: RequestContext, scopeId: string) {
+  return (kind: Kind, where = "", params: readonly string[] = [], columns = entryColumns("e")): EntryRow[] =>
+    (ctx.db.prepare(`SELECT ${columns} FROM entries e WHERE e.scope_id = ? AND e.kind = ? ${where} ORDER BY e.created_hlc, e.entry_id`).all(scopeId, kind, ...params) as EntryRow[]).filter(
+      (r) => !isHiddenProposedSkill(ctx, r),
+    );
+}
+
+/** An entry's summary line, saying so when it is not plainly active (LLD data model 4.2). */
+function labeled(r: EntryRow): string {
+  return r.status === "active" ? r.summary : `${r.summary} (${r.status})`;
+}
+
+/** The listed skills by name. A name clash is served by the earliest active skill, else the earliest listed one (LLD 4.3). */
+function servedSkills(rows: EntryRow[]): EntryRow[] {
+  const byName = new Map<string, EntryRow>();
+  for (const r of rows.filter(isListed)) {
+    const held = byName.get(r.skill_name!);
+    if (!held || (held.status !== "active" && r.status === "active")) byName.set(r.skill_name!, r);
+  }
+  return [...byName.values()].sort((a, b) => (a.skill_name! < b.skill_name! ? -1 : 1));
+}
+
+/** The brief entries in force; proposed ones stand in only while there is none (LLD 4.2, KM-17). */
+function briefsInForce(rows: EntryRow[]): EntryRow[] {
+  const current = rows.filter((r) => r.status === "active" || r.status === "flagged");
+  return current.length ? current : rows.filter((r) => r.status === "proposed");
+}
+
+/** The counts per kind that a scope's listing and summaries show: listed entries the caller can see. */
+function kindCounts(ctx: RequestContext, scope: ReadableScope): { kind: Kind; n: number }[] {
+  // Another agent's proposed skill does not count (SK-AC-3); the rest matches isListed.
+  const queried = ctx.db
+    .prepare(
+      `SELECT kind, COUNT(*) AS n FROM entries WHERE scope_id = ? AND status IN ('active','proposed','flagged') AND purged_at IS NULL
+         AND NOT (kind = 'skill' AND status = 'proposed' AND ? = 0 AND created_by != ?)
+       GROUP BY kind`,
+    )
+    .all(scope.row.scope_id, ctx.vendor === "human" ? 1 : 0, ctx.clientId) as { kind: Kind; n: number }[];
+  if (scope.info.kind !== "me") return queried;
+  return [
+    ...ME_FOLDER_KINDS.map((kind) => ({ kind, n: queried.find((c) => c.kind === kind)?.n ?? 0 })),
+    ...queried.filter((c) => !ME_FOLDER_KINDS.includes(c.kind)),
+  ];
+}
+
+/**
+ * A scope's one line: its description, else its brief's summary, else what it holds.
+ * The caller has checked access.
+ */
+function scopeAbstract(ctx: RequestContext, scope: ReadableScope, counts: readonly { kind: Kind; n: number }[], brief: EntryRow | undefined): string {
+  const { description } = ctx.db.prepare("SELECT description FROM scopes WHERE scope_id = ?").get(scope.row.scope_id) as { description: string };
+  const held = counts.filter((c) => c.n > 0);
+  const total = held.reduce((sum, c) => sum + c.n, 0);
+  const holds = [`${scope.row.name}: ${total} entries`, held.map((c) => `${c.kind}: ${c.n}`).join(", ")].filter(Boolean).join("; ");
+  return clipAbstract(description || (brief ? labeled(brief) : holds));
+}
+
+function scopeFolder(ctx: RequestContext, scope: ReadableScope): FolderOut {
+  const counts = kindCounts(ctx, scope);
+  const briefs = briefsInForce(scopeRows(ctx, scope.row.scope_id)("brief"));
+  const countLines = counts.map((c) => `${c.kind}: ${c.n}`).join("\n");
+  // The brief body comes first but is the part clipped, so the counts always survive.
+  const body = clip(briefs.map((r) => r.body).join("\n\n"), OVERVIEW_MAX - countLines.length - 2);
+  return {
+    path: `ctxd://${scope.row.name}/`,
+    abstract: scopeAbstract(ctx, scope, counts, briefs[0]),
+    overview: [body, countLines].filter(Boolean).join("\n\n"),
+    children: counts.map((c) => ({ path: childFolderPath(scope.row.name, c.kind, scope.info.kind), summary: `${c.n} ${c.kind} entries` })),
+  };
+}
+
+function rootFolder(ctx: RequestContext, scopeByName: Map<string, ReadableScope>, canRead: (scopeId: string) => boolean): FolderOut {
+  const lines = [...scopeByName.values()]
+    .filter((s) => canRead(s.row.scope_id) && s.info.kind !== "hold")
+    .map((s) => ({ name: s.row.name, abstract: scopeAbstract(ctx, s, kindCounts(ctx, s), briefsInForce(scopeRows(ctx, s.row.scope_id)("brief"))[0]) }));
+  return {
+    path: "ctxd://",
+    abstract: `${lines.length} readable scopes`,
+    // A counting abstract already starts with the scope's name.
+    overview: clipOverview(lines.map((l) => (l.abstract.startsWith(`${l.name}: `) ? l.abstract : `${l.name}: ${l.abstract}`))),
+    children: lines.map((l) => ({ path: `ctxd://${l.name}/`, summary: l.abstract })),
+  };
+}
+
+/** Every listed entry of a kind, most important first; the overview keeps the top 15. */
+function kindFolder(ctx: RequestContext, scope: ReadableScope, folder: string, kind: Kind): FolderOut {
+  const rows = scopeRows(ctx, scope.row.scope_id)(kind, "", [], LISTING_COLUMNS).filter(isListed);
+  const now = Date.now();
+  const ranked = rows.map((r) => ({ r, imp: entryImportance(ctx.db, r, now) })).sort((a, b) => b.imp - a.imp).map(({ r }) => r);
+  const newest = rows[rows.length - 1]; // scopeRows returns oldest first
+  const path = `ctxd://${scope.row.name}/${folder}/`;
+  return {
+    path,
+    abstract: clipAbstract(`${rows.length} entries${newest ? `; newest: ${labeled(newest)}` : ""}`),
+    overview: clipOverview(ranked.slice(0, 15).map(labeled)),
+    children: ranked.map((r) => ({ path: `${path}${r.slug}.md`, ref: formatRef(scope.row.name, r.entry_id), kind: r.kind, summary: labeled(r), status: r.status })),
+  };
+}
+
+function journalListing(ctx: RequestContext, scope: ReadableScope, year?: string, month?: string): FolderOut {
+  const rowsOf = scopeRows(ctx, scope.row.scope_id);
+  const rows = year === undefined ? rowsOf("journal", "", [], LISTING_COLUMNS) : rowsOf("journal", JOURNAL_RANGE, journalRange(year, month), LISTING_COLUMNS);
+  return journalFolder(ctx.db, `ctxd://${scope.row.name}/`, rows.filter(isListed), year, month);
+}
+
+/** The `skills/` folder: every listed skill the caller may see, by name. */
+function skillsFolder(ctx: RequestContext, scope: ReadableScope): FolderOut {
+  const path = `ctxd://${scope.row.name}/skills/`;
+  const skills = servedSkills(scopeRows(ctx, scope.row.scope_id)("skill", "", [], LISTING_COLUMNS));
+  return {
+    path,
+    abstract: `${skills.length} skills`,
+    overview: clipOverview(skills.map((r) => `${r.skill_name}: ${labeled(r)}`)),
+    children: skills.map((r) => ({ path: `${path}${r.skill_name}/SKILL.md`, ref: formatRef(scope.row.name, r.entry_id), kind: r.kind, summary: labeled(r), status: r.status })),
+  };
+}
+
+/** A `skills/<name>/` folder: the skill's description and SKILL.md frontmatter, or null when there is none to see. */
+function skillFolder(ctx: RequestContext, scope: ReadableScope, name: string): FolderOut | null {
+  const row = servedSkills(scopeRows(ctx, scope.row.scope_id)("skill", "AND e.skill_name = ?", [name]))[0];
+  if (!row) return null;
+  let description = row.summary;
+  let frontmatter = "";
+  try {
+    ({ description, frontmatter } = parseSkill(name, row.body));
+  } catch {
+    // A stored body that is not a valid SKILL.md still has its summary line.
+  }
+  const status = row.status === "active" ? "" : ` (${row.status})`;
+  return {
+    path: `ctxd://${scope.row.name}/skills/${name}/`,
+    abstract: `${clip(description, ABSTRACT_MAX - status.length)}${status}`,
+    overview: clip(frontmatter, OVERVIEW_MAX),
+    children: [],
+  };
+}
+
+/** The folder a summary file inside a scope belongs to. */
+function summarized(ctx: RequestContext, scope: ReadableScope, of: Exclude<FolderRef, { at: "root" }>): FolderOut | null {
+  switch (of.at) {
+    case "scope":
+      return scopeFolder(ctx, scope);
+    case "kind":
+      return kindFolder(ctx, scope, of.folder, of.kind);
+    case "skills":
+      return skillsFolder(ctx, scope);
+    case "skill":
+      return skillFolder(ctx, scope, of.name);
+    case "journal":
+      return journalListing(ctx, scope, of.year, of.month);
+  }
+}
+
+/** `.abstract` carries the one line; `.overview` adds the longer text. Neither lists children. */
+function summaryFile(folder: FolderOut, file: ".abstract" | ".overview"): FolderOut {
+  return { path: `${folder.path}${file}`, abstract: folder.abstract, overview: file === ".overview" ? folder.overview : "", children: [] };
 }
 
 /** entryColumns without the body text, for listings that show only summaries. */
@@ -503,10 +649,21 @@ function isListed(r: EntryRow): boolean {
   return !r.purged_at && (r.status === "active" || r.status === "proposed" || r.status === "flagged");
 }
 
-/** LLD 4.2: an `.overview` is at most about 4,000 characters. */
+/** LLD 4.2: an `.abstract` is at most 200 characters, an `.overview` at most about 4,000. */
+const ABSTRACT_MAX = 200;
+const OVERVIEW_MAX = 4000;
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** One line, whatever the source text holds. */
+function clipAbstract(text: string): string {
+  return clip(text.replace(/\s+/g, " "), ABSTRACT_MAX);
+}
+
 function clipOverview(lines: readonly string[]): string {
-  const text = lines.join("\n");
-  return text.length > 4000 ? `${text.slice(0, 3999)}…` : text;
+  return clip(lines.join("\n"), OVERVIEW_MAX);
 }
 
 /** `journal/`, `journal/<y>/` or `journal/<y>/<m>/`: the next level down, with counts by significance. */
@@ -539,7 +696,7 @@ function journalFolder(db: Database.Database, root: string, rows: EntryRow[], ye
     .reverse()
     .map(([day, list]) => {
       const top = list.map((r) => ({ r, imp: entryImportance(db, r, now) })).sort((a, b) => b.imp - a.imp)[0]!.r;
-      return `${day}: ${counts(list)}; top: ${top.summary}`;
+      return `${day}: ${counts(list)}; top: ${labeled(top)}`;
     });
-  return { path, abstract: counts(dated.map(({ r }) => r)).slice(0, 200), overview: clipOverview(days), children };
+  return { path, abstract: clipAbstract(counts(dated.map(({ r }) => r))), overview: clipOverview(days), children };
 }
