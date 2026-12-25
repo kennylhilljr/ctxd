@@ -10,6 +10,14 @@ A tool call in the session that holds a live claim now extends it once less than
 
 Requirement: CL-8; [Feature flags PRD v6](docs/prd/components/PRD-feature-flags-v6.md); design: [LLD: Claims v3](docs/lld/LLD-claims-v3.md) 7.5.3 and 7.5.7.
 
+### Feature: `ctxd grep` searches within a folder
+
+`ctxd grep <pattern> [<path>]` prints each match under a `ctxd://` folder (every scope without a path) with its path, title and a snippet, using the same search as `context_search`. It is full-text only and read only. The pattern is taken literally as words, a bad path or unknown scope exits 1, and no match exits 0.
+
+### Feature: `ctxd claims` lists claims ([#380](https://github.com/kennylhilljr/ctxd/issues/380))
+
+`ctxd claims [<scope>]` shows each current claim with its task, scope, holder, holder session state, declared paths, expiry, overlaps and drift. A claim past its expiry is marked expired, and a released claim stays listed only if it recorded drift. It changes nothing, and an unknown scope exits 1. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
+
 ### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
 
 The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the winning and the losing version so the loser can be recovered, plus the current one if it has since changed. Proposed entries in a holding scope are now listed only under that scope, not under proposed. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
