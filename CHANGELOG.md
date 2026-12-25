@@ -4,6 +4,12 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Session activity renews the holder's claim ([#383](https://github.com/kennylhilljr/ctxd/issues/383))
+
+A tool call in the session that holds a live claim now extends it once less than half the TTL is left (PostToolUse, installed for Bash). Paths, `base_head`, TTL and the since-claim baseline stay, and a renewal never beats a release or take-over made elsewhere. The new `claims.activity_renewal` flag, on by default, switches it off. A peer on an earlier version ignores the extension and records a `lost` sibling on the task.
+
+Requirement: CL-8; [Feature flags PRD v6](docs/prd/components/PRD-feature-flags-v6.md); design: [LLD: Claims v3](docs/lld/LLD-claims-v3.md) 7.5.3 and 7.5.7.
+
 ### Feature: `ctxd grep` searches within a folder
 
 `ctxd grep <pattern> [<path>]` prints each match under a `ctxd://` folder (every scope without a path) with its path, title and a snippet, using the same search as `context_search`. It is full-text only and read only. The pattern is taken literally as words, a bad path or unknown scope exits 1, and no match exits 0.

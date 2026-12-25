@@ -26,6 +26,7 @@ import { gitHead } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, remainingHookMs, setHookDeadline } from "../hooks/deadline.js";
 import { personaScope, resolveSessionPersona, sessionDir } from "../access/persona.js";
 import { recordSessionPersona } from "../hooks/sessionPersona.js";
+import { renewClaimActivity } from "../hooks/writeMoments.js";
 
 export interface HookContext {
   db: Database.Database;
@@ -174,12 +175,14 @@ export async function dispatchWithDb(
 
   // HK-13, after the handler so its result never depends on this write, and only with time left for
   // the longest lock wait: the wait is synchronous, so the deadline timer cannot cut it short.
+  const hasTimeForWrite = (): boolean => remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS;
   const recordRecoveryInTime = (): void => {
-    if (remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS) recordRecovery(db, event, sessionRef, client.client_id, upserted?.update);
+    if (hasTimeForWrite()) recordRecovery(db, event, sessionRef, client.client_id, upserted?.update);
   };
 
   const handler = HOOK_HANDLERS[event];
-  if (!handler) {
+  // PostToolUse still needs the persona below, to renew the session's claims (CL-8).
+  if (!handler && event !== "post-tool-use") {
     recordRecoveryInTime();
     return undefined;
   }
@@ -221,9 +224,11 @@ export async function dispatchWithDb(
     lastReadHlc,
   };
   try {
-    return await handler(ctx);
+    return await handler?.(ctx);
   } finally {
     recordRecoveryInTime();
+    // After the handler, so renewal only uses time the commit journal left over.
+    if (event === "post-tool-use") renewClaimActivity(ctx, hasTimeForWrite);
   }
 }
 
