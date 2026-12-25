@@ -8,6 +8,14 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 `ctxd review --reject <ref>` archives a proposed entry. `--edit <ref>` on a proposed entry changes it and makes it active in one transaction. `--approve <ref> --remember` approves it and adds the auto-accept rule for its scope, kind and author; with `review.remembered_rules` off it changes nothing. All are human only. See [cli-reference-v10](docs/contracts/cli-reference-v10.md).
 
+### The server removes old metering, rejections and hook session files ([#387](https://github.com/kennylhilljr/ctxd/issues/387))
+
+The documented retention limits are now enforced. Shortly after start, and then once a day, `ctxd server` deletes `rejections` and `tool_metrics` rows older than 90 days and hook state files in `<dataDir>/sessions` older than 14 days. It keeps the files of a session that has not ended or that holds an active claim, unprocessed work tickets, symbolic links and any file ctxd did not name. The first run after an upgrade removes everything already past its limit, so `ctxd stats --since` reaches back at most 90 days. Events, entries and claims are never touched, and the log shows counts only.
+
+### Fix: context_get serves brief, skills and journal paths, and hides unreadable scopes ([#366](https://github.com/kennylhilljr/ctxd/issues/366))
+
+`brief.md`, `skills/`, the journal folder with its year and month levels, and journal day files returned nothing; they now resolve. A path into a scope the caller cannot read now returns `NOT_FOUND`, the same as a scope that does not exist, instead of an empty result, and the denial is still recorded. In a batch where another id resolved, the unresolved path is left out instead. `brief.md` always returns the assembled brief, together with the scope's stored brief entry when there is one and `max_tokens` has room for both; otherwise the stored entry is listed by its reference. Folder results are now shortened, then left out, to fit `max_tokens`. A path shared by several entries lists them all, whatever their status. `ctxd read`, `ls` and `tree` show every entry of a journal day file and no longer cut results at 8,000 tokens.
+
 ### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
 
 A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether anything in it was cut or shortened, so `ctxd stats` counts it; the `metering` flag turns this off.

@@ -53,3 +53,6 @@ export function resolveHumanRequestContext(db: Database.Database): RequestContex
   if (!human) throw new Error("no human client found; run ctxd init first");
   return { db, clock: new HlcClock(node.node_id), nodeId: node.node_id, clientId: human.client_id, clientName: "human", vendor: "human", assumedPools: [] };
 }
+
+/** For `contextGet` from a local command: the terminal has no token budget, so nothing is cut (#366). */
+export const NO_TOKEN_LIMIT = Number.MAX_SAFE_INTEGER;
