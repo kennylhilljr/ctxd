@@ -174,10 +174,10 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
         const link = { type: r.type, ref: r.target, ...(r.note ? { note: r.note } : {}) };
         const targetRef = parseRef(r.target);
         if (!targetRef) return [link]; // file:, commit: and url: targets name no entry
-        // An entry that is not in this database cannot be checked, so nothing about the link shows.
-        if (!entryById.get(targetRef.id)) return [{ ref: r.target, restricted: true }];
         const target = hop(targetRef.id);
-        if (!target) return [];
+        // A missing entry cannot be checked, so nothing about the link shows. A hidden skill answers
+        // the same way, so the two cannot be told apart (SK-AC-3).
+        if (!target) return [{ ref: r.target, restricted: true }];
         return ["restricted" in target ? target : { ...link, ref: target.ref }];
       }),
     );
@@ -231,8 +231,7 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     while (entries.length > (briefs.length ? 0 : 1) && excess() > 0) entries.pop();
     // Any number of entries can link to one, so related lists are cut too.
     for (const e of entries) {
-      const related = e.related as Related[] | undefined;
-      while (related?.length && excess() > 0) related.pop();
+      if (e.related) dropLast(e.related as Related[], excess(), 0);
     }
     // Still over: shorten folders, then leave them out, last one first and briefs after the others.
     // The first brief is never left out, only shortened.
@@ -242,9 +241,9 @@ export function contextGet(ctx: RequestContext, input: GetInput): unknown {
     for (const folder of [...folders.filter((f) => byBrief.has(f)), ...folders.filter((f) => !byBrief.has(f))].reverse()) {
       if (excess() <= 0) break;
       // A brief's text matters most; elsewhere the children do, and the overview only repeats them.
-      if (byBrief.has(folder)) dropChildren(folder, excess(), 1);
+      if (byBrief.has(folder)) dropLast(folder.children, excess(), 1);
       while (folder.overview && excess() > 0) folder.overview = cutToFit(folder.overview, folder.overview.length - excess());
-      if (folder === first || !byBrief.has(folder)) dropChildren(folder, excess(), 0);
+      if (folder === first || !byBrief.has(folder)) dropLast(folder.children, excess(), 0);
       if (folder !== first && excess() > 0) folders.splice(folders.indexOf(folder), 1);
     }
   }
@@ -275,9 +274,9 @@ function oncePerRestrictedRef<T extends Link | Related>(items: T[]): T[] {
   });
 }
 
-/** Drop a folder's last children until `over` characters are gone or `keep` are left. */
-function dropChildren(folder: FolderOut, over: number, keep: number): void {
-  while (over > 0 && folder.children.length > keep) over -= JSON.stringify(folder.children.pop()).length;
+/** Drop the last items until `over` serialized characters, separators included, are gone or `keep` items are left. */
+function dropLast(items: unknown[], over: number, keep: number): void {
+  while (over > 0 && items.length > keep) over -= JSON.stringify(items.pop()).length + 1;
 }
 
 /** The most hops resolveSupersededBy follows (LLD Data model 4). */

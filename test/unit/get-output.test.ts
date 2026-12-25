@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { openDatabase } from "../../src/store/db.js";
@@ -83,6 +83,21 @@ describe("context_get links and siblings (KM-4)", () => {
     expect(f.get([target.id]).entries[0]!.links).toEqual([]);
   });
 
+  it("answers alike for a link to a missing entry and to another agent's proposed skill (SK-AC-3)", () => {
+    const f = setup();
+    const a = f.write({ title: "Source" });
+    const skill = f.write({ kind: "skill", title: "draft-steps", body: "---\nname: draft-steps\ndescription: Draft.\n---\nSteps." });
+    f.db.prepare("UPDATE entries SET status = 'proposed' WHERE entry_id = ?").run(skill.id);
+    f.db.prepare("INSERT INTO relations (link_id, entry_id, type, target, note, added_event) VALUES (?, ?, 'relates_to', ?, 'a note', ?)").run(newId(), a.id, skill.ref, newId());
+    const linksTo = (ref: string): unknown => {
+      f.db.prepare("UPDATE relations SET target = ? WHERE entry_id = ?").run(ref, a.id);
+      return f.get([a.id]).entries[0]!.links;
+    };
+    const missing = `ctxd:notes/${newId()}`;
+    expect(linksTo(missing)).toEqual([{ ref: missing, restricted: true }]);
+    expect(linksTo(skill.ref)).toEqual([{ ref: skill.ref, restricted: true }]);
+  });
+
   it("lists the entry's siblings", () => {
     const f = setup();
     const a = f.write({ title: "Edited twice" });
@@ -138,6 +153,29 @@ describe("context_get related entries (KM-4)", () => {
     const out = f.get([a.id], true, 500);
     expect(out.truncated).toBe(true);
     expect(JSON.stringify(out).length).toBeLessThanOrEqual(2000);
+  });
+
+  it("cuts a long related list in a fixed number of passes, keeping what fits", () => {
+    const f = setup();
+    const a = f.write({ title: "Popular" });
+    for (let i = 0; i < 300; i++) f.write({ title: `Linker ${i}`, links: [{ type: "relates_to", ref: a.ref }] });
+    const all = f.get([a.id], true, 1_000_000).entries[0]!.related as unknown[];
+    const stringify = vi.spyOn(JSON, "stringify");
+    let out: ReturnType<typeof f.get>;
+    let passes: number;
+    try {
+      out = f.get([a.id], true, 500);
+      passes = stringify.mock.calls.filter(([v]) => v !== null && typeof v === "object" && "entries" in v).length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(passes).toBeLessThan(10);
+    const kept = out.entries[0]!.related as unknown[];
+    expect(kept).toEqual(all.slice(0, kept.length));
+    const size = JSON.stringify(out).length;
+    expect(size).toBeLessThanOrEqual(2000);
+    // One more would not have fit.
+    expect(size + JSON.stringify(all[kept.length]).length + 1).toBeGreaterThan(2000);
   });
 });
 
