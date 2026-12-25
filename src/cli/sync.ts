@@ -26,7 +26,7 @@ function peersToSync(db: Database.Database, only: string | undefined): PeerRow[]
   return rows.filter((r) => r.name === only);
 }
 
-export async function runSync(db: Database.Database, selfNodeId: string, only: string | undefined, sealedKeys?: SealedKeyProvider, sealedStore?: SealedPoolStore): Promise<number> {
+export async function runSync(db: Database.Database, selfNodeId: string, only: string | undefined, sealedKeys?: SealedKeyProvider, sealedStore?: SealedPoolStore, signal?: AbortSignal): Promise<number> {
   const peers = peersToSync(db, only);
   if (only && peers.length === 0) {
     console.error(`ctxd sync: peer "${only}" not found (or revoked).`);
@@ -41,6 +41,7 @@ export async function runSync(db: Database.Database, selfNodeId: string, only: s
   const unboundHere = peers.filter((p) => unbound.has(p.name)).map((p) => p.name);
   if (unboundHere.length > 0) console.error(`ctxd sync: warning: ${unboundPeerWarning(unboundHere)}`);
 
+  const fetchImpl: typeof fetch = signal ? (input, init) => fetch(input, { ...init, signal }) : fetch;
   let failed = 0;
   for (const peer of peers) {
     const outgoingToken = readPeerOutgoingToken(peer.outgoing_token);
@@ -52,11 +53,12 @@ export async function runSync(db: Database.Database, selfNodeId: string, only: s
       continue;
     }
     try {
-      const outcome = await pullFromPeer(db, selfNodeId, { peerId: peer.peer_id, name: peer.name, url: peer.url, outgoingToken }, fetch, sealedKeys, sealedStore);
+      const outcome = await pullFromPeer(db, selfNodeId, { peerId: peer.peer_id, name: peer.name, url: peer.url, outgoingToken }, fetchImpl, sealedKeys, sealedStore);
       console.log(
         `ctxd sync: ${peer.name}: ${outcome.pulled} applied, ${outcome.conflicts} resolved by conflict policy, ${outcome.purged} purge-stripped, ${outcome.deferred} deferred, ${outcome.rejected} rejected`,
       );
     } catch (err) {
+      if (signal?.aborted) return 1; // cancelled by the caller, not a failure to report
       console.error(`ctxd sync: ${peer.name}: ${err instanceof Error ? err.message : String(err)}`);
       failed++;
     }
