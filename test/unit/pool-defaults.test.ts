@@ -23,6 +23,7 @@ import { purgeEntry } from "../../src/store/purge.js";
 import { requestHash } from "../../src/store/idempotency.js";
 import { rebuild } from "../../src/store/rebuild.js";
 import { addRule, buildReviewReport } from "../../src/store/review.js";
+import { reviewApproveAndRemember } from "../../src/store/review-actions.js";
 import { loadAccessSnapshot, loadClient, loadScopeByName } from "../../src/store/snapshot.js";
 import { writeEntry, type WriteContext } from "../../src/store/write.js";
 import { applyEvent, toWireEvent, type WireEvent } from "../../src/sync/apply.js";
@@ -257,6 +258,17 @@ describe("effective policy: the strictest wins (PA-8)", () => {
     expect(drift()).toEqual([["src/b.ts"]]);
     await pool(f, "set-defaults", POOL, "--intent-policy", "unset");
     expect(drift()).toEqual([]);
+  });
+
+  it("PA-8: a rule remembered while approving an entry does not get past a pool's stricter default", async () => {
+    const f = await setup();
+    await pool(f, "set-defaults", POOL, "--review-policy", "[]");
+    expect(statusOf(f, f.agent, "decision")).toBe("proposed");
+    const { entry_id } = f.db.prepare("SELECT entry_id FROM entries WHERE status = 'proposed'").get() as { entry_id: string };
+    expect(reviewApproveAndRemember(context(f, f.humanId), entry_id)).toMatchObject({ status: "active", added: true });
+    expect(statusOf(f, f.agent, "decision")).toBe("proposed");
+    await pool(f, "set-defaults", POOL, "--review-policy", "unset");
+    expect(statusOf(f, f.agent, "decision")).toBe("active");
   });
 
   it("PA-8: disjoint review rules in two pools auto-accept nothing", async () => {

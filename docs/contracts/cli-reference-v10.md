@@ -3,15 +3,15 @@
 | | |
 |---|---|
 | **Status** | Draft v10 |
-| **Date** | 2026-12-24 |
+| **Date** | 2026-12-23 |
 | **Layer** | L4 contract (external surface) |
 | **Parent** | [Spec v12](../spec/SPEC-v12.md) section 13 |
 | **Owner** | A by persona `component-designer`; human review at Gate 3 for human-only commands |
 | **Executable source** | `src/cli/` |
 | **Moved from** | Spec v9 section 13; Spec v10 draft W2 (`ctxd pool approve-key-transfer`) |
-| **Supersedes** | [v9](cli-reference-v9.md); v10 adds `ctxd pool set-defaults`, and `ctxd pool show` prints the defaults (PA-8, [#378](https://github.com/kennylhilljr/ctxd/issues/378)). Every other row is carried over from v9. v9 added `ctxd sources-card` for the sources-used card ([LLD: Hooks](../lld/LLD-hooks-v6.md) 9.11, [#164](https://github.com/kennylhilljr/ctxd/issues/164)), and let `ctxd review` resolve a flagged entry itself, human only: `--unflag`, `--edit`, `--supersede` and `--archive --yes` ([#294](https://github.com/kennylhilljr/ctxd/issues/294)). Every other row is carried over from v8. v8 added open flags to the `ctxd review` report: each flagged entry's ref, kind and title, every open flag's problem, reason, author and time, and how to resolve them with existing commands, and corrects the `flag --unflag`, `purge --yes` and `mirror sync` synopses ([#225](https://github.com/kennylhilljr/ctxd/issues/225)). Every other row is carried over from v7 |
+| **Supersedes** | [v9](cli-reference-v9.md); v10 lets `ctxd review` handle a proposed entry itself, human only: `--reject`, `--edit` (edit and approve) and `--approve --remember` ([#371](https://github.com/kennylhilljr/ctxd/issues/371)). Every other row is carried over from v9 |
 
-Commands marked human only are refused for agent clients (access evaluation, [LLD: Security and access](../lld/LLD-security-access-v4.md) 10.5).
+Commands marked human only are refused for agent clients (access evaluation, [LLD: Security and access](../lld/LLD-security-access-v3.md) 10.5).
 
 ## 13. CLI reference
 
@@ -29,6 +29,10 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd sync [--peer <name>]` | Pull now |
 | `ctxd brief <scope> [--size ...]` | Print a brief |
 | `ctxd review` | Report: proposed, conflicted, auto-resolved, drift, takeovers, and flagged entries (ref, kind and title, with each open flag's problem, reason, author and time, printed on one line with line breaks replaced and control, zero-width and bidi characters removed; an entry still in flagged status after an edit closed its flags is listed with no flags until it is unflagged). Under the flagged list it names how to resolve them: the review actions below, and `ctxd purge <ref> --reason <text>`, which previews until `--yes`. `ctxd flag <ref> --unflag` also still works |
+| `ctxd review --approve <ref>` | Human only: make a proposed or conflicted entry active. One run takes one review action: entry actions and the rule options (`--rules`, `--add-rule`, `--remove-rule`) cannot be combined |
+| `ctxd review --approve <ref> --remember [--confirmed-by-user]` | Human only: approve a proposed entry and, in the same transaction, add the auto-accept rule for its scope, kind and author (10.4); `--confirmed-by-user` narrows the rule to writes the user confirmed. A rule the scope already has is not added twice. With `review.remembered_rules` off, or for kind `skill` or `preference`, it is refused and nothing changes |
+| `ctxd review --reject <ref>` | Human only: archive a proposed entry, closing its flags and dropping any pending mirror archive request for it. It does not restore an entry that the rejected one superseded |
+| `ctxd review --edit <ref> [--title <text>] [--body <text> \| --body-file <path>]` on a proposed entry | Human only: update the title or body and make the entry active, in one transaction, with the same validation and secret redaction as any write. A new title for a skill must match the name in its SKILL.md. Decision, journal, handoff and pointer entries are immutable, so the edit is refused and the entry stays proposed |
 | `ctxd review --unflag <ref>` | Human only: unflag a flagged entry, restoring its `status_before` and closing its open flags (7.6.1) |
 | `ctxd review --edit <ref> [--title <text>] [--body <text> \| --body-file <path>]` | Human only: update a flagged entry's title or body, then run the human unflag to restore its status (an edit alone closes the flags but leaves the entry flagged). Decision, journal, handoff and pointer entries are immutable, and the entry stays flagged if the update is refused. The update and the unflag are separate events, so if the unflag fails after the update, the entry keeps its new content and stays flagged until `--unflag` |
 | `ctxd review --supersede <ref> --title <text> (--body <text> \| --body-file <path>)` | Human only: write a new entry of the same kind and scope that supersedes a flagged entry; the target becomes `superseded` and its flags close |
@@ -40,8 +44,7 @@ Commands marked human only are refused for agent clients (access evaluation, [LL
 | `ctxd status` / `ctxd statusline` | Health, scope, claims, sync; one-line form for the Claude Code status line |
 | `ctxd sources-card --session <id> [--client <name>] [--since <ms>]` | One line naming the ctxd entries injected or read in a session since a time (milliseconds since the epoch), for the `ctxd-sources` Claude Code mod. Reads only local hook state, prints nothing while `hooks.sources_card` is off, always exits 0 ([LLD: Hooks](../lld/LLD-hooks-v6.md) 9.11) |
 | `ctxd worker <ticket>` | Internal: detached hook work (9.7) |
-| `ctxd pool create\|show\|grant\|revoke\|add-member\|remove-member ...` | Persona pools (PRD-pools-access section 8). `show` prints the pool's grants, members and defaults |
-| `ctxd pool set-defaults <pool> [--vendor-policy any\|local-only] [--replication all\|home\|local] [--review-policy <JSON list of rules>] [--intent-policy observe\|warn\|strict]` | Human only: set a pool's default policies (PRD-pools-access section 9, PA-8). At least one option is required, only the given defaults change, and the value `unset` clears one. Defaults apply live to every scope the pool grants: the strictest of the scope's own setting and the defaults of all its pools wins, so a default never loosens a scope. The values above are listed loosest first. Review rules (10.4) only loosen review, so an agent's write is auto-accepted only when the scope's own rules and the list of every pool that sets one accept it; `[]` accepts nothing. A review rule with an unknown field is refused. Replication limits what is sent from now on: it does not withdraw what a peer already has, a later purge still reaches such a peer once it proves it has the entry, and events withheld while a default was in force are sent once it is lifted ([LLD: Replication](../lld/LLD-replication-v19.md) 7.2). The `_system` scope ignores replication defaults |
+| `ctxd pool create\|show\|grant\|revoke\|add-member\|remove-member ...` | Persona pools (PRD-pools-access section 8) |
 | `ctxd client tag <client> <tag>` | Tag an agent for pool membership |
 | `ctxd grant <client> <scope> --level <l> --for <duration>` | Temporary grant |
 | `ctxd access <client>` | Effective access per scope and the reason for each |
