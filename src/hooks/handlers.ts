@@ -7,7 +7,7 @@ import { isFlagOn } from "../config/flags.js";
 import { crashSweep, sweepLeftoverTickets } from "./crashSweep.js";
 import { checkPathGuard } from "./pathGuard.js";
 import { promptSearchHandler, sessionStartBriefWithSources, subagentStartBrief } from "./readMoments.js";
-import { captureFiltersOf, postToolUseHandler, preCompactHandler, sessionEndHandler, stopHandler } from "./writeMoments.js";
+import { captureFiltersOf, newCaptureBudget, postToolUseHandler, preCompactHandler, sessionEndHandler, stopHandler } from "./writeMoments.js";
 import { recordToolSources } from "./sourcesCard.js";
 
 function guardedPrefixes(ctx: HookContext): string[] {
@@ -21,12 +21,16 @@ function gated<H extends (ctx: HookContext) => HookResult | Promise<HookResult>>
   return (ctx) => (isFlagOn(ctx.flags, flag) ? handler(ctx) : undefined);
 }
 
+const SWEEP_DEADLINE_MS = 300;
+
 HOOK_HANDLERS["session-start"] = async (ctx: HookContext): Promise<HookResult> => {
   if (isFlagOn(ctx.flags, "hooks.crash_sweep")) {
     const graceMinutes = ctx.config?.hooks.crash_grace_minutes ?? 30;
-    await withDeadline(300, async () => {
-      crashSweep(ctx.db, ctx.nodeId, graceMinutes, ctx.flags, ctx.dataDir, captureFiltersOf(ctx));
-      await sweepLeftoverTickets(ctx.db, ctx.nodeId, ctx.dataDir, graceMinutes, ctx.flags, ctx.configPath ?? "");
+    // One budget for both sweeps, ending with their deadline: the timer cannot interrupt filtering.
+    const captureBudget = newCaptureBudget(Date.now() + SWEEP_DEADLINE_MS);
+    await withDeadline(SWEEP_DEADLINE_MS, async () => {
+      crashSweep(ctx.db, ctx.nodeId, graceMinutes, ctx.flags, ctx.dataDir, captureFiltersOf(ctx), captureBudget);
+      await sweepLeftoverTickets(ctx.db, ctx.nodeId, ctx.dataDir, graceMinutes, ctx.flags, ctx.configPath ?? "", captureBudget);
     });
   }
   return gated("hooks.session_start", sessionStartBriefWithSources)(ctx);

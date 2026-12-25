@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stringify } from "smol-toml";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config/config.js";
 import { newId } from "../../src/core/ids.js";
 import { HlcClock } from "../../src/core/hlc.js";
@@ -13,9 +13,27 @@ import { filterCapture } from "../../src/security/redact.js";
 import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
 import { crashSweep, sweepLeftoverTickets } from "../../src/hooks/crashSweep.js";
 import { runInterruptible, setHookDeadline } from "../../src/hooks/deadline.js";
-import { loadCaptureFilters, postToolUseHandler, preCompactHandler, sessionEndHandler, sessionEndTicketPath } from "../../src/hooks/writeMoments.js";
+import { loadCaptureFilters, newCaptureBudget, postToolUseHandler, preCompactHandler, sessionEndHandler, sessionEndTicketPath } from "../../src/hooks/writeMoments.js";
 import { processTicketFile } from "../../src/cli/worker.js";
-import type { HookContext } from "../../src/cli/hook.js";
+import { HOOK_HANDLERS, type HookContext } from "../../src/cli/hook.js";
+import "../../src/hooks/handlers.js";
+
+/** Milliseconds spent filtering, measured around the real runInterruptible. */
+const filtering = vi.hoisted(() => ({ ms: 0 }));
+vi.mock("../../src/hooks/deadline.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/hooks/deadline.js")>();
+  return {
+    ...actual,
+    runInterruptible: <T>(timeoutMs: number, fn: () => T): T | undefined => {
+      const startedAt = performance.now();
+      try {
+        return actual.runInterruptible(timeoutMs, fn);
+      } finally {
+        filtering.ms += performance.now() - startedAt;
+      }
+    },
+  };
+});
 
 /** TS-15: the owner's capture filters run on mechanical hook captures, after built-in redaction (LLD Write path 6.1 step 4b). */
 
@@ -319,5 +337,39 @@ describe("TS-15: a slow pattern cannot hold a hook past its deadline", () => {
     expect(runInterruptible(200, () => { throw new Error("no"); })).toBeUndefined();
     setHookDeadline(Date.now() - 1);
     expect(runInterruptible(200, () => "done")).toBeUndefined();
+  });
+});
+
+describe("TS-15: the SessionStart sweeps share one filtering limit", () => {
+  const SLOW = `[[capture_filters]]\npattern = "^next: (a+)+$"\nreplace = "x"\n`;
+
+  function staleSession(f: ReturnType<typeof setup>): void {
+    f.db
+      .prepare("INSERT INTO sessions (session_ref, client_id, scope_id, state, started_at, last_seen_hlc, cwd) VALUES ('claude-code:s0', ?, ?, 'active', ?, ?, ?)")
+      .run(f.clientId, f.scopeId, new Date().toISOString(), `0000000000000-0000-${f.nodeId}`, f.repo);
+  }
+
+  it("TS-15: a stale session and a leftover ticket with slow captures stay inside the sweep deadline together", async () => {
+    const f = setup();
+    writeEntry({ db: f.db, clock: new HlcClock(f.nodeId), nodeId: f.nodeId, clientId: f.clientId }, { scope: "notes", kind: "handoff", title: "Handoff", summary: `next: ${"a".repeat(150)}!`, body: "text", request_id: newId() } as never);
+    staleSession(f);
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(f.ticket(), old, old);
+
+    filtering.ms = 0;
+    await HOOK_HANDLERS["session-start"]!(f.ctx(writeConfig(SLOW), { event: "session-start", flags: new Map([["hooks.session_start", false]]) }));
+
+    expect(f.journal()).toHaveLength(2); // both sweeps did their work
+    for (const { body } of f.journal()) expect(body).not.toContain("Latest handoff");
+    expect(filtering.ms).toBeGreaterThan(50); // the pattern really was slow
+    expect(filtering.ms).toBeLessThan(300); // two separate budgets would spend about 400
+  });
+
+  it("TS-15: filters nothing once the sweep's own deadline has passed", () => {
+    const f = setup();
+    staleSession(f);
+    crashSweep(f.db, f.nodeId, 30, undefined, f.dataDir, [], newCaptureBudget(Date.now() - 1));
+    expect(f.journal()).toHaveLength(1);
+    expect(f.journal()[0]!.body).not.toContain("Branch");
   });
 });

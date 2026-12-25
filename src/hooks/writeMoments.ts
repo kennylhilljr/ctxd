@@ -94,12 +94,14 @@ export function captureFiltersOf(ctx: HookContext): CaptureFilters {
 /** Filtering time left for one hook call, worker run or sweep, shared so many captures cannot add up. */
 export interface CaptureBudget {
   ms: number;
+  /** Epoch ms after which nothing more is filtered, for a caller with a deadline of its own. */
+  until: number;
 }
 
 const CAPTURE_BUDGET_MS = 200;
 
-export function newCaptureBudget(): CaptureBudget {
-  return { ms: CAPTURE_BUDGET_MS };
+export function newCaptureBudget(until = Infinity): CaptureBudget {
+  return { ms: CAPTURE_BUDGET_MS, until };
 }
 
 /**
@@ -109,7 +111,7 @@ export function newCaptureBudget(): CaptureBudget {
 function capturedAll(texts: readonly string[], filters: CaptureFilters, budget: CaptureBudget): string[] | null {
   if (filters === null) return null;
   const startedAt = performance.now();
-  const out = runInterruptible(budget.ms, () => texts.map((text) => filterCapture(text, filters)));
+  const out = runInterruptible(Math.min(budget.ms, budget.until - Date.now()), () => texts.map((text) => filterCapture(text, filters)));
   budget.ms -= performance.now() - startedAt;
   return out ?? null;
 }

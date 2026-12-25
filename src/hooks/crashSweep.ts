@@ -42,6 +42,7 @@ export function crashSweep(
   flags?: Map<string, boolean>,
   dataDir?: string,
   captureFilters?: CaptureFilters,
+  captureBudget = newCaptureBudget(),
 ): SweptSession[] {
   const cutoff = Date.now() - graceMinutes * 60_000;
   const candidates = db
@@ -53,7 +54,6 @@ export function crashSweep(
     .all(nodeId) as { session_ref: string; client_id: string; client_name: string; scope_id: string | null; cwd: string | null; started_at: string; last_seen_hlc: string }[];
 
   const swept: SweptSession[] = [];
-  const captureBudget = newCaptureBudget();
   const finalize = db.prepare("UPDATE sessions SET state = 'ended', ended_by = 'sweep' WHERE session_ref = ?");
   for (const row of candidates) {
     if (decodeHlc(row.last_seen_hlc).physical >= cutoff) continue;
@@ -101,12 +101,12 @@ export async function sweepLeftoverTickets(
   graceMinutes: number,
   flags?: Map<string, boolean>,
   configPath = "",
+  captureBudget = newCaptureBudget(),
 ): Promise<string[]> {
   const sessionsDir = join(dataDir, "sessions");
   if (!existsSync(sessionsDir)) return [];
   const cutoff = Date.now() - graceMinutes * 60_000;
   const swept: string[] = [];
-  const captureBudget = newCaptureBudget();
 
   for (const file of readdirSync(sessionsDir)) {
     if (!file.endsWith(".ticket.json")) continue;
