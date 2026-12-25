@@ -199,8 +199,7 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
     const n = makeNode("alpha");
     const tasks = Array.from({ length: 5 }, (_, i) => claim(n, { title: `Task ${i}` }));
     at(61);
-    let checks = 0;
-    expect(renewClaimsByActivity(wctx(n), SESSION, () => ++checks <= 3)).toBe(2); // one check before the read, one per claim
+    expect(renewClaimsByActivity(wctx(n), SESSION, () => renewals(n) < 2)).toBe(2);
     expect(renewals(n)).toBe(2);
     expect(tasks.filter((task) => lease(n, task).expires_at === iso(181))).toHaveLength(2);
     expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(3);
@@ -228,6 +227,61 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
     expect(lease(n, task).expires_at).toBe(iso(182));
   });
 
+  it("CL-8: many due scopes without access cost one access snapshot and stop at the deadline", () => {
+    const n = makeNode("alpha");
+    const scopes = 200;
+    for (let i = 0; i < scopes; i++) {
+      const id = newId();
+      n.db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, ?, ?)").run(id, `notes-${i}`, iso(0));
+      n.db.prepare("INSERT INTO client_grants (client_id, scope_id, level, expires_at, granted_by) VALUES (?, ?, 'write', ?, 'human')").run(AGENT_ID, id, iso(30));
+      claim(n, { scope: `notes-${i}` });
+    }
+    at(61);
+    // Every statement costs 1 ms of the hook's time.
+    const prepare = n.db.prepare.bind(n.db);
+    const statements: string[] = [];
+    const spy = vi.spyOn(n.db, "prepare").mockImplementation(((sql: string) => {
+      statements.push(sql);
+      vi.setSystemTime(Date.now() + 1);
+      return prepare(sql);
+    }) as typeof n.db.prepare);
+    try {
+      const deadline = Date.now() + 50;
+      expect(renewClaimsByActivity(wctx(n), SESSION, () => Date.now() < deadline)).toBe(0);
+      expect(Date.now()).toBeLessThanOrEqual(deadline);
+      expect(statements.length).toBeGreaterThan(10); // it did start on the scopes
+
+      statements.length = 0;
+      expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(0);
+      expect(statements.filter((sql) => sql.includes("FROM client_grants"))).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("CL-8: no further page is read once the limit is reached or the time is up", () => {
+    const n = makeNode("alpha");
+    for (let i = 0; i < MAX_RENEWALS_PER_CALL * 2 + 3; i++) claim(n, { title: `Task ${i}` });
+    at(61);
+    const spy = vi.spyOn(n.db, "prepare");
+    const pages = (): number => spy.mock.calls.filter(([sql]) => sql.includes("ORDER BY l.expires_at")).length;
+    try {
+      expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(MAX_RENEWALS_PER_CALL);
+      expect(pages()).toBe(1);
+
+      // Every claim of the first page is passed over, and the time runs out with its last one.
+      spy.mockClear();
+      at(119);
+      const ahead = new HlcClock(n.nodeId, () => START + 121 * MINUTE);
+      const tried = (): number => spy.mock.calls.filter(([sql]) => sql.includes("l.task_id = @taskId")).length;
+      expect(renewClaimsByActivity({ ...wctx(n), clock: ahead }, SESSION, () => tried() < MAX_RENEWALS_PER_CALL)).toBe(0);
+      expect(tried()).toBe(MAX_RENEWALS_PER_CALL);
+      expect(pages()).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("CL-8: claims that cannot be renewed are passed over and do not count toward the limit", () => {
     const n = makeNode("alpha");
     for (let i = 0; i < MAX_RENEWALS_PER_CALL + 1; i++) claim(n, { title: `Task ${i}` });
@@ -239,7 +293,11 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
     expect(lease(n, later).expires_at).toBe(iso(301));
   });
 
-  it("CL-8: a long renewal history does not cost the hook its budget, and rebuild reads it once", async () => {
+  it.each<[string, ((n: Node) => string) | undefined]>([
+    ["nothing newer stored", undefined],
+    ["a future-dated renewal from another origin", () => newId()],
+    ["a future-dated renewal from this origin", (n) => n.nodeId],
+  ])("CL-8: a long renewal history does not cost the hook its budget, and rebuild reads it once (%s)", async (_name, futureOrigin) => {
     const n = makeNode("alpha");
     const task = claim(n);
     const history = 400;
@@ -247,6 +305,17 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
     for (let i = 0; i < history; i++) {
       at((minute += 61));
       expect(renewClaimsByActivity(wctx(n), SESSION)).toBe(1);
+    }
+    const stored = history + (futureOrigin ? 1 : 0);
+    if (futureOrigin) {
+      // Stored while this node's clock was days ahead, so the local renewal below sorts before it.
+      const own = servePull(n.db, "home", { node: newId(), vector: {}, limit: 500 }).events.find((e) => e.payload.renewal_of !== undefined)!;
+      const originNode = futureOrigin(n);
+      at(minute + 3 * 24 * 60);
+      const hlc = encodeHlc({ physical: Date.now(), counter: 0, node: originNode });
+      const eventId = newId();
+      applyEvent(n.db, { ...own, eventId, originNode, originSeq: 1_000_000, hlc, rev: `1-${eventId}` });
+      expect(renewals(n)).toBe(stored);
     }
     at((minute += 61));
     // Every payload parsed costs 1 ms of the hook's time.
@@ -262,8 +331,12 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
       setHookDeadline(deadline);
       await toolCall(n);
       expect(Date.now()).toBeLessThan(deadline);
-      expect(renewals(n)).toBe(history + 1);
+      expect(renewals(n)).toBe(stored + 1);
       const live = lease(n, task);
+      // One TTL after this call, whose own simulated cost moved the clock by less than its budget.
+      const extendedBy = Date.parse(live.expires_at) - Date.parse(iso(minute + 120));
+      expect(extendedBy).toBeGreaterThanOrEqual(0);
+      expect(extendedBy).toBeLessThan(300);
 
       parsed = 0;
       rebuild(n.db);
@@ -300,9 +373,8 @@ describe("renewal inside a hook's time budget (CL-8, HK-6)", () => {
     const first = claim(n, { title: "First" });
     const second = claim(n, { title: "Second", ttl_minutes: 121 });
     at(119);
-    let checks = 0;
     const renewed = renewClaimsByActivity(wctx(n), SESSION, () => {
-      if (++checks === 3) at(122); // before the second claim
+      if (renewals(n) === 1) at(122); // before the second claim
       return true;
     });
     expect(renewed).toBe(1);
@@ -388,6 +460,63 @@ describe("automatic renewals at sync (CL-8)", () => {
     expect(lease(observer, task).expires_at).toBe(iso(290));
     expect(lease(observer, task)).toEqual(lease(a, task));
   });
+
+  it("CL-8: a renewal dated before the claim it names changes nothing in either order", async () => {
+    const a = makeNode("alpha");
+    at(10);
+    const task = claim(a);
+    const claimed = lease(a, task);
+    at(71);
+    await toolCall(a);
+    const events = servePull(a.db, "home", { node: newId(), vector: {}, limit: 500 }).events.map((e) =>
+      e.payload.renewal_of === undefined ? e : { ...e, hlc: encodeHlc({ physical: START + 5 * MINUTE, counter: 0, node: e.originNode }) },
+    );
+    for (const order of [events, [...events].reverse()]) {
+      const observer = makeNode("gamma");
+      for (const event of order) applyEvent(observer.db, event);
+      expect(renewals(observer)).toBe(1);
+      expect(lease(observer, task)).toEqual(claimed);
+      expect(lease(observer, task).expires_at).toBe(iso(130));
+      rebuild(observer.db);
+      expect(lease(observer, task)).toEqual(claimed);
+    }
+  });
+
+  it("CL-8: property: any delivery order of a claim's renewals gives the lease a rebuild gives", () => {
+    const a = makeNode("alpha");
+    at(100);
+    const task = claim(a);
+    at(161);
+    renewClaimsByActivity(wctx(a), SESSION);
+    const events = servePull(a.db, "home", { node: newId(), vector: {}, limit: 500 }).events;
+    const template = events.find((e) => e.payload.renewal_of !== undefined)!;
+    const others = events.filter((e) => e !== template);
+    const renewal = fc.record({ minute: fc.integer({ min: 0, max: 700 }), counter: fc.nat({ max: 2 }), valid: fc.boolean() });
+    const delivery = fc
+      .uniqueArray(renewal, { minLength: 1, maxLength: 10, selector: (r) => `${r.minute}-${r.counter}` })
+      .chain((rs) => fc.tuple(fc.constant(rs), fc.shuffledSubarray([...rs.keys(), -1], { minLength: rs.length + 1 })));
+    fc.assert(
+      fc.property(delivery, ([rs, order]) => {
+        at(1000);
+        const observer = makeNode("gamma");
+        const wire = rs.map(({ minute, counter, valid }, i): WireEvent => {
+          const eventId = newId();
+          const hlc = encodeHlc({ physical: START + minute * MINUTE, counter, node: template.originNode });
+          return { ...template, eventId, rev: `1-${eventId}`, originSeq: 1000 + i, hlc, sessionRef: valid ? SESSION : "agent:session-2" };
+        });
+        for (const i of order) for (const event of i === -1 ? others : [wire[i]!]) applyEvent(observer.db, event);
+        const live = lease(observer, task);
+        let expiry = 220;
+        for (const r of [...rs].sort((x, y) => x.minute - y.minute || x.counter - y.counter)) {
+          if (r.valid && (r.minute > 100 || (r.minute === 100 && r.counter > 0)) && r.minute <= expiry) expiry = r.minute + 120;
+        }
+        expect(live.expires_at).toBe(iso(expiry));
+        rebuild(observer.db);
+        expect(lease(observer, task)).toEqual(live);
+      }),
+      { numRuns: 100 },
+    );
+  }, 120_000);
 
   it.each<[string, (e: WireEvent) => Partial<WireEvent>]>([
     ["another session", () => ({ sessionRef: "agent:session-2" })],

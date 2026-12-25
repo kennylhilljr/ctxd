@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { accessLevel, atLeast, type ClientInfo } from "../access/level.js";
+import { accessLevel, atLeast, type AccessSnapshot, type ClientInfo } from "../access/level.js";
 import { makeRev, newId } from "../core/ids.js";
 import { nowIso } from "../core/time.js";
 import { decodeHlc } from "../core/hlc.js";
@@ -356,11 +356,20 @@ function dueParams(ctx: WriteContext, sessionRef: string) {
   return { sessionRef, holder: ctx.clientId, node: ctx.nodeId, now, nowIso: new Date(now).toISOString() };
 }
 
+/** What an access check reads besides the scope. */
+interface RenewalAccess {
+  client: ClientInfo | null;
+  snapshot: AccessSnapshot;
+}
+
+function loadRenewalAccess(ctx: WriteContext): RenewalAccess {
+  return { client: loadClient(ctx.db, ctx.clientId), snapshot: loadAccessSnapshot(ctx.db) };
+}
+
 /** Whether the client may still claim in `scopeName` (Spec 10.5: default deny). */
-function mayRenewIn(ctx: WriteContext, scopeName: string): boolean {
-  const client = loadClient(ctx.db, ctx.clientId);
+function mayRenewIn(ctx: WriteContext, scopeName: string, { client, snapshot }: RenewalAccess): boolean {
   const scope = loadScopeByName(ctx.db, scopeName);
-  return !!client && !!scope && atLeast(accessLevel(client, scope, loadAccessSnapshot(ctx.db), Date.now(), ctx.assumedPools), "propose");
+  return !!client && !!scope && atLeast(accessLevel(client, scope, snapshot, Date.now(), ctx.assumedPools), "propose");
 }
 
 /** One page of due claims in `scopes`, soonest expiry first, after the claim `after` in that order. */
@@ -386,9 +395,10 @@ function dueClaimsPage(ctx: WriteContext, sessionRef: string, scopes: string[], 
  * of every "since claim" fact) stay. The half-TTL rule is the rate limit: at most one event per half
  * TTL per claim. Returns how many claims were renewed.
  *
- * `hasTime` is asked before the first read and before each claim, and false stops the work: all of
- * it is synchronous, so a hook's deadline timer cannot. Each claim has its own transaction, so
- * stopping keeps what was renewed and the write lock is never held for the whole batch.
+ * `hasTime` is asked before the first read, each scope's access check, each page and each claim, and
+ * false stops the work: all of it is synchronous, so a hook's deadline timer cannot. Each claim has
+ * its own transaction, so stopping keeps what was renewed and the write lock is never held for the
+ * whole batch.
  *
  * Only renewed claims count toward the limit. Claims in a scope the client lost access to are left
  * out before it, and any other claim that cannot be renewed is passed over, so neither keeps the
@@ -398,19 +408,27 @@ export function renewClaimsByActivity(ctx: WriteContext, sessionRef: string, has
   if (!hasTime()) return 0;
   // Read without the write lock: almost every tool call has nothing due.
   const dueScopes = ctx.db.prepare(`SELECT DISTINCT s.name ${DUE_FOR_RENEWAL}`).pluck().all(dueParams(ctx, sessionRef)) as string[];
-  const scopes = dueScopes.filter((name) => mayRenewIn(ctx, name));
+  if (dueScopes.length === 0) return 0;
+  // One snapshot for this filter only; renewClaim checks access again under the lock.
+  const access = loadRenewalAccess(ctx);
+  const scopes: string[] = [];
+  for (const name of dueScopes) {
+    if (!hasTime()) return 0;
+    if (mayRenewIn(ctx, name, access)) scopes.push(name);
+  }
   if (scopes.length === 0) return 0;
   let renewed = 0;
   let after = { expires_at: "", task_id: "" };
-  for (;;) {
+  while (renewed < MAX_RENEWALS_PER_CALL && hasTime()) {
     const page = dueClaimsPage(ctx, sessionRef, scopes, after);
-    if (page.length === 0) return renewed;
+    if (page.length === 0) break;
     for (const claim of page) {
       if (renewed === MAX_RENEWALS_PER_CALL || !hasTime()) return renewed;
       if (ctx.db.transaction(() => renewClaim(ctx, sessionRef, claim.task_id)).immediate()) renewed += 1;
       after = claim;
     }
   }
+  return renewed;
 }
 
 /** Renews one claim, under the write lock; false when it is no longer due, live or allowed. */
@@ -420,9 +438,9 @@ function renewClaim(ctx: WriteContext, sessionRef: string, taskId: string): bool
   const lease = db
     .prepare(`SELECT l.task_id, l.scope_id, s.name AS scope, l.claim_hlc, l.expires_at, e.payload ${DUE_FOR_RENEWAL} AND l.task_id = @taskId`)
     .get({ ...dueParams(ctx, sessionRef), taskId }) as RenewableLease | undefined;
-  if (!lease || !mayRenewIn(ctx, lease.scope)) return false;
+  if (!lease || !mayRenewIn(ctx, lease.scope, loadRenewalAccess(ctx))) return false;
   const hlc = nextEventHlc(db, ctx.clock);
-  // The event's own time decides, here and on every node that applies it (materialize.ts's deriveRenewals).
+  // The event's own time decides, here and on every node that applies it (materialize.ts's foldRenewals).
   if (decodeHlc(hlc).physical > Date.parse(lease.expires_at)) return false;
   const eventId = newId();
   const payload = { ...(JSON.parse(lease.payload) as Record<string, unknown>), taken_over_from: null, renewal_of: lease.claim_hlc };
