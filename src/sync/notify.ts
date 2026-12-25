@@ -47,6 +47,8 @@ interface PeerRow {
 }
 
 interface PeerState {
+  /** A pull is running or its timer is set; false once a pull found the peer revoked. */
+  scheduled: boolean;
   pullTimer?: NodeJS.Timeout;
   /** Delay used after the last failed pull; 0 after a success. */
   retryDelay: number;
@@ -73,8 +75,8 @@ export function startSyncTriggers(opts: SyncTriggerOptions): SyncTriggers {
 
   /**
    * Pulls from one peer, then sets that peer's own timer for the next pull, so the schedule does
-   * not depend on how often local writes are polled. A peer revoked meanwhile is dropped; the poll
-   * below starts it again if it returns.
+   * not depend on how often local writes are polled. A peer revoked meanwhile leaves the schedule;
+   * the poll below starts it again if it returns.
    */
   const pullAndReschedule = async (peerId: string, state: PeerState): Promise<void> => {
     const startedAt = Date.now();
@@ -82,7 +84,8 @@ export function startSyncTriggers(opts: SyncTriggerOptions): SyncTriggers {
     try {
       const peer = activePeers().find((p) => p.peer_id === peerId);
       if (!peer) {
-        states.delete(peerId);
+        // Kept, not deleted: notifiedAt must still limit notifications if the peer returns.
+        Object.assign(state, { scheduled: false, retryDelay: 0, notifyDue: false });
         return;
       }
       ok = (await pull(peer.name, stopped.signal)) === 0;
@@ -125,8 +128,11 @@ export function startSyncTriggers(opts: SyncTriggerOptions): SyncTriggers {
       for (const { peer_id: peerId } of peers) {
         let state = states.get(peerId);
         if (!state) {
-          state = { retryDelay: 0, notifyDue: false, notifiedAt: 0 };
+          state = { scheduled: false, retryDelay: 0, notifyDue: false, notifiedAt: 0 };
           states.set(peerId, state);
+        }
+        if (!state.scheduled) {
+          state.scheduled = true;
           startPull(peerId, state);
         }
         if (wrote) state.notifyDue = true;

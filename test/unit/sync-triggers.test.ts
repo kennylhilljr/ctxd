@@ -292,6 +292,26 @@ describe("sync triggers (RP-2, RP-8, NFR-5)", () => {
     await until(() => expect(peer.pulls.length).toBeGreaterThan(pulled));
   });
 
+  it("RP-2: revoking and reactivating a peer does not shorten the time between two notifications to it", async () => {
+    const [a, b] = [node("node-a"), node("node-b")];
+    const peer = await fakePeer(b);
+    addPeer(a, peer.url);
+    start(a, { intervalMs: 40, notifyMinMs: 800 });
+    write(a, "announced before the revocation");
+    await until(() => expect(peer.notifies).toHaveLength(1));
+
+    a.db.prepare("UPDATE peers SET revoked_at = ?").run(now());
+    await sleep(120); // long enough for a scheduled pull to see the revocation
+    const pulled = peer.pulls.length;
+    a.db.prepare("UPDATE peers SET revoked_at = NULL").run();
+    await until(() => expect(peer.pulls.length).toBeGreaterThan(pulled));
+    write(a, "written inside the window");
+
+    await until(() => expect(peer.notifies).toHaveLength(2));
+    // The 800 ms window, less a little slack for when each request arrived.
+    expect(peer.notifies[1]!.at - peer.notifies[0]!.at).toBeGreaterThanOrEqual(750);
+  });
+
   it("RP-2: a write is still announced when reading the peers fails once", async () => {
     const [a, b] = [node("node-a"), node("node-b")];
     const peer = await fakePeer(b);
