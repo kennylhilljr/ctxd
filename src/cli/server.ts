@@ -9,6 +9,7 @@ import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { startServer } from "../server/mcp.js";
 import { startSyncServer } from "../server/sync.js";
 import { runSync } from "./sync.js";
+import { startSyncTriggers } from "../sync/notify.js";
 import { migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
 import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 import { HlcClock } from "../core/hlc.js";
@@ -120,17 +121,14 @@ export async function run(argv: string[]): Promise<number> {
   console.log(`ctxd server listening on ${config.mcp.listen}`);
   if (syncServeOn) console.log(`ctxd server: sync listener on ${config.sync.listen}`);
 
-  let pullInterval: NodeJS.Timeout | undefined;
-  if (isFlagOn(flags, "sync")) {
-    let pulling = false; // skip a tick rather than pile up concurrent pulls if one runs longer than interval_seconds
-    pullInterval = setInterval(() => {
-      if (pulling) return;
-      pulling = true;
-      void runSync(db, node.node_id, undefined, sealedKeys, sealedStore).finally(() => {
-        pulling = false;
-      });
-    }, config.sync.interval_seconds * 1000);
-  }
+  // Pulls at start, on schedule and after failures, and notifies peers of local writes. Does nothing with `sync` off.
+  const syncTriggers = startSyncTriggers({
+    db,
+    nodeId: node.node_id,
+    flags,
+    intervalMs: config.sync.interval_seconds * 1000,
+    pull: (peerName) => runSync(db, node.node_id, peerName, sealedKeys, sealedStore),
+  });
 
   // Runs once immediately (the offline-catch-up case) and then hourly: cheap enough to check
   // every tick, since digestAlreadyWritten makes every call but the first a no-op.
@@ -234,7 +232,7 @@ export async function run(argv: string[]): Promise<number> {
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
-    if (pullInterval) clearInterval(pullInterval);
+    syncTriggers.stop();
     if (digestInterval) clearInterval(digestInterval);
     if (embedInterval) clearInterval(embedInterval);
     if (mirrorInterval) clearInterval(mirrorInterval);
