@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type Database from "better-sqlite3";
 import { entryPath } from "../fsview/paths.js";
 import { formatRef, parseRef } from "../model/refs.js";
-import { newId } from "../core/ids.js";
+import { makeRev, newId, revVersion } from "../core/ids.js";
 import { decodeHlc } from "../core/hlc.js";
 import { nowIso } from "../core/time.js";
 import { CtxdError } from "../core/errors.js";
@@ -12,10 +12,16 @@ import { writeEntry, type WriteContext } from "../store/write.js";
 import type { EntryRow } from "../tools/support.js";
 import type { Kind, ScopeKind } from "../core/kinds.js";
 import { STATUSES } from "../core/kinds.js";
-import { setEntryStatus, setReviewAfter } from "../store/tidy.js";
+import { canonicalJson } from "../store/idempotency.js";
+import { authoredPayloadJson } from "../store/event-author.js";
+import { allocateOriginSeq } from "../store/origin-seq.js";
+import { applyEvent } from "../store/materialize.js";
+import { signStoredEvent } from "../security/event-signatures.js";
+import { setEntryStatus } from "../store/tidy.js";
 import { isFlagOn } from "../config/flags.js";
 import { detectSecrets, redactSecrets, sanitize, sanitizeCapture } from "../security/redact.js";
 import { EXPORT_WARNING_CATEGORIES, exportWarningCategories, type ExportWarningCategory } from "../security/export-warnings.js";
+import { nextEventHlc } from "../store/hlc.js";
 
 interface MarkdownRow extends EntryRow {
   scope_name: string;
@@ -362,6 +368,24 @@ function clearSkip(db: Database.Database, path: string): void {
   db.prepare("DELETE FROM mirror_skips WHERE path_key = ?").run(skipKey(path));
 }
 
+function setReviewAfter(ctx: WriteContext, row: MarkdownRow, value: string | null): void {
+  const current = ctx.db.prepare("SELECT status_rev, review_after FROM entries WHERE entry_id = ?").get(row.entry_id) as { status_rev: string; review_after: string | null };
+  const eventId = newId();
+  const hlc = nextEventHlc(ctx.db, ctx.clock);
+  const rev = makeRev(revVersion(current.status_rev) + 1, eventId);
+  const payload = { review_after: value };
+  const prev = { review_after: current.review_after };
+  const seq = allocateOriginSeq(ctx.db, ctx.nodeId);
+  ctx.db.transaction(() => {
+    ctx.db.prepare(
+      `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'status', 'status', ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+    ).run(eventId, ctx.nodeId, seq, hlc, row.scope_id, row.entry_id, canonicalJson([current.status_rev]), rev, ctx.clientId, authoredPayloadJson(ctx.db, ctx.clientId, "status", "status", payload), canonicalJson(prev), nowIso());
+    signStoredEvent(ctx.db, eventId, ctx.flags);
+    applyEvent(ctx.db, { eventId, scopeId: row.scope_id, entryId: row.entry_id, op: "status", part: "status", rev, clientId: ctx.clientId, hlc, payload, prev });
+  })();
+}
+
 /**
  * The request id for importing an untracked mirror file, derived from its path and content (#83).
  * Ids form a chain: each later import of the same path and content is keyed on the entry the
@@ -428,7 +452,7 @@ function reconcileEdit(ctx: WriteContext, mirrorDir: string, path: string, row: 
     setEntryStatus(ctx, formatRef(row.scope_name, row.entry_id), parsed.meta.status);
   }
   if (parsed.meta.review_after !== undefined && parsed.meta.review_after !== row.review_after) {
-    setReviewAfter(ctx, row.entry_id, parsed.meta.review_after);
+    setReviewAfter(ctx, row, parsed.meta.review_after);
   }
   return "applied";
 }
