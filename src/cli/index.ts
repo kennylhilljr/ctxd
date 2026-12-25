@@ -8,6 +8,7 @@ import "../hooks/handlers.js"; // registers HOOK_HANDLERS entries (path guard, a
 import { run as runInitCommand } from "./init.js";
 import { run as runRebuildCommand } from "./rebuild.js";
 import { run as runClientCommand } from "./client.js";
+import { run as runClaimsCommand } from "./claims.js";
 import { run as runScopeCommand } from "./scope.js";
 import { run as runPoolCommand } from "./pool.js";
 import { run as runGrantCommand } from "./grant.js";
@@ -74,6 +75,7 @@ const COMMAND_RUNNERS: Record<string, (argv: string[]) => number | Promise<numbe
   quarantine: runQuarantineCommand,
   batch: runBatchCommand,
   brief: runBriefCommand,
+  claims: runClaimsCommand,
   history: runHistoryCommand,
   show: runShowCommand,
   stats: runStatsCommand,
