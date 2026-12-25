@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### Feature: `ctxd grep` searches within a folder
+
+`ctxd grep <pattern> [<path>]` prints each match under a `ctxd://` folder (every scope without a path) with its path, title and a snippet, using the same search as `context_search`. It is full-text only and read only. The pattern is taken literally as words, a bad path or unknown scope exits 1, and no match exits 0.
+
 ### Feature: `ctxd claims` lists claims ([#380](https://github.com/kennylhilljr/ctxd/issues/380))
 
 `ctxd claims [<scope>]` shows each current claim with its task, scope, holder, holder session state, declared paths, expiry, overlaps and drift. A claim past its expiry is marked expired, and a released claim stays listed only if it recorded drift. It changes nothing, and an unknown scope exits 1. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
