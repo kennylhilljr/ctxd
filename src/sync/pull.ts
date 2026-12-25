@@ -410,12 +410,24 @@ export async function pullFromPeer(
     return healed;
   };
   /** Run one batch of main-database work in a transaction, refreshing each scope it collected once before the commit (#270). */
-  const inBatch = (work: (signalScopes: Set<string>) => void): void => {
-    db.transaction(() => {
+  const inBatch = (work: (signalScopes: Set<string>) => void, items: readonly unknown[] = []): void => {
+    const batch = db.transaction((pools: readonly string[]): boolean => {
+      if (!pools.every((poolId) => isMarkedForNotices(db, poolId))) return false;
       const signalScopes = new Set<string>();
       work(signalScopes);
       for (const scopeId of signalScopes) syncSignalsForScope(db, scopeId);
-    })();
+      return true;
+    });
+    const pools = sealedStore ? sealedPoolsToMark(db, peer.name, items) : [];
+    if (pools.length === 0) {
+      batch(pools);
+      return;
+    }
+    // A sealed file commits on its own, so its pool is marked in a commit before this batch, which a
+    // rollback of the batch cannot undo. Another process may clear a mark in between: mark again then.
+    // `immediate` holds the write lock from the check on, so none can be cleared after it.
+    do markForNotices(db, pools);
+    while (!batch.immediate(pools));
   };
 
   let lastThrough: Record<string, number> = {};
@@ -471,7 +483,7 @@ export async function pullFromPeer(
         tally.pulled += erased.applied;
         tally.rejected += erased.refused;
         if (erased.applied > 0) purgedMain = true;
-      });
+      }, [body.events, body.purge_notices].flatMap((items) => (Array.isArray(items) ? items : [])));
       if (!stale) lastThrough = body.through;
       more = stale || body.more;
     }
@@ -531,9 +543,7 @@ function applyDecoded(
         target.prepare("DELETE FROM purge_notices WHERE event_id = ? AND EXISTS (SELECT 1 FROM events WHERE event_id = ? AND payload_stripped = 0)").run(event.eventId, event.eventId);
       }
       if (event.part === "meta") return { result, erased: false };
-      const { applied, refused } = eraseIfNoticed(db, target, event.entryId, opts);
-      if (refused > 0 && isSealedItem(incoming)) retryNoticesOf(db, incoming.pool_id);
-      return { result, erased: applied };
+      return { result, erased: eraseIfNoticed(db, target, event.entryId, opts).applied };
     })();
   if (!isSealedItem(incoming)) return store(db, { signalScopes });
   if (!sealedStore) throw new Error(`sealed event ${incoming.event_id} has no attached-store router`);
@@ -541,9 +551,29 @@ function applyDecoded(
   return sealedStore.withPool(incoming.pool_id, (target) => store(target, {}));
 }
 
-/** Has every later pull try this sealed pool's stored notices again, until one pass finds none that fails its check. */
-function retryNoticesOf(db: Database.Database, poolId: string): void {
-  db.prepare("INSERT OR IGNORE INTO sealed_notice_retries (pool_id) VALUES (?)").run(poolId);
+/**
+ * The sealed pools whose files a batch may write: those of its items, and of this peer's refused
+ * items, which the batch may retry. A pool this node does not know is included, since the batch
+ * itself may bring it.
+ */
+function sealedPoolsToMark(db: Database.Database, peerName: string, items: readonly unknown[]): string[] {
+  const refused = db.prepare(
+    "SELECT DISTINCT json_extract(raw, '$.pool_id') AS pool_id FROM sync_rejections WHERE peer_node = ? AND json_extract(raw, '$.sealed') = 1",
+  ).all(peerName) as { pool_id: unknown }[];
+  const ids = [...refused, ...(items as IncomingItem[]).filter(isSealedItem)].map((item): unknown => item.pool_id);
+  return [...new Set(ids.filter((id): id is string => typeof id === "string"))];
+}
+
+/** Has every pull check these sealed pools' stored notices, until a pass finds none that fails and its page commits. */
+function markForNotices(db: Database.Database, poolIds: readonly string[]): void {
+  const mark = db.prepare("INSERT OR IGNORE INTO sealed_notice_retries (pool_id) VALUES (?)");
+  db.transaction(() => {
+    for (const poolId of poolIds) mark.run(poolId);
+  })();
+}
+
+function isMarkedForNotices(db: Database.Database, poolId: string): boolean {
+  return db.prepare("SELECT 1 FROM sealed_notice_retries WHERE pool_id = ?").get(poolId) !== undefined;
 }
 
 /** Erases the entry of a refused item, and with it the item, when a stored notice purges it. */
@@ -551,9 +581,7 @@ function eraseRefused(db: Database.Database, incoming: IncomingItem, entryId: st
   if (!isSealedItem(incoming)) return eraseIfNoticed(db, db, entryId, { signalScopes }).applied;
   if (!sealedStore) return false;
   try {
-    const { applied, refused } = sealedStore.withPool(incoming.pool_id, (target) => target.transaction(() => eraseIfNoticed(db, target, entryId, {}))());
-    if (refused > 0) retryNoticesOf(db, incoming.pool_id);
-    return applied;
+    return sealedStore.withPool(incoming.pool_id, (target) => target.transaction(() => eraseIfNoticed(db, target, entryId, {}))()).applied;
   } catch (err) {
     if (isEnvironmentalFailure(err)) throw err;
     return false; // the pool cannot be opened now, and the item kept for a retry is ciphertext
@@ -772,10 +800,12 @@ function eraseIfNoticed(db: Database.Database, target: Database.Database, entryI
  * erases every entry this node already has, stored or refused and kept for a retry, that a stored
  * notice purges. Content that arrives after its notice is erased as it is applied (`applyDecoded`).
  * A sealed pool's notices are kept in its own file. The file is opened here only when the page has
- * notices for it, or when one stored there failed its check before (`sealed_notice_retries`),
- * whichever peer this pull is from. Whether a notice is authentic shows only next to its entry, so
- * one for an entry this node lacks is kept and passed on unchecked. A notice gets no exception for an
- * event id that is already stored: it would be a new event in the database it is for.
+ * notices for it, or when the pool is marked in `sealed_notice_retries`, whichever peer this pull is
+ * from. A pool is marked before a batch may write its file (`inBatch`), and the mark is cleared here,
+ * in the page's own transaction, once no stored notice fails its check. Whether a notice is authentic
+ * shows only next to its entry, so one for an entry this node lacks is kept and passed on unchecked.
+ * A notice gets no exception for an event id that is already stored: it would be a new event in the
+ * database it is for.
  */
 function takePurgeNotices(
   db: Database.Database,
@@ -833,8 +863,7 @@ function takePurgeNotices(
       // Also a transaction here: a pass that fails must not leave its deletions in this database.
       db.transaction(() => {
         sealedStore.withPool(poolId, (source) => source.transaction(() => take(source, notices, {}))());
-        if (tally.refused > before) retryNoticesOf(db, poolId);
-        else db.prepare("DELETE FROM sealed_notice_retries WHERE pool_id = ?").run(poolId);
+        if (tally.refused === before) db.prepare("DELETE FROM sealed_notice_retries WHERE pool_id = ?").run(poolId);
       })();
     } catch (err) {
       // The pool cannot be opened now: its stored notices stay marked, and the peer sends new ones again.

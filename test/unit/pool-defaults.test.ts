@@ -886,6 +886,53 @@ describe("replication defaults that change over time (PA-8)", () => {
     w.close(target, ...w.all);
   });
 
+  it.each(
+    sealedProviders.flatMap((provider) =>
+      (["the notice is stored", "the entry arrives after its notice", "a refused entry is retried after its notice"] as const).map((when) => ({ name: provider.name, provider, when })),
+    ),
+  )("PA-8: a page rolled back after $when keeps the sealed pool marked for the next pull ($name provider)", async ({ provider, when }) => {
+    const w = await purgedEntry(provider);
+    const target = (await w.receiver()) as Sealed;
+    const pending = () => target.db.prepare("SELECT pool_id FROM sealed_notice_retries").all();
+    const body = () => onContent(target, (db) => db.prepare("SELECT body FROM entries").get());
+    const noticeCount = () => onContent(target, (db) => db.prepare("SELECT COUNT(*) AS n FROM purge_notices").get());
+    const fail = (sql: string) => target.db.exec(`CREATE TEMP TRIGGER fail_page ${sql} BEGIN SELECT RAISE(ABORT, 'page failed'); END`);
+
+    if (when === "the notice is stored") {
+      await pullContent(target, w.stale);
+      // An unsealed blocker on the same page: refreshing its scope's signals is the last step before the commit.
+      expect(scope(w.relay, "add", "notes")).toBe(0);
+      writeEntry(context(w.relay, w.relay.humanId), { scope: "notes", kind: "journal", significance: "blocker", title: "h", summary: "h", body: "h" } as Parameters<typeof writeEntry>[1]);
+      fail("BEFORE INSERT ON signals");
+      await expect(pullContent(target, w.relay)).rejects.toThrow("page failed");
+    } else if (when === "the entry arrives after its notice") {
+      await pullContent(target, w.relay);
+      expect(pending()).toEqual([]);
+      fail("BEFORE INSERT ON sync_state");
+      await expect(pullContent(target, w.stale)).rejects.toThrow("page failed");
+    } else {
+      target.store.close();
+      target.keys.remove(POOL_ID);
+      expect((await pullContent(target, w.stale)).rejected).toBeGreaterThan(0);
+      target.keys.store(POOL_ID, w.key);
+      await pullContent(target, w.relay);
+      expect(pending()).toEqual([]);
+      fail("BEFORE DELETE ON sync_rejections");
+      await expect(pullContent(target, w.stale)).rejects.toThrow("page failed");
+    }
+    target.db.exec("DROP TRIGGER fail_page");
+    // The sealed file committed on its own: the entry is readable beside its unverified notice.
+    expect(noticeCount()).toEqual({ n: 1 });
+    expect(JSON.stringify(body())).toContain("secret");
+    expect(pending()).toEqual([{ pool_id: POOL_ID }]);
+
+    w.trust(target);
+    expect((await pullContent(target, w.empty)).rejected).toBe(0);
+    expect(body()).toEqual({ body: "" });
+    expect(pending()).toEqual([]);
+    w.close(target, ...w.all);
+  });
+
   it.each([{ name: "unsealed", provider: undefined, runs: 25 }, ...sealedProviders.map((provider) => ({ name: provider.name, provider, runs: 12 }))])(
     "PA-8: property: a purge converges whatever order its notice, its entry and the origin's key arrive in ($name)",
     async ({ provider, runs }) => {

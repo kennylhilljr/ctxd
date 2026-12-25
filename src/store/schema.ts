@@ -70,8 +70,8 @@
  * already passed, so a peer that pulls from it gets them too, and `sync_late` is how far this node
  * has read each peer's list. `purge_notices` keeps purges announced to this node without their
  * payload, so they reach nodes that pull from it even if it never had the entry. A sealed pool's own file
- * keeps those of its scopes; `sealed_notice_retries` names the pools with one to try again, so the
- * others need not be opened.
+ * keeps those of its scopes; `sealed_notice_retries` names the pools that may have one to try
+ * again, so the others need not be opened.
  */
 export const SCHEMA_VERSION = 32;
 
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS purge_notices (
 );
 CREATE INDEX IF NOT EXISTS purge_notices_entry ON purge_notices(entry_hash);
 CREATE TABLE IF NOT EXISTS sealed_notice_retries (
-  pool_id      TEXT PRIMARY KEY    -- its file has a purge notice that failed its check, to try again on the next pull
+  pool_id      TEXT PRIMARY KEY    -- its file may have a purge notice that failed its check, to try again on the next pull
 );`;
 
 /**
