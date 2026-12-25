@@ -4,6 +4,9 @@ export default defineConfig({
   test: {
     // cloud/*/test holds the sibling projects' own tests (the mobile inbox Worker), so CI runs them too.
     include: ["test/**/*.test.ts", "cloud/*/test/**/*.test.ts"],
+    // Property tests take 2 to 5 seconds on a fast machine, so vitest's 5-second default fails them on
+    // a loaded CI runner. A test that hangs still fails; one that needs longer sets its own timeout.
+    testTimeout: 30_000,
     // `npm test` runs with --coverage, so CI fails when coverage drops below these floors.
     // Each floor is the measured level rounded down to a whole percent. Raise a floor when
     // coverage rises; never lower one to make a change pass, add tests instead.

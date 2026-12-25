@@ -4,6 +4,38 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### `ctxd tidy` asks before each change, and a snoozed review date is kept ([#389](https://github.com/kennylhilljr/ctxd/issues/389))
+
+Accepting a review finding now appends a status event, so the new review date survives `ctxd rebuild` and reaches other nodes. When standard input is a terminal, `ctxd tidy` shows each finding and asks to accept, skip (the default) or quit. Without a terminal it prints the numbered list as before, and `--apply <n>` is unchanged.
+
+### The server syncs at start, after local writes and soon after reconnection ([#388](https://github.com/kennylhilljr/ctxd/issues/388))
+
+With `sync` on, `ctxd server` now pulls from every peer when it starts instead of waiting for the first interval. After a local write (from the server, a hook or a CLI command) it sends each peer `POST /v1/notify`, at most once every 5 seconds per peer. A failed pull is retried after 5 seconds, then with a doubling delay up to `sync.interval_seconds`. Shutdown cancels a scheduled pull that is still running and waits for it to end before closing the database.
+
+### The server removes old metering, rejections and hook session files ([#387](https://github.com/kennylhilljr/ctxd/issues/387))
+
+The documented retention limits are now enforced. Shortly after start, and then once a day, `ctxd server` deletes `rejections` and `tool_metrics` rows older than 90 days and hook state files in `<dataDir>/sessions` older than 14 days. It keeps the files of a session that has not ended or that holds an active claim, unprocessed work tickets, symbolic links and any file ctxd did not name. The first run after an upgrade removes everything already past its limit, so `ctxd stats --since` reaches back at most 90 days. Events, entries and claims are never touched, and the log shows counts only.
+
+### Fix: context_get serves brief, skills and journal paths, and hides unreadable scopes ([#366](https://github.com/kennylhilljr/ctxd/issues/366))
+
+`brief.md`, `skills/`, the journal folder with its year and month levels, and journal day files returned nothing; they now resolve. A path into a scope the caller cannot read now returns `NOT_FOUND`, the same as a scope that does not exist, instead of an empty result, and the denial is still recorded. In a batch where another id resolved, the unresolved path is left out instead. `brief.md` always returns the assembled brief, together with the scope's stored brief entry when there is one and `max_tokens` has room for both; otherwise the stored entry is listed by its reference. Folder results are now shortened, then left out, to fit `max_tokens`. A path shared by several entries lists them all, whatever their status. `ctxd read`, `ls` and `tree` show every entry of a journal day file and no longer cut results at 8,000 tokens.
+
+### Resumed sessions see what changed, and hook briefs are metered ([#375](https://github.com/kennylhilljr/ctxd/issues/375))
+
+A SessionStart `resume` brief now lists the entries in the session's working set that changed since the session was last seen, newest first, as ref, kind, status and title (read moment R2). Flagged entries stay out of the list until a human unflags them. A `fork` does the same from its parent session when the hook input names it in `parent_session_id`. The list has its own 1,000 character cap inside `session_start_max_chars`. Every brief a hook injects now adds a `tool_metrics` row (`hook:session-start` or `hook:subagent-start`), with its size and whether anything in it was cut or shortened, so `ctxd stats` counts it; the `metering` flag turns this off.
+
+### Add: `ctxd scope set <name> --intent-policy observe|warn|strict` ([#377](https://github.com/kennylhilljr/ctxd/issues/377))
+
+A scope's intent policy decides what happens when claims overlap, but nothing could change it from the default, `warn`. The new human CLI command does. It records a `scope_intent_policy_set` acl event, so the change replicates, survives `ctxd rebuild`, and the latest of two concurrent changes wins on every node. A value other than `observe`, `warn` or `strict` from a peer is not applied. A node running an older version refuses the new event and retries it after it is upgraded.
+
+### Stop-hook nudge rules are configurable per scope ([#374](https://github.com/kennylhilljr/ctxd/issues/374))
+
+`config.toml` accepts optional `[nudge.scopes.<name>]` tables with the `[nudge]` keys. A key a table leaves out takes the global value, and `enabled = false` turns that scope's nudge off; `[nudge] enabled = false` and the `hooks.nudge` flag still turn every scope off. An unknown key in a scope table makes the config invalid. When a session moves to another scope, the nudge now names the new scope, and turns and the rate limit are kept per scope.
+
+### Fix: the Codex config includes the SubagentStart hook ([#376](https://github.com/kennylhilljr/ctxd/issues/376))
+
+`ctxd install-hooks --client codex` and `deploy/clients/codex-config.toml` had no `SubagentStart` entry, so Codex subagents got no brief. Both now have it. Run the install again to add it to an existing config, then approve the new hook in Codex's `/hooks` browser. The install now refuses, and leaves the file unchanged, when the result would not be valid TOML, for example when you define your own `SubagentStart` hooks as an inline array; rewrite them as `[[hooks.SubagentStart]]` tables and run it again.
+
 ### Fix: search obeys `max_tokens`, and search and handoff results carry provenance ([#370](https://github.com/kennylhilljr/ctxd/issues/370))
 
 `context_search` accepted `max_tokens` but never applied it. It now returns the best-ranked results whose whole response, provenance lines included, fits the budget (default 1,000 estimated tokens), and sets `truncated` with a `hint` naming a narrower search when it cuts any. A budget too small for the first result returns none. Each search result and each `context_handoff` `latest` item has a new `provenance` field. R7 prompt hints still show up to 3 titles.
