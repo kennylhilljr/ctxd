@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### The server syncs at start, after local writes and soon after reconnection ([#388](https://github.com/kennylhilljr/ctxd/issues/388))
+
+With `sync` on, `ctxd server` now pulls from every peer when it starts instead of waiting for the first interval. After a local write (from the server, a hook or a CLI command) it sends each peer `POST /v1/notify`, at most once every 5 seconds per peer. A failed pull is retried after 5 seconds, then with a doubling delay up to `sync.interval_seconds`. Shutdown cancels a scheduled pull that is still running and waits for it to end before closing the database.
+
 ### The server removes old metering, rejections and hook session files ([#387](https://github.com/kennylhilljr/ctxd/issues/387))
 
 The documented retention limits are now enforced. Shortly after start, and then once a day, `ctxd server` deletes `rejections` and `tool_metrics` rows older than 90 days and hook state files in `<dataDir>/sessions` older than 14 days. It keeps the files of a session that has not ended or that holds an active claim, unprocessed work tickets, symbolic links and any file ctxd did not name. The first run after an upgrade removes everything already past its limit, so `ctxd stats --since` reaches back at most 90 days. Events, entries and claims are never touched, and the log shows counts only.
