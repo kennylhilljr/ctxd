@@ -191,7 +191,7 @@ describe("brief and skill paths (FS-1, FS-2, KM-17, #366)", () => {
   it("fits the whole brief.md response in max_tokens, leaving out the stored entry before the assembled brief (FS-1, KM-17)", () => {
     const f = setup();
     const path = "ctxd://notes/brief.md";
-    const stored = f.write({ kind: "brief", title: "Project brief", body: "word ".repeat(680) });
+    const stored = f.write({ kind: "brief", title: "Project brief", body: "word ".repeat(660) });
     f.write({ kind: "handoff", title: "Parser half done", body: `Next: finish the parser. ${"detail ".repeat(150)}` });
     const note = f.write({ kind: "note", title: "Large note", body: "word ".repeat(680) });
     type Sized = Result & { truncated: boolean; hint?: string };
