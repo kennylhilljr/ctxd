@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
 import { estimateTokens } from "../../src/core/tokens.js";
@@ -109,6 +109,34 @@ describe("BS-5: context_get fits max_tokens", () => {
     expect(out.truncated).toBe(true);
     expect(out.entries[0]).toMatchObject({ ref: a.ref, provenance: expect.stringContaining(a.ref) });
     expect(out.entries[0]!.body.endsWith(CUT)).toBe(true);
+    // The optional links give way before the body does.
+    expect(out.entries[0]!.body.length).toBeGreaterThan(400);
+    expect("word ".repeat(2000).startsWith(out.entries[0]!.body.slice(0, -CUT.length))).toBe(true);
+  });
+
+  it("BS-5: names a requested entry it left out ahead of related refs", () => {
+    const f = setup();
+    const [first, second] = ["First", "Second"].map((title) => f.write({ title, body: "word ".repeat(600) }));
+    for (let i = 0; i < 60; i++) f.write({ title: `Linker ${i}`, links: [{ type: "relates_to", ref: first!.ref }] });
+    const out = f.get([first!.ref, second!.ref], 500, true);
+    expect(size(out)).toBeLessThanOrEqual(500);
+    expect(out.entries.map((e) => e.ref)).toEqual([first!.ref]);
+    expect(out.hint).toContain(`Left out: ${second!.ref}`);
+    expect(out.hint).toMatch(/and \d+ more/);
+  });
+
+  it("BS-5: records left-out names without shifting the ones already held", () => {
+    const f = setup();
+    for (let i = 0; i < 300; i++) f.write({ title: `Fact ${i}` });
+    const unshift = vi.spyOn(Array.prototype, "unshift");
+    let calls: number;
+    try {
+      f.get(["ctxd://notes/facts/"], 500);
+      calls = unshift.mock.calls.length;
+    } finally {
+      unshift.mockRestore();
+    }
+    expect(calls).toBe(0);
   });
 
   it("BS-5: never exceeds max_tokens, and truncated is true exactly when something was left out", () => {

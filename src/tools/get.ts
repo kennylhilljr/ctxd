@@ -251,24 +251,36 @@ const BODY_CUT_MARKER = "\n… [cut]";
  * BS-5, contract 8.2: the response, with its estimated size never over `maxTokens`. `truncated` is
  * set exactly when something was left out, and `hint` names as many left-out refs as it has room for.
  * What goes first: a brief's stored entry, later entries that would not keep a useful part of their
- * body, related entries, folder listings, body text, then the assembled brief and what surrounds an
- * entry. A returned entry always keeps its ref and provenance line.
+ * body, related entries, folder listings, body text down to a reserved excerpt, what surrounds an
+ * entry, the assembled brief, then the excerpt. A returned entry always keeps its ref and provenance line.
  */
 function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut[], maxTokens: number) {
   const limit = maxTokens * 4;
   let truncated = false;
   let hint = "Fetch fewer ids, or use context_search to find what you need first.";
-  /** Refs and paths left out, most recently dropped first: lists lose their tail first, so this reads in their order. */
-  const omitted: string[] = [];
+  // What was left out, appended as it goes: lists lose their tail first, so each reads in order from
+  // its end. What the call asked for is kept apart, so it is named before what merely came with it.
+  const asked: string[] = [];
+  const incidental: string[] = [];
+  const names = new Set<string>();
   let namesRoom = Math.min(1000, Math.floor(limit / 5));
   const leftOut = (): string => {
-    const kept = new Set(entries.map((e) => e.ref));
-    const names = [...new Set(omitted)].filter((n) => !kept.has(n));
-    let shown = 0;
+    const kept = new Set(entries.map((e) => e.ref as string));
+    let total = names.size;
+    for (const ref of kept) if (names.has(ref)) total--;
+    const shown = new Set<string>();
     let length = 0;
-    while (shown < names.length && length + names[shown]!.length + 2 <= namesRoom) length += names[shown++]!.length + 2;
-    if (!shown) return "";
-    return ` Left out: ${names.slice(0, shown).join(", ")}${shown < names.length ? ` and ${names.length - shown} more` : ""}.`;
+    fill: for (const list of [asked, incidental]) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const name = list[i]!;
+        if (kept.has(name) || shown.has(name)) continue;
+        if (length + name.length + 2 > namesRoom) break fill;
+        length += name.length + 2;
+        shown.add(name);
+      }
+    }
+    if (!shown.size) return "";
+    return ` Left out: ${[...shown].join(", ")}${shown.size < total ? ` and ${total - shown.size} more` : ""}.`;
   };
   const response = () => ({ entries, ...(folders.length ? { folders } : {}), truncated, ...(truncated ? { hint: hint + leftOut() } : {}) });
   /** Characters of the whole serialized response past the budget; zero or less when it fits. */
@@ -276,11 +288,13 @@ function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut
   if (estimateTokens(JSON.stringify(response())) <= maxTokens) return response();
   truncated = true;
 
-  const omit = (item: unknown): void => {
+  const omit = (item: unknown, list = incidental): void => {
     const { ref, path, restricted } = item as { ref?: string; path?: string; restricted?: boolean };
     const name = ref ?? path;
     // Only ctxd references and paths can be fetched: a file: or url: link target cannot.
-    if (name?.startsWith("ctxd:") && !restricted) omitted.unshift(name);
+    if (!name?.startsWith("ctxd:") || restricted) return;
+    list.push(name);
+    names.add(name);
   };
   /** Drop the last items until the response fits or `keep` items are left. */
   const trim = (items: unknown[], keep = 0): void => {
@@ -298,7 +312,7 @@ function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut
   // An assembled brief outranks its stored entry, whose reference stays in the folder's children.
   for (const { stored } of briefs) {
     if (!stored || excess() <= 0) continue;
-    omit(...entries.splice(entries.indexOf(stored), 1) as [EntryOut]);
+    omit(entries.splice(entries.indexOf(stored), 1)[0], asked);
     hint = "Fetch a stored brief by its ref in children, on its own or with a higher max_tokens.";
   }
 
@@ -309,7 +323,7 @@ function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut
       entries: entries.map((e) => (e.related ? { ...e, related: [] } : e)),
       ...(folders.length ? { folders: folders.map((f) => (byBrief.has(f) ? f : { ...f, overview: "", children: [] })) } : {}),
     }).length - entries.reduce((sum, e) => sum + spare(e), 0);
-  while (entries.length > (briefs.length ? 0 : 1) && floor() > limit) omit(entries.pop());
+  while (entries.length > (briefs.length ? 0 : 1) && floor() > limit) omit(entries.pop(), asked);
 
   // Any number of entries can link to one, so related lists are cut too.
   for (const e of [...entries].reverse()) {
@@ -323,18 +337,36 @@ function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut
     trim(folder.children);
   }
 
+  // The later stages each measure the whole response, so stop here when it already fits.
+  if (excess() <= 0) return response();
+
   // Cut the longest bodies to one shared length, so short entries stay whole.
   const bodies = new Map(entries.flatMap((e) => (typeof e.body === "string" ? [[e, e.body] as const] : [])));
-  let cap = Infinity;
-  for (let over = excess(); over > 0 && cap > 0; over = excess()) {
-    const next = Math.min(cap - 1, sharedCap([...bodies.keys()].map((e) => serializedLength(e.body as string)), over));
-    cap = Math.max(0, next);
-    for (const [e, body] of bodies) {
-      if (serializedLength(e.body as string) <= cap) continue;
-      const cut = cutBody(body, cap);
-      if (serializedLength(cut) >= serializedLength(e.body as string)) continue;
-      e.body = cut;
-      if (!omitted.length) hint = "Bodies marked [cut] are incomplete: fetch one ref on its own, or raise max_tokens.";
+  /** Cuts from the original text, down to no less than `least` serialized characters each. */
+  const cutBodies = (least: number): void => {
+    let cap = Infinity;
+    for (let over = excess(); over > 0 && cap > least; over = excess()) {
+      cap = Math.max(least, Math.min(cap - 1, sharedCap([...bodies.keys()].map((e) => serializedLength(e.body as string)), over)));
+      for (const [e, body] of bodies) {
+        if (serializedLength(e.body as string) <= cap) continue;
+        const cut = cutBody(body, cap);
+        if (serializedLength(cut) >= serializedLength(e.body as string)) continue;
+        e.body = cut;
+        if (!names.size) hint = "Bodies marked [cut] are incomplete: fetch one ref on its own, or raise max_tokens.";
+      }
+    }
+  };
+  // Room held for body text while anything optional remains: half the budget between the entries,
+  // or only the minimum beside an assembled brief.
+  cutBodies(briefs.length ? MIN_BODY_CHARS : Math.max(MIN_BODY_CHARS, Math.floor(limit / 2 / Math.max(1, entries.length))));
+
+  // What surrounds each entry, down to its ref, provenance line and body: links first, on every entry.
+  for (const e of [...entries].reverse()) {
+    if (e.links) trim(e.links as Link[]);
+  }
+  for (const e of [...entries].reverse()) {
+    for (const field of ["siblings", "tags", "summary", "title", "path"]) {
+      if (excess() > 0) delete e[field];
     }
   }
 
@@ -347,24 +379,18 @@ function fitToBudget(entries: EntryOut[], folders: FolderOut[], briefs: BriefOut
     if (byBrief.has(folder)) trim(folder.children, 1);
     shorten(folder);
     if (folder === first) trim(folder.children);
-    if (folder !== first && excess() > 0) omit(...folders.splice(folders.indexOf(folder), 1) as [FolderOut]);
+    if (folder !== first && excess() > 0) omit(folders.splice(folders.indexOf(folder), 1)[0], asked);
   }
 
-  // What surrounds each entry, down to its ref, provenance line and cut body.
-  for (const e of [...entries].reverse()) {
-    if (excess() <= 0) break;
-    if (e.links) trim(e.links as Link[]);
-    for (const field of ["siblings", "tags", "summary", "title", "path"]) {
-      if (excess() > 0) delete e[field];
-    }
-  }
+  // Nothing optional is left, so the bodies give up their reserved room.
+  cutBodies(0);
 
   // Only a budget below the tool's minimum, or very many ids, gets this far.
   while (entries.length && excess() > 0) {
     namesRoom = Math.max(0, namesRoom - excess());
-    if (excess() > 0) omit(entries.pop());
+    if (excess() > 0) omit(entries.pop(), asked);
   }
-  while (folders.length && excess() > 0) omit(folders.pop());
+  while (folders.length && excess() > 0) omit(folders.pop(), asked);
   if (excess() > 0) namesRoom = 0;
 
   return response();
