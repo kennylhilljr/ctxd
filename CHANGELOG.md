@@ -8,6 +8,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 `ctxd client add <name> --vendor <v> --scopes a,b --access read|propose|write --for <duration>` registers a client and grants it that level on each listed scope for that long (such as `24h`, `7d` or `2w`), in one step. All three options are needed together. Every scope is checked first, and an unknown scope, the reserved system scope or a holding scope stops the command before anything is created. The grants are ordinary temporary client grants (Spec 10.5): they stop working when the time is up, and `ctxd grant` on the same scope renews one. For lasting access, add the client to a pool. Without the options a new client still gets no grant.
 
+### Add: `ctxd show --at`, `ctxd ls --all` and `ctxd stats --since` ([#390](https://github.com/kennylhilljr/ctxd/issues/390))
+
+`ctxd show <ref> --at <time>` shows an entry as it was then; `--as-of` still works as an alias. `ctxd ls <path> --all` also lists the quarantined, deleted, superseded, archived and purged entries under the path; a purged entry shows only its reference. `ctxd stats --since <time>` counts only calls from that time on, and adds the five largest responses and the brief sizes against their budgets; this report reads only the metrics, so it names clients by id. A time is an ISO date or an age such as `7d`; an invalid one exits 1. Output without these options is unchanged.
+
 ### `ctxd tidy` asks before each change, and a snoozed review date is kept ([#389](https://github.com/kennylhilljr/ctxd/issues/389))
 
 Accepting a review finding now appends a status event, so the new review date survives `ctxd rebuild` and reaches other nodes. When standard input is a terminal, `ctxd tidy` shows each finding and asks to accept, skip (the default) or quit. Without a terminal it prints the numbered list as before, and `--apply <n>` is unchanged.
