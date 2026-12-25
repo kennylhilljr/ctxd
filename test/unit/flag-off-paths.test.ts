@@ -27,6 +27,9 @@ import { sourcesFilePath } from "../../src/hooks/sourcesCard.js";
 import { performSessionEnd } from "../../src/hooks/writeMoments.js";
 import { FakeInboxTransport } from "../../src/inbox/fakeTransport.js";
 import { formatRef } from "../../src/model/refs.js";
+import { FileEncryptionKeyProvider, signEncryptionPrekey, type EncryptionKeyPair } from "../../src/sealed/encryptionKeys.js";
+import { completeKeyTransfer, fetchWrappedKey, requestKeyTransfer, type SignedPrekey } from "../../src/sealed/keyTransfer.js";
+import { FileEventKeyProvider } from "../../src/security/event-signatures.js";
 import { startServer } from "../../src/server/mcp.js";
 import { runSkillSyncTicket } from "../../src/skills/sync.js";
 import { handleClaim } from "../../src/store/claim.js";
@@ -66,6 +69,8 @@ interface World {
   syncPort: number;
   /** Anything a case's `seed` needs to hand to `off` and `on`. */
   notes: Record<string, string>;
+  inbox?: FakeInboxTransport;
+  keyTransfer?: { transferId: string; sourcePrekey: SignedPrekey; peerId: string; peerEncryption: EncryptionKeyPair; poolKey: Buffer };
 }
 
 const scratch: string[] = [];
@@ -78,7 +83,7 @@ function tempDir(prefix: string): string {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
 
 function addClient(db: Database.Database, nodeId: string, name: string, vendor: string, scopeId?: string, level = "write"): string {
@@ -106,8 +111,10 @@ async function makeWorld(): Promise<World> {
   const dataDir = tempDir("data");
   const repo = tempDir("repo");
   const home = tempDir("home");
+  // Checks out this repository's own HEAD commit: the fixture never creates a commit, so it needs no Git identity.
   git(repo, "init", "-q");
-  git(repo, "commit", "--allow-empty", "-m", "initial commit", "-q");
+  git(repo, "fetch", "-q", "--depth=1", REPO_ROOT, "HEAD");
+  git(repo, "checkout", "-q", "--detach", "FETCH_HEAD");
   const [mcpPort, syncPort] = (await freePorts(2)) as [number, number];
 
   const configPath = join(home, "config.toml");
@@ -279,10 +286,13 @@ function fakeAge(): void {
 
 const filesIn = (dir: string): string[] => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]) : []);
 
+/** A session that started on another commit than the repo's HEAD has "committed since" (SPEC 9.7). */
+const EARLIER_HEAD = "0".repeat(40);
+
 function claim(w: World, session: string, title: string): string {
   w.db
     .prepare("INSERT OR IGNORE INTO sessions (session_ref, client_id, scope_id, state, started_at, last_seen_hlc, head) VALUES (?, ?, ?, 'active', ?, ?, ?)")
-    .run(session, w.agentId, w.scopeId, new Date().toISOString(), encodeHlc({ physical: Date.now(), counter: 0, node: w.nodeId }), git(w.repo, "rev-parse", "HEAD"));
+    .run(session, w.agentId, w.scopeId, new Date().toISOString(), encodeHlc({ physical: Date.now(), counter: 0, node: w.nodeId }), EARLIER_HEAD);
   const result = handleClaim(writeContext(w, w.agentId), { scope: "notes", action: "claim", title, ttl_minutes: 120, session } as never) as { lease: { task_id: string } };
   return result.lease.task_id;
 }
@@ -451,7 +461,6 @@ const CASES: Record<string, Case | Pointer> = {
     offAdds: { events: 1, entries: 1 }, // the session journal entry is still written
     seed: (w) => {
       w.notes.task = claim(w, "claude-code:s1", "First task");
-      git(w.repo, "commit", "--allow-empty", "-m", "the work", "-q");
     },
     off: (w) => {
       endSession(w, "claude-code:s1");
@@ -459,7 +468,6 @@ const CASES: Record<string, Case | Pointer> = {
     },
     on: (w) => {
       const task = claim(w, "claude-code:s2", "Second task");
-      git(w.repo, "commit", "--allow-empty", "-m", "more work", "-q");
       endSession(w, "claude-code:s2");
       expect(leaseState(w, task)).toBe("released");
     },
@@ -602,10 +610,12 @@ const CASES: Record<string, Case | Pointer> = {
     off: async (w) => {
       const text = (await hook(w, "session-start", { source: "startup" }))!.text!;
       expect(text).toContain("Older heavily linked rule");
+      expect(text).toContain("Newer unlinked rule");
       expect(text.indexOf("Newer unlinked rule")).toBeLessThan(text.indexOf("Older heavily linked rule"));
     },
     on: async (w) => {
       const text = (await hook(w, "session-start", { source: "startup" }))!.text!;
+      expect(text).toContain("Older heavily linked rule");
       expect(text).toContain("Newer unlinked rule");
       expect(text.indexOf("Older heavily linked rule")).toBeLessThan(text.indexOf("Newer unlinked rule"));
     },
@@ -670,13 +680,48 @@ const CASES: Record<string, Case | Pointer> = {
   },
   "sealed_pools.key_transfer": {
     needs: ["sealed_pools"],
+    seed: (w) => {
+      // The source's pool key comes from a fake key helper.
+      const poolKey = Buffer.alloc(32, 7);
+      const helper = join(tempDir("helper"), "keyhelper");
+      writeFileSync(helper, `#!/bin/sh\necho ${poolKey.toString("base64")}\n`);
+      chmodSync(helper, 0o755);
+      const config = loadConfig(w.configPath);
+      config.sealed.key_helper = helper;
+      writeFileSync(w.configPath, stringify(config));
+      poolSeed(w);
+      const { poolId } = w.db.prepare("SELECT pool_id AS poolId FROM pools").get() as { poolId: string };
+
+      // A trusted peer with its own identity asks for that key, leaving a pending transfer.
+      const peerPath = join(tempDir("peer"), "ctxd.db");
+      const peerId = newId();
+      const peerSigning = new FileEventKeyProvider(peerPath).keyPair(peerId);
+      const peerEncryption = new FileEncryptionKeyProvider(peerPath).keyPair(peerId);
+      w.db
+        .prepare("INSERT INTO peers (peer_id, name, url, role, incoming_token_hash, created_at, remote_node_id, remote_public_key) VALUES (?, 'node-b', 'https://peer.example/sync', 'home', 'h', ?, ?, ?)")
+        .run(newId(), new Date().toISOString(), peerId, peerSigning.publicKey.export({ type: "spki", format: "der" }).toString("base64"));
+      const sourcePath = join(w.dataDir, "ctxd.db");
+      const { transferId, sourcePrekey } = requestKeyTransfer(
+        w.db,
+        poolId,
+        { nodeId: peerId, ...signEncryptionPrekey(peerId, peerEncryption, peerSigning.privateKey) },
+        w.nodeId,
+        new FileEventKeyProvider(sourcePath).keyPair(w.nodeId).privateKey,
+        new FileEncryptionKeyProvider(sourcePath).keyPair(w.nodeId),
+        peerId,
+      );
+      w.keyTransfer = { transferId, sourcePrekey, peerId, peerEncryption, poolKey };
+    },
     off: async (w) => {
-      await expect(pool(w, "approve-key-transfer", "no-such-transfer")).rejects.toThrow(disabled("sealed_pools.key_transfer"));
+      await expect(pool(w, "approve-key-transfer", w.keyTransfer!.transferId)).rejects.toThrow(disabled("sealed_pools.key_transfer"));
+      expect(count(w, "sealed_key_transfers WHERE status = 'pending' AND wrapped_key IS NULL")).toBe(1);
     },
     on: async (w) => {
-      // Past the flag: the command now looks the transfer up.
-      expect(await pool(w, "approve-key-transfer", "no-such-transfer")).toBe(1);
-      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("no such transfer"));
+      const { transferId, sourcePrekey, peerId, peerEncryption, poolKey } = w.keyTransfer!;
+      expect(await pool(w, "approve-key-transfer", transferId)).toBe(0);
+      expect(count(w, "sealed_key_transfers WHERE status = 'approved' AND wrapped_key IS NOT NULL")).toBe(1);
+      const wrapped = fetchWrappedKey(w.db, transferId, peerId);
+      expect(completeKeyTransfer(transferId, peerEncryption, sourcePrekey, wrapped).poolKey).toEqual(poolKey);
     },
   },
   "sealed_pools.rekey": {
@@ -719,19 +764,25 @@ const CASES: Record<string, Case | Pointer> = {
     hookEvents: ["session-start"],
     seed: (w) => {
       addClient(w.db, w.nodeId, "mobile-inbox", "other", w.scopeId, "propose");
+      w.inbox = new FakeInboxTransport([
+        { inboxEntryId: "inbox-1", raw: { scope: "notes", kind: "note", title: "Captured away", body: "From a phone.", capturedAt: "2026-12-01T12:00:00.000Z" } },
+      ]);
     },
     off: async (w) => {
-      const transport = inbox();
+      const transport = w.inbox!;
       const pull = vi.spyOn(transport, "pull");
       expect(await runPull(w.db, w.nodeId, loadConfig(w.configPath), transport)).toBe(0);
       expect(pull).not.toHaveBeenCalled();
+      pull.mockRestore();
       expect((await transport.status()).pending).toBe(1);
     },
     on: async (w) => {
-      const transport = inbox(); // the hub still holds what was captured while the flag was off
-      expect(await runPull(w.db, w.nodeId, loadConfig(w.configPath), transport)).toBe(0);
-      expect(count(w, "entries WHERE title = 'Captured away' AND status = 'proposed'")).toBe(1);
-      expect((await transport.status()).pending).toBe(0);
+      const transport = w.inbox!; // the same hub, still holding what the off phase left
+      for (let pulls = 0; pulls < 2; pulls++) {
+        expect(await runPull(w.db, w.nodeId, loadConfig(w.configPath), transport)).toBe(0);
+        expect(count(w, "entries WHERE title = 'Captured away' AND status = 'proposed'")).toBe(1);
+        expect((await transport.status()).pending).toBe(0);
+      }
     },
   },
   "mobile_inbox.publish_briefs": {
@@ -766,12 +817,6 @@ function endSession(w: World, sessionRef: string): void {
     startedAtMs: null,
     flags: flagsOf(w),
   });
-}
-
-function inbox(): FakeInboxTransport {
-  return new FakeInboxTransport([
-    { inboxEntryId: "inbox-1", raw: { scope: "notes", kind: "note", title: "Captured away", body: "From a phone.", capturedAt: "2026-12-01T12:00:00.000Z" } },
-  ]);
 }
 
 beforeEach(() => {
@@ -835,10 +880,17 @@ describe("FF-8, NFR-11: every feature flag has an off and on-again case", () => 
       expect(ids(w)).toEqual(expect.arrayContaining(beforeIds));
       expect(await mcp(w, "tools/list")).toBe(tools);
 
+      const offCounts = counts(w);
+      // A commit call would be journaled unless commit journaling is off, so only those two flags get one.
+      const commitsUnrecorded = name === "hooks" || name === "hooks.commit_journal";
       for (const event of c.hookEvents ?? []) {
-        const input = { source: "startup", prompt: "deploy checklist", ...guardedRead(w) };
+        const toolCall = event === "post-tool-use" && commitsUnrecorded ? commitCall : guardedRead(w);
+        const input = { source: "startup", prompt: "deploy checklist", ...toolCall };
         expect((await cliHook(w, event, input, "exit-check")).status, `${event} hook with ${name} off`).toBe(0);
       }
+      expect(counts(w), `after the CLI hooks with ${name} off`).toEqual(offCounts);
+      // A session-end ticket would mean a detached worker is about to write.
+      expect(filesIn(join(w.dataDir, "sessions")).filter((f) => f.endsWith(".ticket.json"))).toEqual([]);
       expect(ids(w)).toEqual(expect.arrayContaining(beforeIds));
 
       set(w, name, true);
