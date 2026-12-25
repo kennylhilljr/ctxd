@@ -7,7 +7,7 @@ import { isFlagOn } from "../config/flags.js";
 import { crashSweep, sweepLeftoverTickets } from "./crashSweep.js";
 import { checkPathGuard } from "./pathGuard.js";
 import { promptSearchHandler, sessionStartBriefWithSources, subagentStartBrief } from "./readMoments.js";
-import { postToolUseHandler, preCompactHandler, sessionEndHandler, stopHandler } from "./writeMoments.js";
+import { captureFiltersOf, postToolUseHandler, preCompactHandler, sessionEndHandler, stopHandler } from "./writeMoments.js";
 import { recordToolSources } from "./sourcesCard.js";
 
 function guardedPrefixes(ctx: HookContext): string[] {
@@ -25,7 +25,7 @@ HOOK_HANDLERS["session-start"] = async (ctx: HookContext): Promise<HookResult> =
   if (isFlagOn(ctx.flags, "hooks.crash_sweep")) {
     const graceMinutes = ctx.config?.hooks.crash_grace_minutes ?? 30;
     await withDeadline(300, async () => {
-      crashSweep(ctx.db, ctx.nodeId, graceMinutes, ctx.flags, ctx.dataDir);
+      crashSweep(ctx.db, ctx.nodeId, graceMinutes, ctx.flags, ctx.dataDir, captureFiltersOf(ctx));
       await sweepLeftoverTickets(ctx.db, ctx.nodeId, ctx.dataDir, graceMinutes, ctx.flags, ctx.configPath ?? "");
     });
   }

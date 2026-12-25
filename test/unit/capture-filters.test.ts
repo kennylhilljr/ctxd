@@ -1,0 +1,202 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stringify } from "smol-toml";
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "../../src/config/config.js";
+import { newId } from "../../src/core/ids.js";
+import { HlcClock } from "../../src/core/hlc.js";
+import { openDatabase } from "../../src/store/db.js";
+import { writeEntry } from "../../src/store/write.js";
+import { filterCapture } from "../../src/security/redact.js";
+import { CLAUDE_CODE_ADAPTER } from "../../src/hooks/adapters.js";
+import { crashSweep, sweepLeftoverTickets } from "../../src/hooks/crashSweep.js";
+import { postToolUseHandler, preCompactHandler, sessionEndTicketPath } from "../../src/hooks/writeMoments.js";
+import { processTicketFile } from "../../src/cli/worker.js";
+import type { HookContext } from "../../src/cli/hook.js";
+
+/** TS-15: the owner's capture filters run on mechanical hook captures, after built-in redaction (LLD Write path 6.1 step 4b). */
+
+const HOST = "build.internal.example";
+const FILTERS = `
+[[capture_filters]]
+pattern = "(?i)build\\\\.internal\\\\.example"
+replace = "internal-host"
+
+[[capture_filters]]
+pattern = "internal-host"
+replace = "[host]"
+`;
+const BAD_FILTERS = `
+[[capture_filters]]
+pattern = "fine"
+replace = "ok"
+
+[[capture_filters]]
+pattern = "private-name("
+replace = "x"
+`;
+
+function writeConfig(extra: string): string {
+  const path = join(mkdtempSync(join(tmpdir(), "ctxd-capture-config-")), "config.toml");
+  writeFileSync(path, `[node]\nname = "air"\nrole = "home"\n${extra}`);
+  return path;
+}
+
+function setup() {
+  const dataDir = mkdtempSync(join(tmpdir(), "ctxd-capture-data-"));
+  const db = openDatabase(join(dataDir, "ctxd.db"), { create: true });
+  const nodeId = newId();
+  const scopeId = newId();
+  const clientId = newId();
+  const at = new Date().toISOString();
+  db.prepare("INSERT INTO nodes (node_id, name, role, created_at) VALUES (?, 'air', 'home', ?)").run(nodeId, at);
+  db.prepare("INSERT INTO scopes (scope_id, name, created_at) VALUES (?, 'notes', ?)").run(scopeId, at);
+  db.prepare("INSERT INTO clients (client_id, name, vendor, node_id, token_hash, created_at) VALUES (?, 'claude-code', 'anthropic', ?, ?, ?)").run(clientId, nodeId, newId(), at);
+  db.prepare("INSERT INTO client_grants (client_id, scope_id, level, expires_at, granted_by) VALUES (?, ?, 'write', ?, 'human')").run(
+    clientId,
+    scopeId,
+    new Date(Date.now() + 86_400_000).toISOString(),
+  );
+
+  const repo = mkdtempSync(join(tmpdir(), "ctxd-capture-repo-"));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: repo, encoding: "utf8" });
+  git("init", "-q", "-b", "fix-BUILD.internal.example");
+  git("commit", "-q", "--allow-empty", "-m", "initial"); // the first commit lists no files
+  writeFileSync(join(repo, `${HOST}.md`), "x");
+  git("add", ".");
+  git("commit", "-q", "-m", `point at ${HOST}`);
+  writeFileSync(join(repo, `${HOST}.log`), "x");
+
+  const ctx = (configPath: string, overrides: Partial<HookContext> = {}): HookContext => ({
+    db,
+    nodeId,
+    clientId,
+    clientName: "claude-code",
+    adapter: CLAUDE_CODE_ADAPTER,
+    event: "post-tool-use",
+    sessionRef: "claude-code:s1",
+    scope: "notes",
+    scopeNotice: null,
+    input: { cwd: repo, tool_name: "Bash", tool_input: { command: "git commit -m work" }, last_assistant_message: `deployed to ${HOST}` },
+    dataDir,
+    config: undefined,
+    configPath,
+    ...overrides,
+  });
+  const journal = () => db.prepare("SELECT title, summary, body FROM entries WHERE kind = 'journal'").all() as { title: string; summary: string; body: string }[];
+  const checkpoint = () => readFileSync(join(dataDir, "sessions", "claude-code-s1.checkpoint.json"), "utf8");
+  const handoff = () =>
+    writeEntry({ db, clock: new HlcClock(nodeId), nodeId, clientId }, { scope: "notes", kind: "handoff", title: "Handoff", summary: `next: ${HOST}`, body: `agent text about ${HOST}`, request_id: newId() } as never);
+  const ticket = () => {
+    const path = sessionEndTicketPath(dataDir, "claude-code:s1", Date.now() - 3_600_000);
+    mkdirSync(join(dataDir, "sessions"), { recursive: true });
+    writeFileSync(path, JSON.stringify({ kind: "session-end", sessionRef: "claude-code:s1", clientName: "claude-code", scope: "notes", cwd: repo, createdAt: at }));
+    return path;
+  };
+  return { db, dataDir, nodeId, clientId, scopeId, repo, ctx, journal, checkpoint, handoff, ticket };
+}
+
+describe("TS-15: capture filter helper and config", () => {
+  it("TS-15: applies multiple filters in order, each to the previous one's output", () => {
+    const config = loadConfig(writeConfig(FILTERS));
+    expect(filterCapture("see BUILD.internal.example now", config.capture_filters!)).toBe("see [host] now");
+    expect(filterCapture("see BUILD.internal.example now", [...config.capture_filters!].reverse())).toBe("see internal-host now");
+  });
+
+  it("TS-15: runs after built-in redaction, and redacts a secret a replacement produces", () => {
+    const fake = "AKIA" + "Q".repeat(16);
+    expect(filterCapture(`key ${fake}`, [{ pattern: "REDACTED", replace: "hidden" }])).toBe("key [hidden]");
+    expect(filterCapture("key HERE", [{ pattern: "HERE", replace: fake }])).toBe("key [REDACTED]");
+  });
+
+  it("TS-15: lets a filter table be added to a config that ctxd rewrote", () => {
+    const path = writeConfig("");
+    writeFileSync(path, stringify(loadConfig(path)));
+    writeFileSync(path, `${readFileSync(path, "utf8")}\n${FILTERS}`);
+    expect(loadConfig(path).capture_filters).toHaveLength(2);
+  });
+
+  it("TS-15: reports a bad pattern by its position, without repeating it", () => {
+    let message = "";
+    try {
+      loadConfig(writeConfig(BAD_FILTERS));
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("capture_filters entry 2");
+    expect(message).not.toContain("private-name");
+  });
+});
+
+describe("TS-15: hooks filter what they capture", () => {
+  it("TS-15: filters the commit subject and file list", () => {
+    const f = setup();
+    postToolUseHandler(f.ctx(writeConfig(FILTERS)));
+    expect(f.journal()).toEqual([{ title: "point at [host]", summary: "point at [host]", body: "[host].md" }]);
+  });
+
+  it("TS-15: filters checkpoint text, using the already parsed config", async () => {
+    const f = setup();
+    const config = loadConfig(writeConfig(FILTERS));
+    await preCompactHandler(f.ctx("", { config, event: "pre-compact" }));
+    expect(f.checkpoint()).not.toMatch(/internal\.example/i);
+    expect(JSON.parse(f.checkpoint())).toMatchObject({ branch: "fix-[host]", changedFiles: ["[host].log"], lastAssistantMessageExcerpt: "deployed to [host]" });
+  });
+
+  it("TS-15: filters session-end journal items and leaves the agent's handoff as written", async () => {
+    const f = setup();
+    f.handoff();
+    await processTicketFile(f.ticket(), f.dataDir, writeConfig(FILTERS));
+    const db = openDatabase(join(f.dataDir, "ctxd.db"));
+    const bodies = db.prepare("SELECT kind, summary, body FROM entries ORDER BY created_hlc").all() as { kind: string; summary: string; body: string }[];
+    expect(bodies[0]).toEqual({ kind: "handoff", summary: `next: ${HOST}`, body: `agent text about ${HOST}` });
+    expect(bodies[1]!.body).toContain("Branch: fix-[host]");
+    expect(bodies[1]!.body).toContain("Latest handoff: next: [host]");
+    db.close();
+  });
+
+  it("TS-15: filters the crash sweep's leftover ticket", async () => {
+    const f = setup();
+    f.ticket();
+    // Zero grace: the ticket just written counts as left over.
+    await new Promise((r) => setTimeout(r, 20));
+    await sweepLeftoverTickets(f.db, f.nodeId, f.dataDir, 0, undefined, writeConfig(FILTERS));
+    expect(f.journal()[0]!.body).toContain("Branch: fix-[host]");
+  });
+
+  it("TS-15: filters the crash sweep's journal entry for a session that never ended", () => {
+    const f = setup();
+    f.db
+      .prepare("INSERT INTO sessions (session_ref, client_id, scope_id, state, started_at, last_seen_hlc, cwd) VALUES ('claude-code:s1', ?, ?, 'active', ?, ?, ?)")
+      .run(f.clientId, f.scopeId, new Date().toISOString(), `0000000000000-0000-${f.nodeId}`, f.repo);
+    crashSweep(f.db, f.nodeId, 30, undefined, f.dataDir, loadConfig(writeConfig(FILTERS)).capture_filters);
+    expect(f.journal()[0]!.body).toContain("Branch: fix-[host]");
+  });
+});
+
+describe("TS-15: invalid config at hook time stores no unfiltered captured text", () => {
+  it("TS-15: writes a checkpoint without captured text", async () => {
+    const f = setup();
+    await expect(preCompactHandler(f.ctx(writeConfig(BAD_FILTERS), { event: "pre-compact" }))).resolves.toBeUndefined();
+    expect(JSON.parse(f.checkpoint())).toMatchObject({ branch: null, changedFiles: null, lastAssistantMessageExcerpt: null });
+  });
+
+  it("TS-15: journals no commit", () => {
+    const f = setup();
+    expect(postToolUseHandler(f.ctx(writeConfig(BAD_FILTERS)))).toBeUndefined();
+    expect(f.journal()).toEqual([]);
+  });
+
+  it("TS-15: journals the session end without branch or handoff text", async () => {
+    const f = setup();
+    f.handoff();
+    await processTicketFile(f.ticket(), f.dataDir, writeConfig(BAD_FILTERS));
+    const db = openDatabase(join(f.dataDir, "ctxd.db"));
+    const { body } = db.prepare("SELECT body FROM entries WHERE kind = 'journal'").get() as { body: string };
+    expect(body).toContain("Client: claude-code");
+    expect(body).not.toMatch(/Branch|Latest handoff|internal\.example/i);
+    db.close();
+  });
+});
