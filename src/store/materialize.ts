@@ -816,6 +816,9 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     const before = db.prepare("SELECT rowid, title, body, tags, purged_at, updated_hlc FROM entries WHERE entry_id = ?").get(e.entryId) as
       | { rowid: number; title: string; body: string; tags: string; purged_at: string | null; updated_hlc: string }
       | undefined;
+    // A session's recovery intent holds a copy of the task title (HK-13). It is local to this node,
+    // not part of the convergent row, so every purge erases it, a stale one included.
+    db.prepare("UPDATE sessions SET recovery = NULL WHERE CASE WHEN json_valid(recovery) THEN json_extract(recovery, '$.task_id') END = ?").run(e.entryId);
     // Two nodes can each independently purge the same entry while partitioned (their own,
     // possibly differently-fingerprinted, unsynced content). Sync's apply.ts lets every purge
     // event through rather than treating the second one as a stripped late arrival, so that
