@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -20,7 +20,8 @@ import { freePorts, ProcessTracker, REPO_ROOT, STOP_TIMEOUT_MS } from "./process
  * commands, SessionEnd work and `ctxd statusline` take against a store of about 2,000 entries.
  * Everything runs from the build (`dist/`), in processes of its own, so neither tsx startup nor
  * coverage instrumentation is in the numbers. Loopback only. The limits are the targets themselves:
- * a measurement over its limit is taken once more, and the values are always printed.
+ * a measurement over its limit is taken once more, after waiting a bounded time for the machine to
+ * have free CPU, and the values are always printed. The wait changes no limit: a miss on the retry fails.
  */
 
 const TOOL_P95_MS = 50; // NFR-3
@@ -34,6 +35,11 @@ const TOOL_CALLS = 120;
 const WARMUP_CALLS = 10;
 const PROCESS_RUNS = 7;
 const PROCESS_TIMEOUT_MS = 30_000;
+
+/** A retry waits for this share of idle CPU, two seconds in a row; all waits in this file share one budget. */
+const FREE_CPU = 0.25;
+const WAIT_BUDGET_MS = 180_000;
+const TEST_TIMEOUT_MS = 120_000 + WAIT_BUDGET_MS;
 
 const CLI = join(REPO_ROOT, "dist", "cli", "index.js");
 
@@ -158,11 +164,35 @@ function percentile(samples: number[], p: number): number {
   return sorted[Math.ceil(sorted.length * p) - 1]!;
 }
 
+/** The share of CPU time left idle, across all cores, over the next second. */
+async function idleCpu(): Promise<number> {
+  const read = (): { idle: number; total: number } => {
+    const times = cpus().map((c) => c.times);
+    return { idle: times.reduce((n, t) => n + t.idle, 0), total: times.reduce((n, t) => n + t.user + t.nice + t.sys + t.idle + t.irq, 0) };
+  };
+  const before = read();
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const after = read();
+  return (after.idle - before.idle) / Math.max(1, after.total - before.total);
+}
+
+let waitLeftMs = WAIT_BUDGET_MS;
+
+async function waitForFreeCpu(): Promise<void> {
+  const start = performance.now();
+  let free = 0;
+  while (free < 2 && performance.now() - start < waitLeftMs) free = (await idleCpu()) >= FREE_CPU ? free + 1 : 0;
+  const waited = performance.now() - start;
+  waitLeftMs -= waited;
+  console.log(`timing: waited ${Math.round(waited / 1000)} s before the retry; the machine ${free >= 2 ? "has free CPU" : "is still busy"}`);
+}
+
 /** Takes the measurement, once more if it misses, printing each value; then asserts the last one. */
 async function expectUnder(label: string, limitMs: number, measure: () => Promise<number> | number): Promise<void> {
   let value = await measure();
   console.log(`timing: ${label} = ${round(value)} ms (limit ${limitMs} ms)`);
   if (value >= limitMs) {
+    await waitForFreeCpu();
     value = await measure();
     console.log(`timing: ${label}, retry = ${round(value)} ms (limit ${limitMs} ms)`);
   }
@@ -204,7 +234,7 @@ describe("NFR-3: a local tool call has a p95 under 50 ms", () => {
         }
         return percentile(samples, 0.95);
       });
-    }, 120_000);
+    }, TEST_TIMEOUT_MS);
   }
 });
 
@@ -248,7 +278,7 @@ describe("NFR-3, HK-6: a hook command takes under 300 ms (median of separate pro
         });
         return percentile(samples, 0.5);
       });
-    }, 120_000);
+    }, TEST_TIMEOUT_MS);
   }
 });
 
@@ -287,7 +317,7 @@ describe("NFR-3, HK-6: SessionEnd work takes under 1 second", () => {
       for (let i = 0; i < PROCESS_RUNS; i++) samples.push(await sessionEndWork());
       return percentile(samples, 0.5);
     });
-  }, 120_000);
+  }, TEST_TIMEOUT_MS);
 });
 
 describe("NFR-3: ctxd statusline takes under 50 ms (PRD-hooks v7 section 7.2)", () => {
@@ -296,12 +326,12 @@ describe("NFR-3: ctxd statusline takes under 50 ms (PRD-hooks v7 section 7.2)", 
   // Apart from the timing below, so that a broken statusline cannot pass as the known gap.
   it("NFR-3, HK-6: the statusline command reports the bound scope and a reachable server", () => {
     expect(run().stdout).toMatch(/^ctxd ● sample-app/);
-  }, 120_000);
+  }, TEST_TIMEOUT_MS);
 
   // Known gap (follow-up to issue #392): starting Node and loading ctxd takes longer than 50 ms.
   // `it.fails` passes only while that is so; once the median is under the limit it goes red, and
   // becomes a plain `it`. The limit is the documented target and stays as it is.
   it.fails("NFR-3, HK-6: the statusline command takes under 50 ms (known gap)", async () => {
     await expectUnder("statusline median", STATUSLINE_MS, () => percentile(Array.from({ length: PROCESS_RUNS }, () => run().ms), 0.5));
-  }, 120_000);
+  }, TEST_TIMEOUT_MS);
 });
