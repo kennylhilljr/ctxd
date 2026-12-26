@@ -322,7 +322,7 @@ export async function runSearch(
         rev: row.content_rev,
         by: clientName(db, row.updated_by),
         updated: new Date(hlcToMs(row.updated_hlc)).toISOString(),
-        snippet: buildSnippet(db, row, isListMode),
+        snippet: buildSnippet(db, row, isListMode ? null : escapeFtsQuery(input.query, input.anyWord)),
         ...(row.kind === "journal" && row.significance ? { significance: row.significance } : {}),
       },
     });
@@ -333,10 +333,12 @@ export async function runSearch(
   return fitToBudget(results, scored.length > input.limit, input.max_tokens);
 }
 
-function buildSnippet(db: Database.Database, row: EntryRow, isListMode: boolean): string {
-  if (isListMode) return row.summary.slice(0, 160);
+/** The body around the match (BS-4). List mode and a vector-only match have no matched words, so they show the summary. */
+function buildSnippet(db: Database.Database, row: EntryRow, match: string | null): string {
+  if (match === null) return row.summary.slice(0, 160);
+  // Without MATCH, snippet() knows no matched words and returns the start of the body.
   const r = db
-    .prepare("SELECT snippet(entries_fts, 1, '', '', '…', 40) AS s FROM entries_fts WHERE rowid = (SELECT rowid FROM entries WHERE entry_id = ?)")
-    .get(row.entry_id) as { s: string } | undefined;
+    .prepare("SELECT snippet(entries_fts, 1, '', '', '…', 40) AS s FROM entries_fts WHERE entries_fts MATCH ? AND rowid = (SELECT rowid FROM entries WHERE entry_id = ?)")
+    .get(match, row.entry_id) as { s: string } | undefined;
   return r?.s ?? row.summary.slice(0, 160);
 }
