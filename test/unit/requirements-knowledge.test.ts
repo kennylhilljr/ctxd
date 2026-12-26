@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stringify } from "smol-toml";
+import { parse, stringify } from "smol-toml";
 import { resolveSessionPersona } from "../../src/access/persona.js";
 import { assembleBrief } from "../../src/brief/assemble.js";
 import { resolveHumanWriteContext } from "../../src/cli/common.js";
@@ -20,6 +20,7 @@ import { run as runPool } from "../../src/cli/pool.js";
 import { run as runRead } from "../../src/cli/read.js";
 import { runRemember } from "../../src/cli/remember.js";
 import { run as runScope } from "../../src/cli/scope.js";
+import { run as runSkills } from "../../src/cli/skills.js";
 import { printShow } from "../../src/cli/show.js";
 import { run as runTree } from "../../src/cli/tree.js";
 import { sha256Hex } from "../../src/core/hash.js";
@@ -294,11 +295,26 @@ describe("persona pools and access", () => {
           });
           return { status: res.status, body: await res.text() };
         };
-        const listed = (await post("/mcp", "tools/list")).body;
-        const names = [...listed.matchAll(/"name":"(context_[a-z]+)"/g)].map((m) => m[1]);
+        /** The JSON-RPC message of an /mcp reply, sent as plain JSON or as an SSE data line. */
+        const rpc = async (method: string, params?: Out): Promise<Out> => {
+          const { body } = await post("/mcp", method, params);
+          return JSON.parse(/^data: (.*)$/m.exec(body)?.[1] ?? body) as Out;
+        };
+        // Every advertised name, whatever it looks like.
+        const names = ((await rpc("tools/list")).result.tools as Out[]).map((t) => t.name as string);
         expect(names.sort()).toEqual(["context_brief", "context_claim", "context_flag", "context_get", "context_handoff", "context_search", "context_write"]);
-        for (const name of ["pool_create", "pool_grant", "pool_add_member", "client_grant", "client_tag"]) {
-          expect((await post("/mcp", "tools/call", { name, arguments: {} })).body).toMatch(/error|isError/);
+        // Arguments a real tool would accept, so only the name can be the reason for the refusal.
+        const calls: [string, Out][] = [
+          ["pool_create", { name: "pool-ops" }],
+          ["pool_grant", { pool: "pool-dev", scope: "sample-app", level: "write" }],
+          ["pool_add_member", { pool: "pool-dev", client: "codex" }],
+          ["client_grant", { client: "codex", scope: "sample-app", level: "write", for: "2h" }],
+          ["client_tag", { client: "codex", tag: "ops" }],
+        ];
+        for (const [name, args] of calls) {
+          const { result } = await rpc("tools/call", { name, arguments: args });
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result.content)).toContain(`Unknown tool: ${name}`);
         }
         for (const path of ["/pool", "/grant", "/client/tag", "/v1/acl"]) expect((await post(path, "pool_grant")).body).toMatch(/error/);
       } finally {
@@ -468,6 +484,60 @@ describe("filesystem view", () => {
 });
 
 describe("skills", () => {
+  // Part of SK-5 only, so the id is not in the title: an agent's edit of an approved skill is synced unreviewed.
+  it("ctxd skills sync installs only active _me skills, and narrowing include_scopes removes just those files", () => {
+    const root = tmp("sync-cli");
+    const home = tmp("sync-home");
+    vi.stubEnv("HOME", home);
+    expect(homedir()).toBe(home); // the CLI writes under the home directory: never the real one
+    const configPath = join(root, "config.toml");
+    const dataDir = join(root, "data");
+    const opts = ["--data-dir", dataDir, "--config", configPath];
+    expect(runInit({ configPath, dataDir, name: "air", role: "home" })).toBe(0);
+    for (const scope of ["sample-app", "_me.pool-dev"]) expect(runScope(["add", scope, ...opts])).toBe(0);
+    expect(runClient(["add", "codex", "--vendor", "openai", ...opts])).toBe(0);
+
+    const db = openDatabase(join(dataDir, "ctxd.db"));
+    try {
+      const human = resolveHumanWriteContext(db);
+      const agent = (db.prepare("SELECT client_id FROM clients WHERE name = 'codex'").get() as { client_id: string }).client_id;
+      const add = (scope: string, name: string, ctx: WriteContext = human): string => {
+        const made = writeEntry(ctx, { scope, kind: "skill", title: name, body: skillBody(name), request_id: newId() } as never);
+        if ("held" in made) throw new Error("unexpected hold");
+        return made.status;
+      };
+      expect(add("_me", "approved-global")).toBe("active");
+      expect(add("_me", "proposed-global", { ...human, clientId: agent })).toBe("proposed");
+      expect(add("_me.pool-dev", "approved-persona")).toBe("active");
+      expect(add("sample-app", "approved-project")).toBe("active");
+    } finally {
+      db.close();
+    }
+
+    const own = [".claude", ".agents"].map((dir) => join(home, dir, "skills", "my-own", "SKILL.md"));
+    for (const file of own) {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "Mine.");
+    }
+    const files = (): string[] =>
+      (readdirSync(home, { recursive: true }) as string[]).filter((p) => p.endsWith("SKILL.md")).sort();
+    const skillFiles = (...names: string[]): string[] =>
+      [".agents", ".claude"].flatMap((dir) => names.map((name) => join(dir, "skills", name, "SKILL.md"))).sort();
+    const sync = (settings: Out = {}): void => {
+      const config = parse(readFileSync(configPath, "utf8")) as Out;
+      config.features = { "skills.native_sync": true };
+      config.skills = { sync_clients: ["claude-code", "codex"], ...settings };
+      writeFileSync(configPath, stringify(config));
+      expect(runSkills(["sync", ...opts])).toBe(0);
+    };
+
+    sync(); // include_scopes is left at its default
+    expect(files()).toEqual(skillFiles("approved-global", "my-own"));
+    sync({ include_scopes: [] });
+    expect(files()).toEqual(skillFiles("my-own"));
+    for (const file of own) expect(readFileSync(file, "utf8")).toBe("Mine.");
+  });
+
   it("SK-7: a flagged or quarantined skill leaves every catalog at once and the synced folders at the next sync", () => {
     const f = setup();
     const home = tmp("home");
@@ -564,15 +634,18 @@ describe("memory and journal", () => {
     await expect(titles({ since: "last week" })).rejects.toThrow(/Invalid since/);
   });
 
-  it("MJ-9: importance shows its parts, orders results and tidy suggestions, and never deletes anything", async () => {
+  it("MJ-9: importance shows its parts, ranks results, decides what tidy suggests, and never deletes anything", async () => {
     const f = setup();
     const now = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now - 400 * DAY_MS);
+    // Two pointers of one age, never read: only importance can tell tidy them apart. The one to keep is written first.
+    const kept = f.write({ kind: "pointer", title: "Archive map", body: "Old too." });
     const stale = f.write({ kind: "pointer", title: "Gateway stale pointer", body: "Old." });
     vi.setSystemTime(now);
     const plain = f.write({ title: "Gateway plain" });
     const linked = f.write({ title: "Gateway linked" });
+    for (let i = 0; i < 2; i++) f.write({ title: `Map reader ${i}`, links: [{ type: "relates_to", ref: kept.ref }] });
     for (let i = 0; i < 3; i++) f.write({ kind: "journal", title: `Cause ${i}`, links: [{ type: "caused", ref: linked.ref }] });
     const state = (): unknown => ({
       events: f.db.prepare("SELECT COUNT(*) AS n FROM events").get(),
