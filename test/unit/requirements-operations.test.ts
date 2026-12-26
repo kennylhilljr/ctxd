@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,12 +23,15 @@ import { newId } from "../../src/core/ids.js";
 import { ME_SCOPE_ID } from "../../src/core/kinds.js";
 import { embedPendingEntries } from "../../src/embed/compute.js";
 import { EMBEDDING_DIM, FULL_MODEL_ID, type Embedder } from "../../src/embed/model.js";
+import { checkpointPath, type Checkpoint } from "../../src/hooks/checkpoint.js";
+import { vecSearch } from "../../src/embed/vec.js";
 import { CLAUDE_CODE_ADAPTER, type CtxdHookEvent } from "../../src/hooks/adapters.js";
 import "../../src/hooks/handlers.js"; // registers HOOK_HANDLERS for dispatchWithDb
 import { nudgeReason } from "../../src/hooks/nudge.js";
 import type { RequestContext } from "../../src/server/context.js";
 import { startServer } from "../../src/server/mcp.js";
 import { startSyncServer } from "../../src/server/sync.js";
+import { handleClaim } from "../../src/store/claim.js";
 import { openDatabase } from "../../src/store/db.js";
 import { flagEntry, unflagEntry } from "../../src/store/flag.js";
 import { openQuarantine, releaseBatch, revertBatch } from "../../src/store/hygiene.js";
@@ -159,11 +162,11 @@ function hook(f: Fixture, event: CtxdHookEvent, input: Out, scope = "sample-app"
   return dispatchWithDb(f.db, event, CLAUDE_CODE_ADAPTER, "codex", undefined, cwd, { session_id: "s1", cwd, ...input }, { [cwd]: scope }, dataDir, undefined);
 }
 
-/** Everything `to` has not yet seen from `from`, as the puller applies it. */
-function pull(from: Fixture, to: Fixture): void {
+/** Everything `to`, a node with this role, has not yet seen from `from`, as the puller applies it. */
+function pull(from: Fixture, to: Fixture, role: "home" | "roaming"): void {
   const vector: Record<string, number> = {};
   for (;;) {
-    const res = servePull(from.db, "home", { node: to.nodeId, vector, limit: 500 });
+    const res = servePull(from.db, role, { node: to.nodeId, vector, limit: 500 });
     for (const event of res.events) {
       if ("sealed" in event) throw new Error("unexpected sealed event");
       applyEvent(to.db, event);
@@ -404,6 +407,41 @@ describe("knowledge and trust", () => {
     expect(dump(f.db)).not.toContain("ghp_");
   });
 
+  it("TS-1, TS-2: a release that derives its changed files cleans and redacts them, and never fails on one", () => {
+    const f = setup();
+    const token = `ghp_${"c".repeat(36)}`;
+    const split = `ghp_${"c".repeat(10)}\u200B${"c".repeat(26)}`;
+    const ctx = { ...f.as(f.codex), dataDir: tmp("derived") };
+    const session = "codex:s1";
+    const lease = f.claim({ title: "Derived", paths: ["src/**"] }).lease.task_id as string;
+
+    // A commit pointer as an older peer could have replicated it, with its text never cleaned.
+    const pointer = f.write({ kind: "journal", title: "Commit", body: "src/c.ts", links: [{ type: "points_to", ref: `commit:${"1".repeat(40)}` }] }, f.codex);
+    f.db.prepare("UPDATE entries SET body = ? WHERE entry_id = ?").run(`src/c\u200B.ts\nlib/${split}.ts`, pointer.id);
+    f.db.prepare("UPDATE leases SET session_ref = ? WHERE task_id = ?").run(session, lease);
+    const file = checkpointPath(ctx.dataDir, session);
+    mkdirSync(dirname(file), { recursive: true });
+    const checkpoint: Checkpoint = {
+      at: new Date(Date.now() + 1000).toISOString(),
+      branch: "main",
+      head: "abc123",
+      changedFiles: ["src/a\u200B.ts", "src/a.ts", "docs/e\u0301.md", `docs/${token}.md`, "src/bad\u0007.ts", "../outside.ts"],
+      lastAssistantMessageExcerpt: null,
+    };
+    writeFileSync(file, JSON.stringify(checkpoint));
+
+    const released = handleClaim(ctx, { scope: "sample-app", action: "release", task_id: lease, ttl_minutes: 120, session }) as Out;
+    const files = ["src/c.ts", "lib/[REDACTED].ts", "src/a.ts", "docs/\u00e9.md", "docs/[REDACTED].md"];
+    const drift = files.filter((path) => !path.startsWith("src/"));
+    expect(released.lease.state).toBe("released");
+    expect([...released.changed_files].sort()).toEqual([...files].sort());
+    expect([...released.drift].sort()).toEqual([...drift].sort());
+    const event = f.db.prepare("SELECT payload FROM events WHERE op = 'release'").get() as { payload: string };
+    expect(JSON.parse(event.payload)).toEqual({ changed_files: released.changed_files, drift: released.drift });
+    const stored = f.db.prepare("SELECT changed_files, drift FROM leases WHERE task_id = ?").get(lease) as Out;
+    expect([JSON.parse(stored.changed_files), JSON.parse(stored.drift)]).toEqual([released.changed_files, released.drift]);
+  });
+
   it("TS-2: an agent write with a secret is rejected with the detector name, and a hook capture is redacted in place", async () => {
     const f = setup();
     const token = `ghp_${"b".repeat(36)}`;
@@ -498,22 +536,26 @@ describe("knowledge and trust", () => {
 describe("context hygiene", () => {
   it("CH-1: an entry flagged by an agent or by me leaves briefs at once and stays in search, labeled and ranked lower", async () => {
     const f = setup();
-    const kept = f.write({ kind: "decision", title: "Cache choice", body: "Use the walrus cache." });
-    for (const flag of [
-      (ref: string) => contextFlag(f.request(), { ref, problem: "wrong", reason: "the code disagrees" } as never),
-      (ref: string) => flagEntry(resolveHumanWriteContext(f.db), { ref, problem: "stale", reason: "old" }),
-    ]) {
-      const target = f.write({ kind: "decision", title: "Cache choice", body: "Use the walrus cache." });
-      expect(brief(f).brief).toContain("Recent decisions:");
-      const decisions = (): number => (brief(f).brief.split("Recent decisions:\n")[1]?.split("\n\n")[0]?.split("\n") ?? []).length;
-      const shown = decisions();
+    fakeTime();
+    const kept = f.write({ kind: "decision", title: "Amber", body: "Use the walrus cache." });
+    advance(10 * DAY_MS); // the targets are newer, so without a flag they rank above the control
+    for (const [title, flag] of [
+      ["Birch", (ref: string) => contextFlag(f.request(), { ref, problem: "wrong", reason: "the code disagrees" } as never)],
+      ["Cedar", (ref: string) => flagEntry(resolveHumanWriteContext(f.db), { ref, problem: "stale", reason: "old" })],
+    ] as const) {
+      const target = f.write({ kind: "decision", title, body: "Use the walrus cache." });
+      const decisions = (): string[] => brief(f).brief.split("Recent decisions:\n")[1]?.split("\n\n")[0]?.split("\n") ?? [];
+      const line = (name: string): string => `- ${name}: Use the walrus cache.`;
+      const ranked = (results: Out[]): string[] => results.map((r) => r.ref as string).filter((ref) => ref === target.ref || ref === kept.ref);
+      expect(decisions()).toEqual([line(title), line("Amber")]);
+      expect(ranked(await search(f, { scope: "sample-app", query: "walrus" }))).toEqual([target.ref, kept.ref]);
       flag(target.ref);
-      expect(decisions()).toBe(shown - 1);
+      expect(decisions()).toEqual([line("Amber")]);
       const results = await search(f, { scope: "sample-app", query: "walrus" });
       const found = results.find((r) => r.ref === target.ref)!;
       expect(found.status).toBe("flagged");
       expect(found.provenance).toContain("| flagged |");
-      expect(results.findIndex((r) => r.ref === target.ref)).toBeGreaterThan(results.findIndex((r) => r.ref === kept.ref));
+      expect(ranked(results)).toEqual([kept.ref, target.ref]);
     }
   });
 
@@ -721,6 +763,7 @@ describe("briefs and search", () => {
     const f = setup();
     f.write({ kind: "status", title: "Status", body: "Ibis." });
     f.db.prepare("INSERT INTO persona_tokens (token_hash, client_id, pools, node_id, created_at) VALUES (?, ?, '[\"pool-dev\"]', ?, ?)").run(sha256Hex("persona"), f.codex, f.nodeId, new Date().toISOString());
+    const events = count(f.db, "events"); // before anything is metered
     const server = await startServer({ db: f.db, nodeId: f.nodeId, listen: "127.0.0.1:0" });
     cleanups.push(() => server.close());
     const res = await fetch(`http://127.0.0.1:${server.port}/mcp`, {
@@ -737,12 +780,11 @@ describe("briefs and search", () => {
       ["hook:session-start", injected.length],
     ]);
     expect(metrics.every((m) => m.est_tokens > 0)).toBe(true);
-    const events = count(f.db, "events");
     out = [];
     expect(runStats(["--data-dir", f.dir])).toBe(0);
     expect(out.join("\n")).toContain("context_search");
     expect(out.join("\n")).toContain("hook:session-start");
-    expect(count(f.db, "events")).toBe(events); // local only: nothing to replicate
+    expect(count(f.db, "events")).toBe(events); // local only: neither metering nor reporting adds anything to replicate
   });
 });
 
@@ -811,7 +853,9 @@ describe("replication", () => {
     f.db.prepare("UPDATE scopes SET replication = 'home' WHERE scope_id = ?").run(f.other);
     const shared = f.write({ title: "Shared", body: "Shared body." });
     const homeOnly = f.write({ scope: "project-b", title: "Home only", body: "Home body." });
-    const embedder: Embedder = { embed: async () => Array.from({ length: EMBEDDING_DIM }, (_, i) => (i === 0 ? 1 : 0)) };
+    // A different vector for each entry's text, so that a lost, changed or swapped one shows.
+    const vectorOf = (text: string): number[] => Array.from({ length: EMBEDDING_DIM }, (_, i) => text.charCodeAt(i % text.length) / 256);
+    const embedder: Embedder = { embed: async (text) => vectorOf(text) };
     await embedPendingEntries(f.as(f.human), tmp("model"), 20, async () => embedder);
     const served = (role: "home" | "roaming"): Out[] => servePull(f.db, role, { node: newId(), vector: {}, limit: 500 }).events as Out[];
     for (const [role, ids] of [["home", [shared.id, homeOnly.id]], ["roaming", [shared.id]]] as const) {
@@ -822,6 +866,18 @@ describe("replication", () => {
         expect(v.payload).toMatchObject({ model_id: FULL_MODEL_ID, dim: EMBEDDING_DIM });
         expect(v.scopeId).toBe(events.find((e) => e.part === "content" && e.entryId === v.entryId)!.scopeId);
       }
+    }
+
+    // Each receiving node stores and indexes the vectors its role may have, unchanged.
+    const sharedVector = { entry_id: shared.id, model_id: FULL_MODEL_ID, dim: EMBEDDING_DIM, rev: shared.rev, vector: vectorOf("Shared\n\nShared body.") };
+    const homeVector = { entry_id: homeOnly.id, model_id: FULL_MODEL_ID, dim: EMBEDDING_DIM, rev: homeOnly.rev, vector: vectorOf("Home only\n\nHome body.") };
+    for (const [role, expected] of [["home", [sharedVector, homeVector]], ["roaming", [sharedVector]]] as const) {
+      const peer = setup(`${role}-peer`);
+      pull(f, peer, role);
+      const received = peer.db.prepare("SELECT entry_id, model_id, dim, rev, vector FROM embeddings").all() as Out[];
+      const byId = (a: Out, b: Out): number => (a.entry_id < b.entry_id ? -1 : 1);
+      expect(received.map((r) => ({ ...r, vector: JSON.parse(r.vector) })).sort(byId), role).toEqual([...expected].sort(byId));
+      for (const { entry_id, vector } of expected) expect(vecSearch(peer.db, vector, 1, FULL_MODEL_ID).map((m) => m.entryId), role).toEqual([entry_id]);
     }
   });
 });

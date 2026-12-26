@@ -17,7 +17,7 @@ import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { nextEventHlc } from "./hlc.js";
 import { recordAccessDenied, recordRejection } from "./rejections.js";
-import { sanitizeAgentText } from "../security/redact.js";
+import { filterCapture, sanitizeAgentText } from "../security/redact.js";
 
 /**
  * context_claim (SPEC v6 section 7.5): claims are events in the task entry's history; `leases`
@@ -155,6 +155,24 @@ function cleanPaths(db: Database.Database, clientId: string, scopeId: string, fi
     throw new CtxdError("REDACTED_SECRET", "Content matched a secret detector", { detectors: [...detectors] }, field);
   }
   return clean;
+}
+
+/**
+ * TS-1, TS-2: changed files derived from commit pointers and checkpoints are mechanical captures, so
+ * a secret is redacted in place and an invalid path is dropped: neither may fail a release, which
+ * SessionEnd also makes on its own.
+ */
+function cleanDerivedPaths(paths: readonly string[]): string[] {
+  const clean = new Set<string>();
+  for (const path of paths) {
+    try {
+      normalizeChangedPath(path); // before cleaning too, which would strip a control character
+      clean.add(normalizeChangedPath(filterCapture(path, [])));
+    } catch {
+      // not a repository-relative path; skip it
+    }
+  }
+  return [...clean];
 }
 
 function normalizePathsOrThrow(paths: string[] | undefined): string[] | undefined {
@@ -592,16 +610,7 @@ function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: L
     if (!checkpoint || checkpoint.head === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
     if (!latest || Date.parse(checkpoint.at) > Date.parse(latest.at)) latest = checkpoint;
   }
-  if (!latest) return undefined;
-  const files: string[] = [];
-  for (const file of latest.changedFiles) {
-    try {
-      files.push(normalizeChangedPath(file));
-    } catch {
-      // not a repository-relative path; skip it
-    }
-  }
-  return files;
+  return latest && cleanDerivedPaths(latest.changedFiles);
 }
 
 function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; name: string }, client: ClientInfo): unknown {
@@ -628,7 +637,7 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
     // "Derived from git" (SPEC 7.5.4): the union of files in commit pointers the PostToolUse hook
     // recorded for the holder in this scope since the claim (src/hooks/writeMoments.ts's W4), plus
     // the working-tree changes in the holder session's latest checkpoint since the claim.
-    const commitFiles = commitPointerChangedFiles(db, lease);
+    const commitFiles = cleanDerivedPaths(commitPointerChangedFiles(db, lease));
     const treeFiles = ctx.dataDir !== undefined ? checkpointChangedFiles(db, ctx.dataDir, lease, input.session) : undefined;
     changedFiles = commitFiles.length > 0 || treeFiles !== undefined ? [...new Set([...commitFiles, ...(treeFiles ?? [])])] : null;
   }
