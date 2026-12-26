@@ -15,7 +15,12 @@ import { writeEntry, type WriteContext } from "../../src/store/write.js";
 const RESTRICT = { "local-only": "vendor_policy = 'local-only'", home: "replication = 'home'" } as const;
 
 describe("notices of a published brief", () => {
-  it.each(["none", "local-only", "home"] as const)("names a superseded decision of a claimed task only when its scope may be published (restriction: %s)", async (restriction) => {
+  it.each([
+    ["none", "private-a"],
+    ["local-only", "private-a"],
+    ["home", "private-a"],
+    ["local-only", "sample-app"],
+  ] as const)("names a superseded decision and its replacement only when their scope may be published (restriction: %s, old decision in %s)", async (restriction, oldScope) => {
     const db = openDatabase(join(mkdtempSync(join(tmpdir(), "ctxd-inbox-notices-")), "ctxd.db"), { create: true });
     const now = new Date().toISOString();
     const nodeId = newId();
@@ -29,7 +34,7 @@ describe("notices of a published brief", () => {
       if ("held" in result) throw new Error("unexpected hold");
       return result;
     };
-    const old = write({ scope: "private-a", kind: "decision", title: "Use flat files" });
+    const old = write({ scope: oldScope, kind: "decision", title: "Use flat files" });
     const task = write({ scope: "sample-app", kind: "task", title: "Build cache", links: [{ type: "implements", ref: old.ref }] });
     handleClaim(ctx, { scope: "sample-app", action: "claim", task_id: task.id, ttl_minutes: 120 });
     const next = write({ scope: "private-a", kind: "decision", title: "Use a database", supersedes: old.ref });
@@ -44,8 +49,10 @@ describe("notices of a published brief", () => {
       expect(named).toEqual([`Your claimed task "Build cache" implements "Use flat files", which was superseded by "Use a database" (${next.ref}).`]);
       return;
     }
-    expect(named).toEqual([]);
+    const oldIsPublic = oldScope === "sample-app";
+    expect(named).toHaveLength(oldIsPublic ? 1 : 0);
+    if (oldIsPublic) expect(named[0]).toContain("Use flat files");
     const sent = JSON.stringify(transport.publishedBriefs);
-    for (const secret of ["private-a", old.id, next.id, "Use flat files", "Use a database"]) expect(sent).not.toContain(secret);
+    for (const secret of ["private-a", next.id, "Use a database", ...(oldIsPublic ? [] : [old.id, "Use flat files"])]) expect(sent).not.toContain(secret);
   });
 });
