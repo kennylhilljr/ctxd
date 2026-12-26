@@ -10,6 +10,7 @@ import { EMBEDDING_DIM, FULL_MODEL_ID } from "../embed/model.js";
 import { isValidScopeName, isValidSkillName, isValidSlug, purgedSlug } from "../fsview/paths.js";
 import { CtxdError } from "../core/errors.js";
 import { syncSignalsForScope } from "../journal/sync.js";
+import { INTENT_POLICIES, intentPolicyAt, isPoolDefault, parsePoolDefaults, POOL_DEFAULT_KEYS, type IntentPolicy } from "./snapshot.js";
 import { contentStateAt, mergeContent, recomputeConflictedOverlay, recomputeFlagClosures, revChain, statusDelta, statusStateAt, type ChainEvent, type ContentState } from "./status-history.js";
 
 /**
@@ -537,10 +538,9 @@ function winsLineageFork(db: Database.Database, taskId: string, headClaimEvent: 
  */
 function recordClaimOverlaps(db: Database.Database, e: EventForMaterialize): void {
   const p = e.payload as { paths: string[] | null };
-  const { overlaps } = scanOverlappingLeases(db, e.scopeId, e.entryId, p.paths ?? undefined);
+  const { overlaps } = scanOverlappingLeases(db, e.scopeId, e.entryId, p.paths ?? undefined, e.hlc);
   if (overlaps.length === 0) return;
-  const policy = (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(e.scopeId) as { intent_policy: string }).intent_policy;
-  persistOverlaps(db, e.entryId, e.hlc, policy, overlaps, "sync");
+  persistOverlaps(db, e.entryId, e.hlc, (hlc) => intentPolicyAt(db, e.scopeId, hlc), overlaps, "sync");
 }
 
 interface CreatePayload {
@@ -559,10 +559,6 @@ interface CreatePayload {
   approved?: boolean; // true only for an auto-accept review rule match (W5.1); never for a kind's unreviewed default status
   origin?: EntryOrigin | null; // W7's entries.origin: set by a trusted internal caller, never by an agent
 }
-
-/** The values of `scopes.intent_policy` (CL-4), matching the schema's CHECK. */
-export const INTENT_POLICIES = ["observe", "warn", "strict"] as const;
-export type IntentPolicy = (typeof INTENT_POLICIES)[number];
 
 export interface ApplyEventOptions {
   /** Skip the incremental per-event FTS sync. `ctxd rebuild` sets this and does one bulk FTS5 rebuild instead. */
@@ -920,7 +916,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // `payload.slug` is ignored on purpose: the stub's slug is always the id-derived placeholder, so
     // purge events from older nodes, and those already in a log, that still carry the title-derived
     // slug materialize the same neutral stub as new ones (LLD context hygiene v2 7.6.6, Spec 7.3).
-    const payload = e.payload as { fingerprint: string; scope_id: string; kind: string };
+    const payload = e.payload as { fingerprint: string | null; scope_id: string; kind: string };
     const before = db.prepare("SELECT rowid, title, body, tags, purged_at, updated_hlc FROM entries WHERE entry_id = ?").get(e.entryId) as
       | { rowid: number; title: string; body: string; tags: string; purged_at: string | null; updated_hlc: string }
       | undefined;
@@ -937,7 +933,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     // keeps its fingerprint (untouched by the rewrite below), but it does not become the entry's
     // `purge_fingerprint`, so reinsertion-blocking only covers whichever fingerprint's HLC won.
     const alreadyPurged = before?.purged_at != null;
-    if (alreadyPurged && isStaleByHlc(e.hlc, before.updated_hlc)) return;
+    // An equal HLC is this same purge, first applied without its payload, now with it (Spec 7.2, PA-8).
+    if (alreadyPurged && compareHlc(e.hlc, before.updated_hlc) < 0) return;
     // Flag rows, status lww siblings and content conflict siblings all derive from events this
     // purge strips; a rebuild clears them and cannot re-derive them (Spec 7.4.2, 7.4.3), so the
     // winning purge drops them on every path alike (#322, #340). Revert conflict siblings survive a
@@ -972,7 +969,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
          purged_at, purge_fingerprint, created_by, updated_by, created_hlc, updated_hlc
        ) VALUES (?, ?, ?, ?, '[purged]', '', '', '[]', ?, 1, 'archived', ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (entry_id) DO UPDATE SET
-         slug = excluded.slug, title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
+         kind = excluded.kind, slug = excluded.slug, title = '[purged]', summary = '', body = '', tags = '[]', origin = NULL,
          significance = NULL, skill_name = NULL, status_before = NULL, review_after = NULL,
          approved_by = NULL, approved_hlc = NULL, supersedes = NULL, confirmed_by_user = 0,
          content_rev = excluded.content_rev, content_version = excluded.content_version,
@@ -1034,6 +1031,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
 
   if (e.part === "meta" && e.op === "acl") {
     applyAclEvent(db, e);
+    refreshOverlapPolicies(db, e.hlc);
     return;
   }
 
@@ -1085,6 +1083,7 @@ type AclPayload =
   | { action: "scope_review_policy_set"; review_policy: unknown[] }
   | { action: "scope_intent_policy_set"; intent_policy: string }
   | { action: "pool_create"; name: string; description: string }
+  | { action: "pool_defaults_set"; defaults: Record<string, unknown> }
   | { action: "pool_grant"; scope_id: string; level: string }
   | { action: "pool_revoke"; scope_id: string }
   | { action: "pool_add_member"; principal: string }
@@ -1128,6 +1127,45 @@ function aclGuardPasses(db: Database.Database, target: string, hlc: string): boo
 function setIntentPolicy(db: Database.Database, scopeId: string, policy: string, hlc: string): void {
   if (!aclGuardPasses(db, `scope_intent_policy:${scopeId}`, hlc)) return;
   db.prepare("UPDATE scopes SET intent_policy = ? WHERE scope_id = ?").run(policy, scopeId);
+}
+
+/**
+ * An acl event that arrives after claims later than itself can change the policy those claims
+ * were made under, so their recorded overlaps are brought to it (`intentPolicyAt`), as if the
+ * event had arrived in order.
+ */
+function refreshOverlapPolicies(db: Database.Database, hlc: string): void {
+  const rows = db
+    .prepare(
+      `SELECT o.task_id, o.other_task_id, o.detected_hlc, o.policy, l.scope_id FROM claim_overlaps o
+       JOIN leases l ON l.task_id = o.task_id WHERE o.detected_hlc > ?`,
+    )
+    .all(hlc) as { task_id: string; other_task_id: string; detected_hlc: string; policy: string; scope_id: string }[];
+  const update = db.prepare("UPDATE claim_overlaps SET policy = ? WHERE task_id = ? AND other_task_id = ?");
+  for (const row of rows) {
+    const policy = intentPolicyAt(db, row.scope_id, row.detected_hlc);
+    if (policy !== row.policy) update.run(policy, row.task_id, row.other_task_id);
+  }
+}
+
+/**
+ * Merges a `pool_defaults_set` change into `pools.defaults` (PA-8). Each key has its own guard, so
+ * concurrent changes to different defaults both apply and the latest change to one default wins.
+ * `null` clears a default. A key or value this version does not know is ignored.
+ */
+function setPoolDefaults(db: Database.Database, poolId: string, change: unknown, hlc: string): void {
+  if (typeof change !== "object" || change === null) return;
+  const row = db.prepare("SELECT defaults FROM pools WHERE pool_id = ?").get(poolId) as { defaults: string } | undefined;
+  if (!row) return; // no pool yet: leave the guards unset, so its create can apply this change
+  const defaults: Record<string, unknown> = { ...parsePoolDefaults(row.defaults) };
+  for (const key of POOL_DEFAULT_KEYS) {
+    const value = (change as Record<string, unknown>)[key];
+    if (value !== null && !isPoolDefault(key, value)) continue;
+    if (!aclGuardPasses(db, `pool_default:${poolId}:${key}`, hlc)) continue;
+    if (value === null) delete defaults[key];
+    else defaults[key] = value;
+  }
+  db.prepare("UPDATE pools SET defaults = ? WHERE pool_id = ?").run(canonicalJson(defaults), poolId);
 }
 
 /** The closed states of `access_requests.state` (schema.ts): every decision but `open`. */
@@ -1189,6 +1227,20 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
         `INSERT INTO pools (pool_id, name, description, created_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (pool_id) DO UPDATE SET name = excluded.name, description = excluded.description`,
       ).run(e.entryId, p.name, p.description, createdAt);
+      // As for a scope's intent policy above: a change of defaults can arrive before its pool.
+      for (const change of db
+        .prepare(
+          `SELECT payload, hlc FROM events
+           WHERE entry_id = ? AND op = 'acl' AND json_extract(payload, '$.action') = 'pool_defaults_set'
+             AND json_type(payload, '$.purged') IS NOT 'true'
+           ORDER BY hlc, event_id`,
+        )
+        .all(e.entryId) as { payload: string; hlc: string }[]) {
+        setPoolDefaults(db, e.entryId, (JSON.parse(change.payload) as { defaults?: unknown }).defaults, change.hlc);
+      }
+      return;
+    case "pool_defaults_set":
+      setPoolDefaults(db, e.entryId, p.defaults, e.hlc);
       return;
     case "pool_grant":
       if (!aclGuardPasses(db, `pool_grant:${e.entryId}:${p.scope_id}`, e.hlc)) return;

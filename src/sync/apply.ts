@@ -362,19 +362,37 @@ export interface SyncApplyOptions {
    * before its own transaction commits. Omitted, each event refreshes its scope at once.
    */
   signalScopes?: Set<string>;
+  /**
+   * The event is a purge announced without its payload (Spec 7.2, PA-8). Its signature is checked
+   * without the payload and it is stored with `payload_stripped = 1`, until the full event arrives.
+   */
+  withheldPurge?: boolean;
+}
+
+/** Stores the full payload of a purge first applied from a notice, once the peer may send it (Spec 7.2, PA-8). */
+function completePurge(db: Database.Database, event: WireEvent, opts: SyncApplyOptions): ApplyResult {
+  const stored = toWireEvent(db.prepare("SELECT * FROM events WHERE event_id = ?").get(event.eventId) as EventRow);
+  for (const key of ["originNode", "originSeq", "hlc", "scopeId", "entryId", "op", "part", "rev", "clientId", "signature"] as const) {
+    if ((event[key] ?? null) !== stored[key]) throw new Error(`Purge event ${event.eventId} does not match its notice (${key})`);
+  }
+  verifyEventSignature(db, { ...event, schemaVersion: event.schemaVersion ?? 1 });
+  db.transaction(() => {
+    db.prepare("UPDATE events SET payload = ?, payload_stripped = 0 WHERE event_id = ?").run(JSON.stringify(event.payload), event.eventId);
+    materializeByDecision(db, event, "fast-forward", opts.signalScopes);
+  })();
+  return { outcome: "fast-forward" };
 }
 
 /** Apply one event idempotently (Spec 7.1's puller loop step 1; 7.3). */
 export function applyEvent(db: Database.Database, event: WireEvent, opts: SyncApplyOptions = {}): ApplyResult {
-  if (db.prepare("SELECT 1 FROM events WHERE event_id = ?").get(event.eventId)) {
-    return { outcome: "already-known" };
-  }
+  const known = db.prepare("SELECT op = 'purge' AND payload_stripped = 1 AS withheld FROM events WHERE event_id = ?").get(event.eventId) as { withheld: number } | undefined;
+  if (known) return known.withheld && !event.payloadStripped ? completePurge(db, event, opts) : { outcome: "already-known" };
   // A stored hlc bounds every later local write's clock (Spec 7.3), so a malformed one is refused
   // here, before storage; the pull records it in sync_rejections like any other refused event.
   if (!isCanonicalHlc(event.hlc)) throw new Error(`Invalid HLC on event ${String(event.eventId)}`);
   const decision = decide(db, event);
   const schemaVersion = event.schemaVersion ?? 1;
-  if (event.payloadStripped && event.signature != null && decision !== "purged") throw new Error(`Untrusted purge stripping on event ${event.eventId}`);
+  if (event.payloadStripped && event.signature != null && decision !== "purged" && !opts.withheldPurge) throw new Error(`Untrusted purge stripping on event ${event.eventId}`);
   verifyEventSignature(db, { ...event, schemaVersion }, event.payloadStripped !== true);
   // After the signature check, so only an authentic event is held for the clock (a forged one keeps its own reason).
   // An event for an entry already purged here is stored stripped instead: a held row could not keep
@@ -413,7 +431,7 @@ export function applyEvent(db: Database.Database, event: WireEvent, opts: SyncAp
       event.prevHash,
       event.signature,
       event.publicKey,
-      decision === "purged" ? 1 : 0,
+      decision === "purged" || opts.withheldPurge ? 1 : 0,
       new Date().toISOString(),
       materialized ? 1 : 0,
     );

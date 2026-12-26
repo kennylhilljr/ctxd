@@ -18,7 +18,7 @@ import { authoredPayloadJson } from "./event-author.js";
 import { applyEvent } from "./materialize.js";
 import { openFlagIds } from "./status-history.js";
 import { appendAclEvent } from "./acl.js";
-import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadScopeById } from "./snapshot.js";
+import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName, loadScopeById, poolReviewPolicies } from "./snapshot.js";
 import { syncSignalsForScope } from "../journal/sync.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { nextEventHlc } from "./hlc.js";
@@ -440,7 +440,7 @@ interface ReviewRule {
   action: "auto-accept";
 }
 
-/** Review-policy rules (SPEC v6 section 10.4): null means "no matching rule", fall back to defaults. */
+/** Review-policy rules (SPEC v6 section 10.4), which every pool containing the scope must also accept (PA-8): null means "no matching rule", fall back to defaults. */
 function reviewedStatus(db: Database.Database, scopeId: string, input: Input, clientName: string): Status | null {
   const row = db.prepare("SELECT review_policy FROM scopes WHERE scope_id = ?").get(scopeId) as { review_policy: string };
   // scopes.review_policy defaults to '{}' in the schema even though SPEC v6 10.4 describes it
@@ -448,14 +448,15 @@ function reviewedStatus(db: Database.Database, scopeId: string, input: Input, cl
   // rules yet" rather than crashing.
   const parsed = JSON.parse(row.review_policy) as unknown;
   const rules = Array.isArray(parsed) ? (parsed as ReviewRule[]) : [];
-  const matches = rules.some(
-    (r) =>
-      r.action === "auto-accept" &&
-      r.kind === input.kind &&
-      (r.client === undefined || r.client === clientName) &&
-      (r.confirmed_by_user !== true || input.confirmed_by_user === true),
-  );
-  return matches ? "active" : null;
+  const accepts = (list: readonly ReviewRule[]): boolean =>
+    list.some(
+      (r) =>
+        r.action === "auto-accept" &&
+        r.kind === input.kind &&
+        (r.client === undefined || r.client === clientName) &&
+        (r.confirmed_by_user !== true || input.confirmed_by_user === true),
+    );
+  return accepts(rules) && poolReviewPolicies(db, scopeId).every(accepts) ? "active" : null;
 }
 
 function resolveEntry(

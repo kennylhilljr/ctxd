@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { compareHlc } from "../core/hlc.js";
 import { intentOverlaps, type OverlapPair } from "./intent.js";
 
 /**
@@ -14,7 +15,10 @@ import { intentOverlaps, type OverlapPair } from "./intent.js";
 export interface LeaseOverlap {
   taskId: string;
   holder: string;
+  /** From the scanning task's side: `mine` is its pattern. */
   pairs: OverlapPair[];
+  /** The other lease's current claim_hlc. */
+  claimHlc: string;
 }
 
 export interface OverlapScan {
@@ -23,10 +27,13 @@ export interface OverlapScan {
   intentUnknown: string[];
 }
 
-export function scanOverlappingLeases(db: Database.Database, scopeId: string, taskId: string, paths: readonly string[] | undefined): OverlapScan {
+const swapSides = (p: OverlapPair): OverlapPair => ({ mine: p.theirs, theirs: p.mine });
+
+/** `claimHlc` is the scanning claim's own hlc, when it already has one (a replicated claim). */
+export function scanOverlappingLeases(db: Database.Database, scopeId: string, taskId: string, paths: readonly string[] | undefined, claimHlc?: string): OverlapScan {
   const otherActive = db
-    .prepare("SELECT task_id, holder, paths FROM leases WHERE scope_id = ? AND state = 'active' AND task_id != ? AND suspended_at IS NULL")
-    .all(scopeId, taskId) as { task_id: string; holder: string; paths: string | null }[];
+    .prepare("SELECT task_id, holder, paths, claim_hlc FROM leases WHERE scope_id = ? AND state = 'active' AND task_id != ? AND suspended_at IS NULL")
+    .all(scopeId, taskId) as { task_id: string; holder: string; paths: string | null; claim_hlc: string }[];
 
   const overlaps: LeaseOverlap[] = [];
   const intentUnknown: string[] = [];
@@ -36,8 +43,11 @@ export function scanOverlappingLeases(db: Database.Database, scopeId: string, ta
       intentUnknown.push(other.task_id);
       continue;
     }
-    const pairs = intentOverlaps(paths, otherPaths);
-    if (pairs.length > 0) overlaps.push({ taskId: other.task_id, holder: other.holder, pairs });
+    // Always compared from the later claim's side, so the pairs and their order do not depend on
+    // which claim this node applied first.
+    const otherIsLater = claimHlc !== undefined && compareHlc(other.claim_hlc, claimHlc) > 0;
+    const pairs = otherIsLater ? intentOverlaps(otherPaths, paths).map(swapSides) : intentOverlaps(paths, otherPaths);
+    if (pairs.length > 0) overlaps.push({ taskId: other.task_id, holder: other.holder, pairs, claimHlc: other.claim_hlc });
   }
   return { overlaps, intentUnknown };
 }
@@ -48,20 +58,25 @@ export function scanOverlappingLeases(db: Database.Database, scopeId: string, ta
  * (src/store/materialize.ts, origin "sync"), so `ctxd rebuild` -- which replays every event through
  * the replicated path regardless of where it first originated -- reproduces the same rows a live
  * local claim already wrote, instead of creating new ones a live system never had.
+ *
+ * An overlap starts with the later of its two claims, whichever this node applied first, so that
+ * claim's hlc is the row's `detected_hlc` and the time `policyAt` is asked about.
  */
-export function persistOverlaps(db: Database.Database, taskId: string, hlc: string, policy: string, overlaps: readonly LeaseOverlap[], origin: "claim" | "sync"): void {
+export function persistOverlaps(db: Database.Database, taskId: string, hlc: string, policyAt: (hlc: string) => string, overlaps: readonly LeaseOverlap[], origin: "claim" | "sync"): void {
   if (overlaps.length === 0) return;
   const upsert = db.prepare(
     `INSERT INTO claim_overlaps (task_id, other_task_id, detected_hlc, patterns, policy, origin) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (task_id, other_task_id) DO UPDATE SET detected_hlc = excluded.detected_hlc, patterns = excluded.patterns, policy = excluded.policy`,
   );
   for (const other of overlaps) {
+    const detectedHlc = compareHlc(other.claimHlc, hlc) > 0 ? other.claimHlc : hlc;
+    const policy = policyAt(detectedHlc);
     // `other.pairs` is {mine, theirs} from taskId's perspective (intentOverlaps(taskId's paths,
     // other's paths)): correct for the (taskId, other.taskId) row, backwards for the reverse row,
     // whose own "mine" must be other.taskId's own pattern.
     const fromTaskId = JSON.stringify(other.pairs);
-    const fromOther = JSON.stringify(other.pairs.map((p) => ({ mine: p.theirs, theirs: p.mine })));
-    upsert.run(taskId, other.taskId, hlc, fromTaskId, policy, origin);
-    upsert.run(other.taskId, taskId, hlc, fromOther, policy, origin);
+    const fromOther = JSON.stringify(other.pairs.map(swapSides));
+    upsert.run(taskId, other.taskId, detectedHlc, fromTaskId, policy, origin);
+    upsert.run(other.taskId, taskId, detectedHlc, fromOther, policy, origin);
   }
 }

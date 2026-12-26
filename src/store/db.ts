@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import Database from "better-sqlite3";
-import { SCHEMA_SQL, SCHEMA_VERSION, SEALED_ENTRY_LOOKUP_SQL } from "./schema.js";
+import { SCHEMA_SQL, SCHEMA_VERSION, SEALED_ENTRY_LOOKUP_SQL, SYNC_CATCH_UP_SQL } from "./schema.js";
 import { replayEventLog } from "./rebuild.js";
 import { loadVecExtension, VEC0_TABLE_SQL } from "../embed/vec.js";
 
@@ -210,6 +210,14 @@ export function migrateSchema(db: Database.Database): void {
     db.transaction(() => {
       db.exec(SEALED_ENTRY_LOOKUP_SQL);
       db.pragma("user_version = 31");
+    })();
+  }
+  const syncCatchUpVersion = db.pragma("user_version", { simple: true }) as number;
+  if (syncCatchUpVersion === 31 && SCHEMA_VERSION >= 32) {
+    // #378: starts empty. No pool could set a replication default before this version.
+    db.transaction(() => {
+      db.exec(SYNC_CATCH_UP_SQL);
+      db.pragma("user_version = 32");
     })();
   }
   const sequenceVersion = db.pragma("user_version", { simple: true }) as number;
