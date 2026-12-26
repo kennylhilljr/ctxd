@@ -4,6 +4,10 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 ## Unreleased
 
+### The CLI loads each command only when it runs ([#392](https://github.com/kennylhilljr/ctxd/issues/392))
+
+`ctxd` no longer imports every command up front, so hooks and `ctxd statusline` start without loading the server. It also keeps Node's compile cache in `~/.cache/ctxd/compile-cache`, which saves a few milliseconds per run; `NODE_DISABLE_COMPILE_CACHE=1` turns it off. New timing tests check the NFR-3, HK-6 and status line limits against a store of about 2,000 entries. Known gap: `ctxd statusline` does not yet meet its 50 ms limit, and its timing check is marked as an expected failure.
+
 ### Briefs announce interrupted work, drift, lost claims and superseded decisions ([#385](https://github.com/kennylhilljr/ctxd/issues/385))
 
 The brief's notices now say when the previous session's work was left unfinished, going by its claim or by uncommitted files in its last checkpoint (SessionStart only), when a recent release changed files outside its declared paths, when your claim was lost to an earlier one or taken over (shown to you only), and when a decision your claimed task implements was superseded. Each notice is one line and each kind is capped, at one in a `micro` brief (overlaps now included) and three otherwise, and all notices together use at most 60% of the brief's budget. Entries a notice names by title count as briefed and reach the sources-used card. Interrupted-work, drift and lost-claim notices stop after 7 days if nothing resolves them sooner. Notices now come in the order of LLD briefs-search 11.1.
