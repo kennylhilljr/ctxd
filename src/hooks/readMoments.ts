@@ -191,7 +191,7 @@ export function fitSessionStartBrief(
 
 /**
  * R1 to R4: a brief sized by SessionStart variant, fitted to the configured character budget by dropping low-priority sections (BS-AC-5).
- * `briefedOut` receives the ids of the entries in the sections actually delivered, for the sources-used card (HK-20).
+ * `briefedOut` receives the ids of the entries in the sections and notices actually delivered, for the sources-used card (HK-20).
  */
 export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): HookResult {
   if (!ctx.scope) return ctx.scopeNotice ? { text: ctx.scopeNotice } : undefined;
@@ -211,7 +211,8 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
       }
       scope = meName;
     }
-    const { notices, sections, truncated, noticesTruncated } = assembleBriefParts(rc, { scope, size });
+    const session = { ref: ctx.sessionRef, source: sessionStartVariant(ctx), previousSeenHlc: ctx.lastReadHlc, dataDir: ctx.dataDir };
+    const { notices, noticeItems, sections, truncated, noticesTruncated } = assembleBriefParts(rc, { scope, size, session });
     let changes: ReturnType<typeof changesSection> = { cut: false };
     try {
       if (ctx.lastReadHlc) changes = changesSection(rc, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
@@ -221,8 +222,10 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
     const all = changes.section ? [...sections, changes.section].sort((a, b) => a.priority - b.priority) : sections;
     const { text, kept } = fitSessionStartBrief([...lead, ...notices], all, maxChars);
     recordBriefMetric(ctx, scope, text, truncated || noticesTruncated || changes.cut || text !== composeBriefText([...lead, ...notices], all));
-    recordBriefed(ctx.db, kept);
-    for (const section of kept) briefedOut?.push(...section.entryIds);
+    // A very small cap can cut the notices too; one that is not there whole was not delivered.
+    const delivered = [...noticeItems.filter((n) => text.includes(n.text)), ...kept];
+    recordBriefed(ctx.db, delivered);
+    for (const { entryIds } of delivered) briefedOut?.push(...entryIds);
     return { text };
   } catch {
     return { text: UNAVAILABLE_NOTICE };
@@ -247,7 +250,7 @@ export async function sessionStartBriefWithSources(ctx: HookContext): Promise<Ho
 export function subagentStartBrief(ctx: HookContext): HookResult {
   if (!ctx.scope) return undefined;
   try {
-    const { result, truncated } = fitBrief(requestContextOf(ctx), { scope: ctx.scope, size: "micro" });
+    const { result, truncated } = fitBrief(requestContextOf(ctx), { scope: ctx.scope, size: "micro" }, false);
     recordBriefMetric(ctx, ctx.scope, result.brief, truncated);
     return result.brief ? { text: result.brief } : undefined;
   } catch {
