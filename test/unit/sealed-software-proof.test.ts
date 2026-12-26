@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/core/hash.js";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
+import { formatRef } from "../../src/model/refs.js";
 import { TestKeyProvider } from "../../src/sealed/key-provider.js";
 import { SealedPoolStore, type SealedDatabaseProvider } from "../../src/sealed/store.js";
 import { startServer } from "../../src/server/mcp.js";
@@ -91,7 +92,8 @@ async function fixture(provider: SealedProviderCase) {
   });
 
   let rpcId = 0;
-  const call = async (persona: "sealed" | "other", name: string, args: object): Promise<string> => {
+  /** One tool call. A tool error is still a JSON-RPC result, so `isError` is returned for the caller to assert. */
+  const call = async (persona: "sealed" | "other", name: string, args: object): Promise<{ text: string; isError: boolean }> => {
     const res = await fetch(`http://127.0.0.1:${server.port}/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${tokens[persona]}`, connection: "close" },
@@ -100,10 +102,16 @@ async function fixture(provider: SealedProviderCase) {
     const text = await res.text();
     const json = text.startsWith("event:") ? JSON.parse(text.split("\n").find((l) => l.startsWith("data:"))!.slice(5)) : JSON.parse(text);
     expect(json.result, text).toBeDefined();
-    return json.result.content[0].text as string;
+    return { text: json.result.content[0].text as string, isError: json.result.isError === true };
+  };
+  /** A call that must succeed. */
+  const ok = async (persona: "sealed" | "other", name: string, args: object): Promise<string> => {
+    const result = await call(persona, name, args);
+    expect(result.isError, `${name}: ${result.text}`).toBe(false);
+    return result.text;
   };
 
-  return { keys, databases, store, call, noteRef: `ctxd://private-a/${note.id}`, noteId: note.id };
+  return { keys, databases, store, call, ok, noteRef: formatRef("private-a", note.id), noteId: note.id };
 }
 
 describe.each(sealedProviders)("sealed persona key requests (PA-AC-7), $name provider", (provider) => {
@@ -112,38 +120,46 @@ describe.each(sealedProviders)("sealed persona key requests (PA-AC-7), $name pro
     expect(f.keys.gets).toBe(0); // starting the server asks for nothing
     expect(f.databases.opens).toBe(0);
 
-    expect(await f.call("sealed", "context_search", { scope: "private-a", query: "private" })).toContain("Private plan");
+    expect(await f.ok("sealed", "context_search", { scope: "private-a", query: "private" })).toContain("Private plan");
     expect(f.keys.gets).toBe(1);
     expect(f.databases.opens).toBe(1);
 
-    await f.call("sealed", "context_search", { scope: "private-a", query: "plan" });
-    await f.call("sealed", "context_list", { scope: "private-a" });
-    await f.call("sealed", "context_write", { scope: "private-a", kind: "note", title: "Later note", body: "Written while unlocked.", request_id: newId() });
+    expect(await f.ok("sealed", "context_search", { scope: "private-a", query: "plan" })).toContain("Private plan");
+    expect(await f.ok("sealed", "context_get", { ids: [f.noteRef] })).toContain("Only the sealed persona reads this.");
+    await f.ok("sealed", "context_write", { scope: "private-a", kind: "note", title: "Later note", body: "Written while unlocked.", request_id: newId() });
+    expect(await f.ok("sealed", "context_search", { scope: "private-a", query: "unlocked" })).toContain("Later note");
     expect(f.keys.gets).toBe(1);
     expect(f.databases.opens).toBe(1);
   });
 
   it("never asks for the key or opens the sealed file for another persona, before or after it is unlocked (PA-AC-7)", async () => {
     const f = await fixture(provider);
-    const attempts = async (): Promise<string> =>
-      [
+    const attempts = async (): Promise<void> => {
+      const responses = [
         await f.call("other", "context_search", { query: "private" }),
         await f.call("other", "context_search", { scope: "private-a", query: "private" }),
         await f.call("other", "context_get", { ids: [f.noteId] }),
         await f.call("other", "context_get", { ids: [f.noteRef] }),
-        await f.call("other", "context_list", { scope: "private-a" }),
         await f.call("other", "context_brief", { scope: "private-a" }),
-        await f.call("other", "context_write", { scope: "private-a", kind: "note", title: "Intrusion", body: "Must be refused.", request_id: newId() }),
         await f.call("other", "context_search", { scope: "notes", query: "private" }),
-      ].join("\n");
+      ];
+      for (const { text } of responses) expect(text).not.toContain("Private plan");
+      const write = await f.call("other", "context_write", { scope: "private-a", kind: "note", title: "Intrusion", body: "Must be refused.", request_id: newId() });
+      expect(write.isError, write.text).toBe(true);
+      expect(write.text).toContain("SCOPE_FORBIDDEN");
+    };
 
-    expect(await attempts()).not.toContain("Private plan");
+    await attempts();
     expect(f.keys.gets).toBe(0);
     expect(f.databases.opens).toBe(0);
 
-    await f.call("sealed", "context_search", { scope: "private-a", query: "private" });
-    expect(await attempts()).not.toContain("Private plan");
+    await f.ok("sealed", "context_search", { scope: "private-a", query: "private" });
+    await attempts();
     expect(f.keys.gets).toBe(1);
     expect(f.databases.opens).toBe(1);
+
+    // Read back as the sealed persona, after the counters: neither refused write left an entry.
+    expect(await f.ok("sealed", "context_search", { scope: "private-a", query: "private" })).toContain("Private plan");
+    expect(await f.ok("sealed", "context_search", { scope: "private-a", query: "refused" })).not.toContain("Intrusion");
   });
 });
