@@ -656,6 +656,16 @@ describe("briefs and search", () => {
     expect(snippet.length).toBeLessThan(400);
   });
 
+  it("BS-4, NFR-3: search builds a snippet only for the results it returns, not for every match", async () => {
+    const f = setup();
+    for (let i = 0; i < 30; i++) f.write({ title: `Note ${i}`, body: `The otter upload number ${i}.` });
+    const prepare = vi.spyOn(f.db, "prepare");
+    const results = await search(f, { scope: "sample-app", query: "otter", limit: 3 });
+    expect(results).toHaveLength(3);
+    for (const r of results) expect(r.snippet).toContain("otter");
+    expect(prepare.mock.calls.filter(([sql]) => sql.includes("snippet(entries_fts"))).toHaveLength(3);
+  });
+
   it("BS-8: every entry has a summary line, the agent's or the body's first sentence, and search and lists use it", async () => {
     const f = setup();
     const derived = f.write({ kind: "status", title: "Derived", body: "The heron build is green. Much more detail follows." });

@@ -284,7 +284,7 @@ function claimTaskInTransaction(
     }
   }
 
-  const myPaths = input.paths !== undefined ? normalizePathsOrThrow(cleanPaths(db, ctx.clientId, scope.id, "paths", input.paths)) :existing?.paths ? (JSON.parse(existing.paths) as string[]) : undefined;
+  const myPaths = input.paths !== undefined ? normalizePathsOrThrow(cleanPaths(db, ctx.clientId, scope.id, "paths", input.paths)) : existing?.paths ? (JSON.parse(existing.paths) as string[]) : undefined;
 
   // Suspended leases (SPEC 7.6.2 step 4) no longer block other agents: overlap detection ignores them.
   const scan = scanOverlappingLeases(db, scope.id, task.id, myPaths);
