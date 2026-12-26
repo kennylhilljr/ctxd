@@ -34,6 +34,7 @@ import { estimateTokens } from "../core/tokens.js";
 import { nowIso } from "../core/time.js";
 import { formatRef } from "../model/refs.js";
 import { accessLevel, atLeast, poolsOf } from "../access/level.js";
+import { recordAccessDenied } from "../store/rejections.js";
 import type { RequestContext } from "../server/context.js";
 import type { Vendor } from "../core/kinds.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
@@ -63,17 +64,24 @@ function requestContextOf(ctx: HookContext): RequestContext {
   };
 }
 
+/** HK-21: the notice for an agent that is in pools, none of which makes this project readable to the session (PRD-pools-access-v4 section 6). */
+const OUT_OF_POOL_NOTICE = "This project's context is not available to this agent.";
+
 /**
- * True when the client is in no pool and cannot read the existing scope `scopeName` (PA-AC-9).
- * An unknown scope returns false, so it keeps the unavailable fallback; a client in no pool that
- * holds a temporary grant on the scope can read it and keeps its normal brief.
+ * The notice to lead with when the client cannot read the existing scope `scopeName`: unassigned
+ * for a client in no pool (PA-AC-9), otherwise out of pool (HK-21, recorded as a denied brief for
+ * PA-AC-1). Null when it can read it, a temporary grant included, or the scope is unknown, which
+ * keeps the unavailable fallback.
  */
-function unassignedWithoutAccess(ctx: HookContext, rc: RequestContext, scopeName: string): boolean {
+function noAccessNotice(ctx: HookContext, rc: RequestContext, scopeName: string): string | null {
   const found = loadScopeInfos(ctx.db).find(({ row }) => row.name === scopeName);
-  if (!found) return false;
+  if (!found) return null;
   const client = clientInfoOf(rc);
   const snapshot = loadAccessSnapshot(ctx.db);
-  return poolsOf(client, snapshot).length === 0 && !atLeast(accessLevel(client, found.info, snapshot, Date.now(), rc.assumedPools), "read");
+  if (atLeast(accessLevel(client, found.info, snapshot, Date.now(), rc.assumedPools), "read")) return null;
+  if (poolsOf(client, snapshot).length === 0) return unassignedNotice(ctx.clientName);
+  recordAccessDenied(ctx.db, ctx.clientId, found.row.scope_id, "context_brief");
+  return OUT_OF_POOL_NOTICE;
 }
 
 /** The changes section's own cap, so a long absence cannot crowd out the rest of the micro brief. */
@@ -201,8 +209,11 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
     const rc = requestContextOf(ctx);
     let scope = ctx.scope;
     let lead: string[] = [];
-    if (unassignedWithoutAccess(ctx, rc, ctx.scope)) {
-      lead = [unassignedNotice(ctx.clientName)];
+    let briefContext = rc;
+    const noAccess = noAccessNotice(ctx, rc, ctx.scope);
+    if (noAccess !== null) {
+      lead = [noAccess];
+      briefContext = { ...rc, assumedPools: [] }; // global _me only: no pool profile
       const meName = loadScopeInfos(ctx.db).find(({ info }) => info.kind === "me")?.row.name;
       if (!meName) {
         const { text } = fitSessionStartBrief(lead, [], maxChars);
@@ -212,10 +223,10 @@ export function sessionStartBrief(ctx: HookContext, briefedOut?: string[]): Hook
       scope = meName;
     }
     const session = { ref: ctx.sessionRef, source: sessionStartVariant(ctx), previousSeenHlc: ctx.lastReadHlc, dataDir: ctx.dataDir };
-    const { notices, noticeItems, sections, truncated, noticesTruncated } = assembleBriefParts(rc, { scope, size, session });
+    const { notices, noticeItems, sections, truncated, noticesTruncated } = assembleBriefParts(briefContext, { scope, size, session });
     let changes: ReturnType<typeof changesSection> = { cut: false };
     try {
-      if (ctx.lastReadHlc) changes = changesSection(rc, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
+      if (ctx.lastReadHlc) changes = changesSection(briefContext, scope, ctx.lastReadHlc, Math.min(CHANGES_MAX_CHARS, maxChars));
     } catch {
       // the normal brief is still worth injecting
     }

@@ -16,7 +16,8 @@ import { writeEntry, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { nextEventHlc } from "./hlc.js";
-import { recordAccessDenied } from "./rejections.js";
+import { recordAccessDenied, recordRejection } from "./rejections.js";
+import { filterCapture, sanitizeAgentText } from "../security/redact.js";
 
 /**
  * context_claim (SPEC v6 section 7.5): claims are events in the task entry's history; `leases`
@@ -137,6 +138,41 @@ function toLeaseOut(db: Database.Database, scope: { name: string }, row: LeaseRo
 
 function overlapOut(db: Database.Database, scope: { name: string }, o: LeaseOverlap): OverlapOut {
   return { task_id: o.taskId, ref: formatRef(scope.name, o.taskId), holder: loadClientName(db, o.holder), patterns: o.pairs };
+}
+
+/** TS-1, TS-2: claim paths are stored text, so they are sanitized and refused if they hold a secret. */
+function cleanPaths(db: Database.Database, clientId: string, scopeId: string, field: "paths" | "changed_files", paths: string[]): string[] {
+  const detectors = new Set<string>();
+  const clean = paths.map((path) => {
+    const r = sanitizeAgentText(path);
+    // A control character stays, so that the path normalizer still refuses the pattern (CL-2).
+    if (r.ok) return /[\u0000-\u001F\u007F]/.test(path) ? path : r.text;
+    r.detectors.forEach((d) => detectors.add(d));
+    return path;
+  });
+  if (detectors.size > 0) {
+    recordRejection(db, { clientId, scopeId, tool: "context_claim", code: "REDACTED_SECRET", detail: `detectors: ${[...detectors].join(",")}` });
+    throw new CtxdError("REDACTED_SECRET", "Content matched a secret detector", { detectors: [...detectors] }, field);
+  }
+  return clean;
+}
+
+/**
+ * TS-1, TS-2: changed files derived from commit pointers and checkpoints are mechanical captures, so
+ * a secret is redacted in place and an invalid path is dropped: neither may fail a release, which
+ * SessionEnd also makes on its own.
+ */
+function cleanDerivedPaths(paths: readonly string[]): string[] {
+  const clean = new Set<string>();
+  for (const path of paths) {
+    try {
+      normalizeChangedPath(path); // before cleaning too, which would strip a control character
+      clean.add(normalizeChangedPath(filterCapture(path, [])));
+    } catch {
+      // not a repository-relative path; skip it
+    }
+  }
+  return [...clean];
 }
 
 function normalizePathsOrThrow(paths: string[] | undefined): string[] | undefined {
@@ -266,7 +302,7 @@ function claimTaskInTransaction(
     }
   }
 
-  const myPaths = input.paths !== undefined ? normalizePathsOrThrow(input.paths) : existing?.paths ? (JSON.parse(existing.paths) as string[]) : undefined;
+  const myPaths = input.paths !== undefined ? normalizePathsOrThrow(cleanPaths(db, ctx.clientId, scope.id, "paths", input.paths)) : existing?.paths ? (JSON.parse(existing.paths) as string[]) : undefined;
 
   // Suspended leases (SPEC 7.6.2 step 4) no longer block other agents: overlap detection ignores them.
   const scan = scanOverlappingLeases(db, scope.id, task.id, myPaths);
@@ -574,16 +610,7 @@ function checkpointChangedFiles(db: Database.Database, dataDir: string, lease: L
     if (!checkpoint || checkpoint.head === null || Date.parse(checkpoint.at) < claimedAtMs) continue;
     if (!latest || Date.parse(checkpoint.at) > Date.parse(latest.at)) latest = checkpoint;
   }
-  if (!latest) return undefined;
-  const files: string[] = [];
-  for (const file of latest.changedFiles) {
-    try {
-      files.push(normalizeChangedPath(file));
-    } catch {
-      // not a repository-relative path; skip it
-    }
-  }
-  return files;
+  return latest && cleanDerivedPaths(latest.changedFiles);
 }
 
 function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; name: string }, client: ClientInfo): unknown {
@@ -600,8 +627,9 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
 
   let changedFiles: string[] | null = null;
   if (input.changed_files !== undefined) {
+    const cleaned = cleanPaths(db, ctx.clientId, scope.id, "changed_files", input.changed_files);
     try {
-      changedFiles = [...new Set(input.changed_files.map(normalizeChangedPath))];
+      changedFiles = [...new Set(cleaned.map(normalizeChangedPath))];
     } catch (err) {
       throw new CtxdError("VALIDATION", (err as IntentError).message, {}, "changed_files");
     }
@@ -609,7 +637,7 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
     // "Derived from git" (SPEC 7.5.4): the union of files in commit pointers the PostToolUse hook
     // recorded for the holder in this scope since the claim (src/hooks/writeMoments.ts's W4), plus
     // the working-tree changes in the holder session's latest checkpoint since the claim.
-    const commitFiles = commitPointerChangedFiles(db, lease);
+    const commitFiles = cleanDerivedPaths(commitPointerChangedFiles(db, lease));
     const treeFiles = ctx.dataDir !== undefined ? checkpointChangedFiles(db, ctx.dataDir, lease, input.session) : undefined;
     changedFiles = commitFiles.length > 0 || treeFiles !== undefined ? [...new Set([...commitFiles, ...(treeFiles ?? [])])] : null;
   }

@@ -11,6 +11,7 @@ import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { purgedSlug } from "../fsview/paths.js";
 import { nextEventHlc } from "./hlc.js";
+import { redactSecrets, sanitize } from "../security/redact.js";
 
 /**
  * `ctxd purge <ref> --reason <text>` (SPEC v7 section 7.6.6): human only, confirmed. Erases
@@ -86,7 +87,8 @@ export function purgeEntry(ctx: WriteContext, ref: string, reason: string): Purg
   // to {"purged": true} -- has enough to reconstruct the stub row (materialize.ts's purge
   // handler does an UPSERT keyed on these). The slug is the id-derived placeholder: the live slug
   // comes from the title, so carrying it would replicate purged words (#204).
-  const payload = { fingerprint, reason, scope_id: row.scope_id, kind: row.kind, slug: purgedSlug(row.entry_id) };
+  // TS-1: the reason is stored text, and may quote the very secret being purged, so it is redacted.
+  const payload = { fingerprint, reason: redactSecrets(sanitize(reason)), scope_id: row.scope_id, kind: row.kind, slug: purgedSlug(row.entry_id) };
 
   db.transaction(() => {
     db.prepare(

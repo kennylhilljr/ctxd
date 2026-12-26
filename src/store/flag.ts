@@ -14,6 +14,8 @@ import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { nextEventHlc } from "./hlc.js";
+import { recordRejection } from "./rejections.js";
+import { sanitizeAgentText } from "../security/redact.js";
 
 /**
  * context_flag (SPEC v6 section 7.6.1): any client with at least `read` access to the entry's
@@ -54,6 +56,13 @@ export function flagEntry(ctx: WriteContext, input: FlagInput): FlagResult {
     throw new CtxdError("SCOPE_FORBIDDEN", `No access to scope: ${scope.name}`);
   }
 
+  // TS-1, TS-2: the reason is stored text, so it goes through the same pipeline as entry fields.
+  const reason = sanitizeAgentText(input.reason);
+  if (!reason.ok) {
+    recordRejection(db, { clientId: ctx.clientId, scopeId: scope.id, entryId: row.entry_id, tool: "context_flag", code: "REDACTED_SECRET", detail: `detectors: ${reason.detectors.join(",")}` });
+    throw new CtxdError("REDACTED_SECRET", "Content matched a secret detector", { detectors: reason.detectors }, "reason");
+  }
+
   const hash = requestHash({ ref: input.ref, problem: input.problem, reason: input.reason });
   if (input.request_id) {
     const existing = db
@@ -76,7 +85,7 @@ export function flagEntry(ctx: WriteContext, input: FlagInput): FlagResult {
   // be a well-formed rev string, since a later flag/status event builds the next one from it.
   const currentStatusRev = (db.prepare("SELECT status_rev FROM entries WHERE entry_id = ?").get(row.entry_id) as { status_rev: string }).status_rev;
   const rev = makeRev(revVersion(currentStatusRev) + 1, eventId);
-  const payload = { flag_id: flagId, problem: input.problem, reason: input.reason };
+  const payload = { flag_id: flagId, problem: input.problem, reason: reason.text };
 
   db.transaction(() => {
     db.prepare(

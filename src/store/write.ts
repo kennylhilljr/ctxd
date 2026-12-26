@@ -266,7 +266,7 @@ function performDirectWrite(
       : bodySan !== undefined
         ? sanitizeField(deriveSummary(bodySan), failures)
         : undefined;
-  const links = (input.links ?? []).map((l) => ({ ...l, note: l.note !== undefined ? sanitizeField(l.note, failures) : undefined }));
+  const links = (input.links ?? []).map((l) => ({ ...l, ref: sanitizeField(l.ref, failures), note: l.note !== undefined ? sanitizeField(l.note, failures) : undefined }));
   if (failures.size > 0) {
     reject(db, ctx.clientId, scope.id, input.id, new CtxdError("REDACTED_SECRET", "Content matched a secret detector", { detectors: [...failures] }));
   }
