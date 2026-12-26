@@ -16,7 +16,8 @@ import { writeEntry, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
 import { nextEventHlc } from "./hlc.js";
-import { recordAccessDenied } from "./rejections.js";
+import { recordAccessDenied, recordRejection } from "./rejections.js";
+import { sanitizeAgentText } from "../security/redact.js";
 
 /**
  * context_claim (SPEC v6 section 7.5): claims are events in the task entry's history; `leases`
@@ -137,6 +138,23 @@ function toLeaseOut(db: Database.Database, scope: { name: string }, row: LeaseRo
 
 function overlapOut(db: Database.Database, scope: { name: string }, o: LeaseOverlap): OverlapOut {
   return { task_id: o.taskId, ref: formatRef(scope.name, o.taskId), holder: loadClientName(db, o.holder), patterns: o.pairs };
+}
+
+/** TS-1, TS-2: claim paths are stored text, so they are sanitized and refused if they hold a secret. */
+function cleanPaths(db: Database.Database, clientId: string, scopeId: string, field: "paths" | "changed_files", paths: string[]): string[] {
+  const detectors = new Set<string>();
+  const clean = paths.map((path) => {
+    const r = sanitizeAgentText(path);
+    // A control character stays, so that the path normalizer still refuses the pattern (CL-2).
+    if (r.ok) return /[\u0000-\u001F\u007F]/.test(path) ? path : r.text;
+    r.detectors.forEach((d) => detectors.add(d));
+    return path;
+  });
+  if (detectors.size > 0) {
+    recordRejection(db, { clientId, scopeId, tool: "context_claim", code: "REDACTED_SECRET", detail: `detectors: ${[...detectors].join(",")}` });
+    throw new CtxdError("REDACTED_SECRET", "Content matched a secret detector", { detectors: [...detectors] }, field);
+  }
+  return clean;
 }
 
 function normalizePathsOrThrow(paths: string[] | undefined): string[] | undefined {
@@ -266,7 +284,7 @@ function claimTaskInTransaction(
     }
   }
 
-  const myPaths = input.paths !== undefined ? normalizePathsOrThrow(input.paths) : existing?.paths ? (JSON.parse(existing.paths) as string[]) : undefined;
+  const myPaths = input.paths !== undefined ? normalizePathsOrThrow(cleanPaths(db, ctx.clientId, scope.id, "paths", input.paths)) :existing?.paths ? (JSON.parse(existing.paths) as string[]) : undefined;
 
   // Suspended leases (SPEC 7.6.2 step 4) no longer block other agents: overlap detection ignores them.
   const scan = scanOverlappingLeases(db, scope.id, task.id, myPaths);
@@ -600,8 +618,9 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
 
   let changedFiles: string[] | null = null;
   if (input.changed_files !== undefined) {
+    const cleaned = cleanPaths(db, ctx.clientId, scope.id, "changed_files", input.changed_files);
     try {
-      changedFiles = [...new Set(input.changed_files.map(normalizeChangedPath))];
+      changedFiles = [...new Set(cleaned.map(normalizeChangedPath))];
     } catch (err) {
       throw new CtxdError("VALIDATION", (err as IntentError).message, {}, "changed_files");
     }
