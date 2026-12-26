@@ -48,6 +48,8 @@ export interface WriteContext {
    * tool surface stays unchanged (PRD NFR-4). Recorded at create only; an update never changes it.
    */
   origin?: EntryOrigin;
+  /** Every new entry from a non-human client arrives `proposed`, whatever its access level (`ctxd import`, FS-8). */
+  forceProposed?: boolean;
   /**
    * The node's data directory, so claim release can read the holder session's latest hook
    * checkpoint file (SPEC 7.5.4). Undefined skips that half of the derivation: callers predating
@@ -178,7 +180,7 @@ export function writeEntry(ctx: WriteContext, input: Input): WriteResult {
     return performHeldWrite(ctx, client, scope, input, hash);
   }
 
-  return performDirectWrite(ctx, client, scope, input, decision.kind === "propose", hash);
+  return performDirectWrite(ctx, client, scope, input, decision.kind === "propose" || ctx.forceProposed === true, hash);
 }
 
 /** Reconstruct the response for a retried request_id without writing anything again. */
