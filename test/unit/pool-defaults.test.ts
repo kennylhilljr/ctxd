@@ -886,6 +886,34 @@ describe("replication defaults that change over time (PA-8)", () => {
     w.close(target, ...w.all);
   });
 
+  it.each(sealedProviders)("PA-8: an unencrypted notice for a pool sealed here is kept in the sealed file and tried again on a pull from any peer ($name provider)", async (provider) => {
+    const w = await purgedEntry(provider);
+    const target = (await w.receiver()) as Sealed;
+    const pending = () => target.db.prepare("SELECT pool_id FROM sealed_notice_retries").all();
+    const body = () => onContent(target, (db) => db.prepare("SELECT body FROM entries").get());
+    const noticeCount = (db: Database.Database) => (db.prepare("SELECT COUNT(*) AS n FROM purge_notices").get() as { n: number }).n;
+    await pullContent(target, w.stale);
+    expect(pending()).toEqual([]);
+
+    // A relay that does not know the pool is sealed passes the notice on as it got it.
+    const { notice } = onContent(w.relay, (db) => db.prepare("SELECT notice FROM purge_notices").get()) as { notice: string };
+    const outcome = await pullFromPeer(
+      target.db, target.nodeId, { peerId: w.stale.nodeId, name: w.stale.nodeId, url: "http://127.0.0.1:1", outgoingToken: "t" },
+      (async () => new Response(JSON.stringify({ events: [], through: {}, more: false, purge_notices: [JSON.parse(notice)] }))) as typeof fetch, target.keys, target.store,
+    );
+    expect(outcome).toMatchObject({ pulled: 0, rejected: 1 }); // no key for the origin yet
+    expect(noticeCount(target.db)).toBe(0); // never in the unencrypted database
+    expect(onContent(target, noticeCount)).toBe(1);
+    expect(pending()).toEqual([{ pool_id: POOL_ID }]);
+    expect(body()).toEqual({ body: "secret two" });
+
+    w.trust(target);
+    expect((await pullContent(target, w.empty)).rejected).toBe(0);
+    expect(body()).toEqual({ body: "" });
+    expect(pending()).toEqual([]);
+    w.close(target, ...w.all);
+  });
+
   it.each(
     sealedProviders.flatMap((provider) =>
       (["the notice is stored", "the entry arrives after its notice", "a refused entry is retried after its notice"] as const).map((when) => ({ name: provider.name, provider, when })),

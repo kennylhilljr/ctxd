@@ -410,7 +410,7 @@ export async function pullFromPeer(
     return healed;
   };
   /** Run one batch of main-database work in a transaction, refreshing each scope it collected once before the commit (#270). */
-  const inBatch = (work: (signalScopes: Set<string>) => void, items: readonly unknown[] = []): void => {
+  const inBatch = (work: (signalScopes: Set<string>) => void, items: readonly unknown[] = [], poolIds: readonly string[] = []): void => {
     const batch = db.transaction((pools: readonly string[]): boolean => {
       if (!pools.every((poolId) => isMarkedForNotices(db, poolId))) return false;
       const signalScopes = new Set<string>();
@@ -418,7 +418,7 @@ export async function pullFromPeer(
       for (const scopeId of signalScopes) syncSignalsForScope(db, scopeId);
       return true;
     });
-    const pools = sealedStore ? sealedPoolsToMark(db, peer.name, items) : [];
+    const pools = sealedStore ? [...new Set([...sealedPoolsToMark(db, peer.name, items), ...poolIds])] : [];
     if (pools.length === 0) {
       batch(pools);
       return;
@@ -467,6 +467,7 @@ export async function pullFromPeer(
       const body = (await res.json()) as PullResponse;
 
       let stale = false;
+      let unmarked: PurgeNotice[] = [];
       inBatch((signalScopes) => {
         adoptSigningCutoff(body.signing, signalScopes);
         // Another pull from this peer (a notify, `ctxd sync`) may have moved the cursor since this
@@ -483,7 +484,19 @@ export async function pullFromPeer(
         tally.pulled += erased.applied;
         tally.rejected += erased.refused;
         if (erased.applied > 0) purgedMain = true;
+        unmarked = erased.unmarked;
       }, [body.events, body.purge_notices].flatMap((items) => (Array.isArray(items) ? items : [])));
+      // Which sealed pool an unencrypted notice belongs to can change with the page's own grants, so
+      // it is known only now, and that pool is marked before a batch of its own writes the file.
+      if (unmarked.length > 0) {
+        const poolIds = unmarked.map((n) => sealedPoolOf(db, n.scopeId)).filter((id): id is string => id !== null);
+        inBatch((signalScopes) => {
+          const erased = takePurgeNotices(db, peer.name, binding, unmarked, signalScopes, sealedKeys, sealedStore, true);
+          tally.pulled += erased.applied;
+          tally.rejected += erased.refused;
+          if (erased.applied > 0) purgedMain = true;
+        }, [], poolIds);
+      }
       if (!stale) lastThrough = body.through;
       more = stale || body.more;
     }
@@ -806,6 +819,10 @@ function eraseIfNoticed(db: Database.Database, target: Database.Database, entryI
  * shows only next to its entry, so one for an entry this node lacks is kept and passed on unchecked.
  * A notice gets no exception for an event id that is already stored: it would be a new event in the
  * database it is for.
+ *
+ * A peer that does not know the pool is sealed sends its notices unencrypted. Those for a pool that
+ * is not marked are not stored but returned as `unmarked`: the caller marks the pool and passes
+ * them again with `onlyThese`, which leaves every other pool alone.
  */
 function takePurgeNotices(
   db: Database.Database,
@@ -815,10 +832,11 @@ function takePurgeNotices(
   signalScopes: Set<string>,
   sealedKeys?: SealedKeyProvider,
   sealedStore?: SealedPoolStore,
-): { applied: number; refused: number } {
-  const tally = { applied: 0, refused: 0 };
+  onlyThese = false,
+): { applied: number; refused: number; unmarked: PurgeNotice[] } {
+  const tally = { applied: 0, refused: 0, unmarked: [] as PurgeNotice[] };
   const retries = db.prepare("SELECT pool_id FROM sealed_notice_retries ORDER BY pool_id").all() as { pool_id: string }[];
-  const byPool = new Map<string | null, PurgeNotice[]>([[null, []], ...retries.map((r): [string, PurgeNotice[]] => [r.pool_id, []])]);
+  const byPool = new Map<string | null, PurgeNotice[]>(onlyThese ? [] : [[null, []], ...retries.map((r): [string, PurgeNotice[]] => [r.pool_id, []])]);
   for (const item of (Array.isArray(value) ? value : []) as IncomingItem[]) {
     let notice: PurgeNotice | undefined;
     try {
@@ -832,6 +850,10 @@ function takePurgeNotices(
     if (!notice) continue;
     const poolId = sealedPoolOf(db, notice.scopeId);
     if (isSealedItem(item) && item.pool_id !== poolId) continue; // not this pool's scope, or its grant has not arrived yet
+    if (poolId !== null && sealedStore && !isMarkedForNotices(db, poolId)) {
+      tally.unmarked.push(notice);
+      continue;
+    }
     byPool.set(poolId, [...(byPool.get(poolId) ?? []), notice]);
   }
   const refusedItems = (db.prepare("SELECT DISTINCT entry_id FROM sync_rejections WHERE entry_id IS NOT NULL AND raw IS NOT NULL").all() as { entry_id: string }[]).map((r) => r.entry_id);
