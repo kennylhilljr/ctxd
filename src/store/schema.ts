@@ -64,8 +64,43 @@
  * Bumped to 31 (#273): `sealed_entry_lookup` maps each sealed entry ID (and each active sealed
  * skill's name hash) to its pool, so a denied get by bare ID or skill name is audited without
  * opening the sealed file (PA-AC-1, PA-AC-7, Spec 10.6).
+ * Bumped to 32 (#378): `sync_withheld` records, per peer, scope and origin, the first event a pool's
+ * replication default withheld from this node, so it can be fetched once the default is lifted
+ * (PA-8, Spec 7.2). `late_events` lists the events that reached this node below a cursor it had
+ * already passed, so a peer that pulls from it gets them too, and `sync_late` is how far this node
+ * has read each peer's list. `purge_notices` keeps purges announced to this node without their
+ * payload, so they reach nodes that pull from it even if it never had the entry. A sealed pool's own file
+ * keeps those of its scopes; `sealed_notice_retries` names the pools that may have one to try
+ * again, so the others need not be opened.
  */
-export const SCHEMA_VERSION = 31;
+export const SCHEMA_VERSION = 32;
+
+/** Local only, never replicated. A `sync_withheld` row goes once the peer has sent everything from `from_seq` on. */
+export const SYNC_CATCH_UP_SQL = `CREATE TABLE IF NOT EXISTS sync_withheld (
+  peer_node    TEXT NOT NULL,      -- peers.name, the same key sync_state uses
+  scope_id     TEXT NOT NULL,
+  origin_node  TEXT NOT NULL,
+  from_seq     INTEGER NOT NULL,
+  PRIMARY KEY (peer_node, scope_id, origin_node)
+);
+CREATE TABLE IF NOT EXISTS late_events (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- arrival order here; never reused
+  event_id     TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS sync_late (
+  peer_node    TEXT PRIMARY KEY,
+  through_id   INTEGER NOT NULL    -- the peer's own late_events.id
+);
+CREATE TABLE IF NOT EXISTS purge_notices (
+  notice       TEXT PRIMARY KEY,   -- JSON: the purge event without its payload, its entry id as SHA-256
+  event_id     TEXT NOT NULL,      -- the row goes once this event is stored in full
+  scope_id     TEXT NOT NULL,
+  entry_hash   TEXT NOT NULL       -- SHA-256 of the entry id
+);
+CREATE INDEX IF NOT EXISTS purge_notices_entry ON purge_notices(entry_hash);
+CREATE TABLE IF NOT EXISTS sealed_notice_retries (
+  pool_id      TEXT PRIMARY KEY    -- its file may have a purge notice that failed its check, to try again on the next pull
+);`;
 
 /**
  * Local, derived, never replicated (Spec 10.6, #273): entry ID to sealed pool, entry state, and the
@@ -532,6 +567,8 @@ CREATE TABLE sync_state (
   through_seq  INTEGER NOT NULL,
   PRIMARY KEY (peer_node, origin_node)
 );
+
+${SYNC_CATCH_UP_SQL}
 
 CREATE TABLE peer_watermarks (          -- the served-side mirror of sync_state (W3): how far we've served each peer, per origin
   peer_id      TEXT NOT NULL,

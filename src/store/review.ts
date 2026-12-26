@@ -27,7 +27,7 @@ import { authoredPayloadJson } from "./event-author.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { appendAclEvent } from "./acl.js";
 import { applyEvent } from "./materialize.js";
-import { loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
+import { effectiveIntentPolicy, loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
 import type { WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { listAccessRequests, type AccessRequestView } from "./hold.js";
@@ -348,16 +348,17 @@ function nameClashes(db: Database.Database): NameClash[] {
   });
 }
 
-/** Releases under a strict-intent-policy scope whose drift is non-empty (SPEC 7.5.4). */
+/** Releases under a scope whose effective intent policy is strict (PA-8) and whose drift is non-empty (SPEC 7.5.4). */
 function driftNotices(db: Database.Database): DriftNotice[] {
   const rows = db
     .prepare(
       `SELECT l.task_id, l.scope_id, l.holder, l.drift FROM leases l
        JOIN scopes s ON s.scope_id = l.scope_id
-       WHERE l.state = 'released' AND l.drift IS NOT NULL AND l.drift != '[]' AND s.intent_policy = 'strict'`,
+       WHERE l.state = 'released' AND l.drift IS NOT NULL AND l.drift != '[]'`,
     )
     .all() as { task_id: string; scope_id: string; holder: string; drift: string }[];
-  return rows.map((r) => ({ ref: entryRef(db, r.scope_id, r.task_id), holder: loadClientName(db, r.holder), drift: JSON.parse(r.drift) as string[] }));
+  const strict = new Set([...new Set(rows.map((r) => r.scope_id))].filter((id) => effectiveIntentPolicy(db, id) === "strict"));
+  return rows.filter((r) => strict.has(r.scope_id)).map((r) => ({ ref: entryRef(db, r.scope_id, r.task_id), holder: loadClientName(db, r.holder), drift: JSON.parse(r.drift) as string[] }));
 }
 
 function takeovers(db: Database.Database): Takeover[] {

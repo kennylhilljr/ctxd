@@ -11,7 +11,7 @@ import { persistOverlaps, scanOverlappingLeases, type LeaseOverlap, type Overlap
 import { syncFreshness } from "../sync/freshness.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { applyEvent } from "./materialize.js";
-import { loadAccessSnapshot, loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
+import { effectiveIntentPolicy, loadAccessSnapshot, loadClient, loadClientName, loadScopeByName } from "./snapshot.js";
 import { writeEntry, type WriteContext } from "./write.js";
 import { signStoredEvent } from "../security/event-signatures.js";
 import { allocateOriginSeq } from "./origin-seq.js";
@@ -270,7 +270,7 @@ function claimTaskInTransaction(
 
   // Suspended leases (SPEC 7.6.2 step 4) no longer block other agents: overlap detection ignores them.
   const scan = scanOverlappingLeases(db, scope.id, task.id, myPaths);
-  const policy = intentPolicy(db, scope.id);
+  const policy = effectiveIntentPolicy(db, scope.id);
   if (policy === "strict" && scan.overlaps.length > 0 && !(client.vendor === "human" && input.take_over)) {
     throw new CtxdError("CLAIM_OVERLAP", "This claim overlaps an existing one", { overlaps: scan.overlaps.map((o) => overlapOut(db, scope, o)) });
   }
@@ -325,7 +325,7 @@ function claimTaskInTransaction(
   // src/store/materialize.ts's recordClaimOverlaps): so `ctxd rebuild`, which replays every
   // event through the replicated path regardless of where it first originated, reproduces
   // these same rows instead of creating ones this live claim never wrote.
-  persistOverlaps(db, task.id, hlc, policy, scan.overlaps, "claim");
+  persistOverlaps(db, task.id, hlc, () => policy, scan.overlaps, "claim");
 
   const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id) as LeaseRow;
   return claimResult(db, scope, lease, scan);
@@ -455,14 +455,10 @@ function renewClaim(ctx: WriteContext, sessionRef: string, taskId: string): bool
   return true;
 }
 
-function intentPolicy(db: Database.Database, scopeId: string): string {
-  return (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scopeId) as { intent_policy: string }).intent_policy;
-}
-
-/** What a claim returns. Under `warn`, an overlap tells the agent to tell the user first (SPEC 7.5.3). */
+/** What a claim returns. Under an effective policy of `warn` (PA-8), an overlap tells the agent to tell the user first (SPEC 7.5.3). */
 function claimResult(db: Database.Database, scope: { id: string; name: string }, lease: LeaseRow, scan: OverlapScan): unknown {
   const overlaps = scan.overlaps.map((o) => overlapOut(db, scope, o));
-  const warn = overlaps.length > 0 && intentPolicy(db, scope.id) === "warn";
+  const warn = overlaps.length > 0 && effectiveIntentPolicy(db, scope.id) === "warn";
   return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: scan.intentUnknown, ...(warn ? { instruction: "Tell the user before proceeding" } : {}) };
 }
 

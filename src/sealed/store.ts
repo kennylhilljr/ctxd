@@ -125,6 +125,7 @@ function transferContent(source: Database.Database, target: Database.Database, s
     for (const row of indexed) insertFts.run(row.rowid, row.title, row.body, (JSON.parse(row.tags) as string[]).join(" "));
   })();
   copyRows(source, target, "events", `scope_id IN (${marks})`, scopes);
+  copyRows(source, target, "purge_notices", `scope_id IN (${marks})`, scopes);
   const entryIds = (source.prepare(`SELECT entry_id FROM entries WHERE scope_id IN (${marks})`).all(...scopes) as { entry_id: string }[]).map((row) => row.entry_id);
   if (entryIds.length) {
     const entryMarks = entryIds.map(() => "?").join(",");
@@ -229,6 +230,7 @@ function eraseContent(db: Database.Database, scopes: string[]): void {
       }
     }
     db.prepare(`DELETE FROM events WHERE scope_id IN (${marks})`).run(...scopes);
+    db.prepare(`DELETE FROM purge_notices WHERE scope_id IN (${marks})`).run(...scopes);
     db.prepare(`DELETE FROM entries WHERE scope_id IN (${marks})`).run(...scopes);
   })();
 }
@@ -270,6 +272,8 @@ export class SealedPoolStore {
     copyAccessMetadata(this.main, sealed);
     // Before the erase: if indexing fails, the content is still in the main database and nothing is lost (#273).
     refreshSealedLookup(this.main, poolId, sealed);
+    // A moved notice may still have failed its check here: the next pull tries it in the sealed file.
+    if (sealed.prepare("SELECT 1 FROM purge_notices LIMIT 1").get()) this.main.prepare("INSERT OR IGNORE INTO sealed_notice_retries (pool_id) VALUES (?)").run(poolId);
     eraseContent(this.main, scopes);
     sealed.close();
     void nodeId;
