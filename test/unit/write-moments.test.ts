@@ -461,3 +461,38 @@ describe("MJ-AC-2: hook journal entries carry a summary the day view can print (
     expect(n.n).toBe(2);
   });
 });
+
+describe("NFR-3, HK-6: the Stop and PreCompact handlers start few git processes", () => {
+  /** Runs `fn` with a `git` first on PATH that logs each call and then runs the real one. */
+  async function gitCalls(fn: () => Promise<unknown>): Promise<string[]> {
+    const bin = mkdtempSync(join(tmpdir(), "ctxd-write-moments-bin-"));
+    const log = join(bin, "calls.log");
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    try {
+      await fn();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    return readFileSync(log, "utf8").trim().split("\n");
+  }
+
+  it("reads HEAD once, with the branch, and still records both", async () => {
+    const f = setup();
+    const repo = initGitRepo();
+    execFileSync("git", ["checkout", "-q", "-b", "work"], { cwd: repo });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+    const checkpoint = () => JSON.parse(readFileSync(join(f.dataDir, "sessions", "claude-code-s1.checkpoint.json"), "utf8")) as { head: string | null; branch: string | null };
+
+    const stop = await gitCalls(() => stopHandler(baseCtx(f, { scope: "notes", input: { cwd: repo } })));
+    expect(stop.filter((c) => c.startsWith("rev-parse"))).toHaveLength(1);
+    expect(stop).toHaveLength(3); // and the two status forms: the checkpoint's files and the fingerprint
+    expect(checkpoint()).toMatchObject({ head, branch: "work" });
+
+    execFileSync("git", ["checkout", "-q", "--detach"], { cwd: repo });
+    const compact = await gitCalls(() => preCompactHandler(baseCtx(f, { event: "pre-compact", input: { cwd: repo } })));
+    expect(compact).toHaveLength(2);
+    expect(checkpoint()).toMatchObject({ head, branch: null }); // detached
+  });
+});
