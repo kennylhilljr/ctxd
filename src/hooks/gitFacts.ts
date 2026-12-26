@@ -27,8 +27,13 @@ export function gitHead(cwd: string): string | null {
   return git(cwd, ["rev-parse", "HEAD"]);
 }
 
+export interface GitHeadAndBranch {
+  head: string | null;
+  branch: string | null;
+}
+
 /** HEAD and the branch from one git process, since each process costs a hook several ms (NFR-3, HK-6). */
-export function gitHeadAndBranch(cwd: string): { head: string | null; branch: string | null } {
+export function gitHeadAndBranch(cwd: string): GitHeadAndBranch {
   const [head, branch] = git(cwd, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"])?.split("\n") ?? [];
   return { head: head ?? null, branch: branch === undefined || branch === "HEAD" ? null : branch }; // "HEAD" itself means detached
 }

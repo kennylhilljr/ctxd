@@ -124,7 +124,7 @@ function captured(text: string | null, filters: CaptureFilters, budget: CaptureB
 async function writeCheckpoint(ctx: HookContext, cwd: string): Promise<string | null> {
   const filters = captureFiltersOf(ctx);
   const budget = newCaptureBudget();
-  const git = gitHeadAndBranch(cwd);
+  const git = ctx.git ?? gitHeadAndBranch(cwd);
   const branch = captured(git.branch, filters, budget);
   const changedFiles = gitChangedFiles(cwd);
   const storedFiles = changedFiles && capturedAll(changedFiles, filters, budget);

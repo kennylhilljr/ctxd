@@ -49,7 +49,7 @@ export function run(argv: string[]): number {
       const human = resolveHumanWriteContext(db); human.flags = flags;
       appendAclEvent(human, importId, { action: "client_grant", scope_id: scope.id, level: "propose", expires_at: new Date(Date.now() + IMPORT_GRANT_MS).toISOString(), granted_by: human.clientId });
     }
-    const result = importMarkdown({ db, clock: new HlcClock(node.node_id), nodeId: node.node_id, clientId: importId, flags }, dir, values.scope, values["dry-run"] ?? false, values.yes ?? false);
+    const result = importMarkdown({ db, clock: new HlcClock(node.node_id), nodeId: node.node_id, clientId: importId, flags, forceProposed: true }, dir, values.scope, values["dry-run"] ?? false, values.yes ?? false);
     for (const warning of result.warnings) console.log(`  warning ${warning}`);
     if (result.confirmationRequired) {
       // Only reachable when files changed after the preflight above; the grant may already be written.
