@@ -59,6 +59,8 @@ export interface BriefInput {
     /** Where the hooks keep session checkpoints; without it only the database is consulted. */
     dataDir?: string;
   };
+  /** For a brief that leaves this machine: whether the claim notices may name anything in this scope, even by ref (MI-7). */
+  mayName?: (scopeName: string) => boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -656,7 +658,8 @@ function buildClaimNotices(
   const readable = new Set(
     scopes.filter(({ info }) => atLeast(accessLevel(client, info, snapshot, now, ctx.assumedPools), "read")).map(({ row }) => row.scope_id),
   );
-  const claimScopes = workingIds.filter((id) => readable.has(id));
+  const mayName = (scopeId: string): boolean => !input.mayName || input.mayName(scopeNames.get(scopeId) ?? scopeId);
+  const claimScopes = workingIds.filter((id) => readable.has(id) && mayName(id));
   const marks = claimScopes.map(() => "?").join(",");
   const since = now - NOTICE_WINDOW_MS;
   const oneLine = (text: string, max = NOTICE_TITLE_CHARS): string => shortener.clip(text.replace(/\s+/g, " ").trim(), max);
@@ -746,11 +749,14 @@ function buildClaimNotices(
   const replaced = links.flatMap((link) => {
     const targetId = parseRef(link.target)?.id;
     const target = targetId ? (entryOf.get(targetId) as Named | undefined) : undefined;
-    return targetId && target?.status === "superseded" ? [{ taskId: link.task_id, targetId }] : [];
+    return targetId && target?.status === "superseded" && mayName(target.scope_id) ? [{ taskId: link.task_id, targetId }] : [];
   });
   const superseded = group(replaced, "Superseded decisions", (r, ids) => {
     const next = resolveSupersededBy(ctx, r.targetId);
-    const by = next === null ? "" : ` by ${typeof next === "string" ? label(parseRef(next)!.id, ids, true) : next.ref}`;
+    const nextId = next === null ? undefined : parseRef(typeof next === "string" ? next : next.ref)?.id;
+    const nextEntry = nextId ? (entryOf.get(nextId) as Named | undefined) : undefined;
+    const unnamed = next === null || (input.mayName !== undefined && !(nextEntry && mayName(nextEntry.scope_id)));
+    const by = unnamed ? "" : ` by ${typeof next === "string" ? label(parseRef(next)!.id, ids, true) : next.ref}`;
     return `Your claimed task ${label(r.taskId, ids)} implements ${label(r.targetId, ids)}, which was superseded${by}.`;
   });
   return { interrupted, lost, drift, superseded };
