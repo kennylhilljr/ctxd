@@ -36,10 +36,13 @@ import type Database from "better-sqlite3";
 import { decodeHlc, HlcClock } from "../core/hlc.js";
 import { newId } from "../core/ids.js";
 import { isFlagOn } from "../config/flags.js";
-import { handleClaim } from "../store/claim.js";
+import { loadConfig } from "../config/config.js";
+import { filterCapture, truncateCapture, type CaptureFilter } from "../security/redact.js";
+import { handleClaim, renewClaimsByActivity } from "../store/claim.js";
 import { hookAssumedPools, isPersonaIssued } from "../access/persona.js";
 import { writeEntry, type WriteContext } from "../store/write.js";
 import type { HookContext, HookResult } from "../cli/hook.js";
+import { runInterruptible } from "./deadline.js";
 import { readStateFile, writeStateFileLocked } from "./stateFile.js";
 import { isSafeSessionRef, sessionStatePath, type Checkpoint } from "./checkpoint.js";
 import { evaluateStop, initialSessionState, resolveNudgeConfig, stateForScope, type SessionState, type StopObservation } from "./nudge.js";
@@ -70,13 +73,67 @@ function lastAssistantMessageOf(ctx: HookContext): string | null {
   return typeof field === "string" ? field : null;
 }
 
+/** The owner's capture filters, or null when the config is invalid: then no captured text is stored (TS-15). */
+export type CaptureFilters = readonly CaptureFilter[] | null;
+
+/** Filters from the config file at `configPath`. Only a file that is not there means no filters; one that cannot be read or parsed gives null. */
+export function loadCaptureFilters(configPath: string | undefined): CaptureFilters {
+  if (!configPath) return [];
+  try {
+    return loadConfig(configPath).capture_filters ?? [];
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
+}
+
+export function captureFiltersOf(ctx: HookContext): CaptureFilters {
+  // No parsed config is either no config file or an invalid one; reading it again tells which.
+  return ctx.config ? (ctx.config.capture_filters ?? []) : loadCaptureFilters(ctx.configPath);
+}
+
+/** Filtering time left for one hook call, worker run or sweep, shared so many captures cannot add up. */
+export interface CaptureBudget {
+  ms: number;
+  /** Epoch ms after which nothing more is filtered, for a caller with a deadline of its own. */
+  until: number;
+}
+
+const CAPTURE_BUDGET_MS = 200;
+
+export function newCaptureBudget(until = Infinity): CaptureBudget {
+  return { ms: CAPTURE_BUDGET_MS, until };
+}
+
+/**
+ * Captured texts as they may be stored: redacted and filtered. Null when they must not be stored,
+ * because the config is invalid or an owner pattern failed or ran out of time.
+ */
+function capturedAll(texts: readonly string[], filters: CaptureFilters, budget: CaptureBudget): string[] | null {
+  if (filters === null) return null;
+  const startedAt = performance.now();
+  const out = runInterruptible(Math.min(budget.ms, budget.until - Date.now()), () => texts.map((text) => filterCapture(text, filters)));
+  budget.ms -= performance.now() - startedAt;
+  return out ?? null;
+}
+
+function captured(text: string | null, filters: CaptureFilters, budget: CaptureBudget): string | null {
+  return text === null ? null : (capturedAll([text], filters, budget)?.[0] ?? null);
+}
+
 async function writeCheckpoint(ctx: HookContext, cwd: string): Promise<void> {
+  const filters = captureFiltersOf(ctx);
+  const budget = newCaptureBudget();
+  const branch = captured(gitBranch(cwd), filters, budget);
+  const changedFiles = gitChangedFiles(cwd);
+  const storedFiles = changedFiles && capturedAll(changedFiles, filters, budget);
+  // Last: the longest text, so a slow pattern costs the excerpt and not the facts above.
+  const excerpt = captured(lastAssistantMessageOf(ctx), filters, budget);
   const checkpoint: Checkpoint = {
     at: new Date().toISOString(),
-    branch: gitBranch(cwd),
+    branch,
     head: gitHead(cwd),
-    changedFiles: gitChangedFiles(cwd),
-    lastAssistantMessageExcerpt: lastAssistantMessageOf(ctx)?.slice(0, 500) ?? null,
+    changedFiles: storedFiles,
+    lastAssistantMessageExcerpt: excerpt === null ? null : truncateCapture(excerpt, 500),
   };
   await writeStateFileLocked(sessionFilePath(ctx, ".checkpoint.json"), checkpoint);
 }
@@ -156,6 +213,10 @@ export interface SessionEndParams {
   flags?: Map<string, boolean>;
   /** The session's pools when known (a ticket written by the hook); otherwise resolved from `scope` alone. */
   assumedPools?: readonly string[];
+  /** Omitted means none configured; null means the config is invalid. */
+  captureFilters?: CaptureFilters;
+  /** Shared by a sweep across its sessions; omitted means a fresh one. */
+  captureBudget?: CaptureBudget;
 }
 
 function buildWriteContext(params: SessionEndParams): WriteContext {
@@ -182,11 +243,14 @@ function latestHandoffSummaryFor(db: Database.Database, scopeId: string, clientI
  * rather than running inline in the hook. Never blocks; errors are swallowed (SPEC 9.1, 9.2).
  */
 export function performSessionEnd(params: SessionEndParams): void {
-  const branch = gitBranch(params.cwd);
+  const filters = params.captureFilters === undefined ? [] : params.captureFilters;
+  const budget = params.captureBudget ?? newCaptureBudget();
+  const branch = captured(gitBranch(params.cwd), filters, budget);
   const head = gitHead(params.cwd);
   const changedFiles = gitChangedFiles(params.cwd);
   const durationMinutes = params.startedAtMs !== null ? Math.round((Date.now() - params.startedAtMs) / 60_000) : null;
-  const handoffSummary = latestHandoffSummaryFor(params.db, params.scopeId, params.clientId);
+  // The handoff itself is the agent's and stays as written; this mechanical copy of its summary is filtered.
+  const handoffSummary = captured(latestHandoffSummaryFor(params.db, params.scopeId, params.clientId), filters, budget);
 
   const bodyLines = [
     `Client: ${params.clientName}`,
@@ -216,10 +280,6 @@ export function performSessionEnd(params: SessionEndParams): void {
   if (isFlagOn(params.flags, "claims.mechanical_release")) {
     releaseCommittedLeases(params, head, changedFiles !== null && changedFiles.length === 0);
   }
-}
-
-function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
 /** One-line SessionEnd summary for the journal day view (MJ-AC-2), e.g. `Session ended: claude-code, 42 min, 3 changed files`. */
@@ -254,6 +314,8 @@ export interface SessionEndTicket {
   createdAt: string;
   /** The session's pools as the hook resolved them; absent in tickets written before issue 286. */
   assumedPools?: string[];
+  /** The config was invalid when the hook ran: captured text stays out, whatever the config says later (TS-15). */
+  suppressCapture?: true;
 }
 
 /**
@@ -272,7 +334,14 @@ export function ticketPools(db: Database.Database, clientId: string, pools: unkn
  * `ctxd worker` (src/cli/worker.ts) and the crash sweep's own leftover-ticket pass
  * (src/hooks/crashSweep.ts), neither of which has a `HookContext` to read ids from directly.
  */
-export function applySessionEndTicket(db: Database.Database, nodeId: string, ticket: SessionEndTicket, flags?: Map<string, boolean>): void {
+export function applySessionEndTicket(
+  db: Database.Database,
+  nodeId: string,
+  ticket: SessionEndTicket,
+  flags?: Map<string, boolean>,
+  captureFilters?: CaptureFilters,
+  captureBudget?: CaptureBudget,
+): void {
   const client = db.prepare("SELECT client_id FROM clients WHERE name = ?").get(ticket.clientName) as { client_id: string } | undefined;
   if (!client) return; // the client was revoked or removed since the ticket was written: no one to attribute the work to
   const scopeRow = db.prepare("SELECT scope_id FROM scopes WHERE name = ?").get(ticket.scope) as { scope_id: string } | undefined;
@@ -289,6 +358,8 @@ export function applySessionEndTicket(db: Database.Database, nodeId: string, tic
     startedAtMs: sessionStartedAtMsFor(db, ticket.sessionRef),
     flags,
     assumedPools: ticketPools(db, client.client_id, ticket.assumedPools),
+    captureFilters: ticket.suppressCapture ? null : captureFilters,
+    captureBudget,
   });
   recordRecovery(db, "session-end", ticket.sessionRef, client.client_id); // the release above may have left no claim (HK-13)
 }
@@ -326,11 +397,26 @@ export async function sessionEndHandler(ctx: HookContext, spawnFn: typeof spawnW
     cwd: cwdOf(ctx),
     createdAt: new Date(createdAtMs).toISOString(),
     assumedPools: hookAssumedPools(ctx),
+    ...(captureFiltersOf(ctx) === null ? { suppressCapture: true as const } : {}),
   };
   const path = sessionEndTicketPath(ctx.dataDir, ctx.sessionRef, createdAtMs);
   await writeStateFileLocked(path, ticket);
   spawnFn(path, ctx.dataDir, ctx.configPath ?? "");
   return undefined;
+}
+
+/**
+ * CL-8, LLD Claims v3 7.5.3: a tool call in the session that holds a live claim keeps it alive.
+ * Stops when `hasTime` says the hook's budget is used up. Never throws: a failed renewal leaves the
+ * claim as it was.
+ */
+export function renewClaimActivity(ctx: HookContext, hasTime: () => boolean): void {
+  if (!isFlagOn(ctx.flags, "claims.activity_renewal")) return;
+  try {
+    renewClaimsByActivity(writeCtxOf(ctx), ctx.sessionRef, hasTime);
+  } catch {
+    // Best effort (SPEC 9.1): the next tool call tries again.
+  }
 }
 
 const GIT_COMMIT_COMMAND = /^\s*git\s+(?:-C\s+\S+\s+)?commit\b/;
@@ -358,17 +444,20 @@ export function postToolUseHandler(ctx: HookContext): HookResult {
   const cwd = cwdOf(ctx);
   const commit = latestCommit(cwd);
   if (!commit || alreadyJournaled(ctx, commit.sha)) return undefined;
-
-  const changedFiles = latestCommitFiles(cwd);
+  const filters = captureFiltersOf(ctx);
+  const budget = newCaptureBudget();
+  const subject = captured(commit.subject, filters, budget);
+  if (subject === null) return undefined; // it could not be filtered, and the entry is nothing without it
+  const files = captured(latestCommitFiles(cwd).join("\n"), filters, budget);
   try {
     writeEntry(writeCtxOf(ctx), {
       scope: ctx.scope,
       kind: "journal",
-      title: commit.subject,
+      title: subject,
       // MJ-AC-2: the day view shows the commit subject, not its first changed file. An empty subject
       // (--allow-empty-message) falls back to the derived summary; summaries are at most 200 characters.
-      summary: commit.subject ? clip(commit.subject, 200) : undefined,
-      body: changedFiles.length ? changedFiles.join("\n") : "(no file list)",
+      summary: subject ? truncateCapture(subject, 200, "…") : undefined,
+      body: files === null ? "(file list not captured)" : files || "(no file list)",
       significance: "routine",
       tags: ["auto"],
       links: [{ type: "points_to", ref: `commit:${commit.sha}` }],

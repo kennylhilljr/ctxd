@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
+import { compileCapturePattern } from "../security/redact.js";
 
 /** Node configuration (SPEC section 3). */
 
@@ -24,6 +25,23 @@ const nudgeScope = z
   .partial();
 
 const listen = z.string().regex(/^(\[[^\]]+\]|[^:]+):\d+$/, "host:port");
+
+/** `[[capture_filters]]` (TS-15): the owner's rules for mechanical captures, applied in order. */
+const captureFilters = z
+  .array(z.strictObject({ pattern: z.string().min(1), replace: z.string() }))
+  .superRefine((filters, ctx) => {
+    filters.forEach((filter, i) => {
+      try {
+        compileCapturePattern(filter.pattern);
+      } catch {
+        // By position only: the engine's message repeats the pattern, which may name what it hides.
+        ctx.addIssue({ code: "custom", path: [i, "pattern"], message: `capture_filters entry ${i + 1}: pattern is not a valid regular expression` });
+      }
+    });
+  })
+  // Optional, not defaulted: a command that rewrites the config would otherwise write
+  // `capture_filters = []`, and a `[[capture_filters]]` table added later would not parse.
+  .optional();
 
 export const configSchema = z.object({
   node: z.object({
@@ -62,6 +80,7 @@ export const configSchema = z.object({
       completion_markers: ["done", "implemented", "merged", "complete"],
     }),
   scope_map: z.record(z.string(), z.string()).default({}),
+  capture_filters: captureFilters,
   backup: z
     .object({
       age_recipient: z.string().default(""),

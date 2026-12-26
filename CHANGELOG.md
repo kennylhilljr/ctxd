@@ -8,6 +8,18 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 The brief's notices now say when the previous session's work was left unfinished, going by its claim or by uncommitted files in its last checkpoint (SessionStart only), when a recent release changed files outside its declared paths, when your claim was lost to an earlier one or taken over (shown to you only), and when a decision your claimed task implements was superseded. Each notice is one line and each kind is capped, at one in a `micro` brief (overlaps now included) and three otherwise, and all notices together use at most 60% of the brief's budget. Entries a notice names by title count as briefed and reach the sources-used card. Interrupted-work, drift and lost-claim notices stop after 7 days if nothing resolves them sooner. Notices now come in the order of LLD briefs-search 11.1.
 
+### Owner-defined capture filters ([#386](https://github.com/kennylhilljr/ctxd/issues/386))
+
+`[[capture_filters]]` entries (`pattern`, `replace`) in the config file now run, in order, on the text hooks capture mechanically: commit subjects and file lists, checkpoint text and session journal entries. They run after the built-in redaction and before truncation, and redaction runs again afterwards. Text an agent writes is not filtered. A leading `(?i)`, `(?m)` or `(?s)` sets that flag. A pattern that does not compile makes the config invalid and is named by its position; while the config is invalid or unreadable, hooks store no captured text. Filtering has a time limit, and text a slow pattern does not finish in time is left out rather than stored unfiltered.
+
+Requirement: TS-15; design: [LLD: Write path](docs/lld/LLD-write-path-v1.md) 6.1 step 4b and [LLD: Configuration v4](docs/lld/LLD-configuration-v4.md).
+
+### Session activity renews the holder's claim ([#383](https://github.com/kennylhilljr/ctxd/issues/383))
+
+A tool call in the session that holds a live claim now extends it once less than half the TTL is left (PostToolUse, installed for Bash). Paths, `base_head`, TTL and the since-claim baseline stay, and a renewal never beats a release or take-over made elsewhere. The new `claims.activity_renewal` flag, on by default, switches it off. A peer on an earlier version ignores the extension and records a `lost` sibling on the task.
+
+Requirement: CL-8; [Feature flags PRD v6](docs/prd/components/PRD-feature-flags-v6.md); design: [LLD: Claims v3](docs/lld/LLD-claims-v3.md) 7.5.3 and 7.5.7.
+
 ### Feature: `ctxd grep` searches within a folder
 
 `ctxd grep <pattern> [<path>]` prints each match under a `ctxd://` folder (every scope without a path) with its path, title and a snippet, using the same search as `context_search`. It is full-text only and read only. The pattern is taken literally as words, a bad path or unknown scope exits 1, and no match exits 0.
