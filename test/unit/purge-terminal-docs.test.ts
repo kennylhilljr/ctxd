@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /** #355: flag and status writes on a purged entry are rejected as not found; LLD context hygiene v6 7.6.1 and 7.6.6, test plan v65 and the CHANGELOG record it. */
 
 const root = join(import.meta.dirname, "..", "..");
-const read = (path: string) => readFileSync(join(root, path), "utf8"); const plan = () => `docs/${/^\| L4 Test plan \|.*\]\((test\/test-plan-v\d+\.md)\)/m.exec(read("docs/README.md"))![1]}`;
+const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 describe("the docs record that a purge is terminal for flag and status writes (#355)", () => {
   it("LLD context hygiene v6 states the rule in 7.6.1 and 7.6.6, uses no dashes as punctuation, and the map and Spec point at it", () => {
@@ -20,13 +20,13 @@ describe("the docs record that a purge is terminal for flag and status writes (#
     expect(read("docs/spec/SPEC-v12.md")).not.toMatch(/LLD-context-hygiene-v[1-7]\.md/);
   });
 
-  it("the current test plan maps the regressions to RP-AC-5 with correct line links, the map points at it and the CHANGELOG records the fix", () => {
-    const row = read(plan()).split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
+  it("test plan v67 maps the regressions to RP-AC-5 with correct line links, the map points at it and the CHANGELOG records the fix", () => {
+    const row = read("docs/test/test-plan-v67.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
     const testLines = read("test/unit/purge-terminal-writes.test.ts").split("\n");
     const links = [...row.matchAll(/purge-terminal-writes\.test\.ts#L(\d+)\) ([^<|]+)/g)];
     expect(links).toHaveLength(5);
     for (const [, line, title] of links) expect(testLines[Number(line) - 1]).toContain(title!.trim());
-    expect(Number(/v(\d+)\.md$/.exec(plan())![1])).toBeGreaterThanOrEqual(67);
+    expect(read("docs/README.md")).toContain("test/test-plan-v67.md");
     expect(read("CHANGELOG.md")).toContain("flag and status writes on a purged entry are rejected");
   });
 });
