@@ -37,7 +37,7 @@ const PROCESS_RUNS = 7;
 const PROCESS_TIMEOUT_MS = 30_000;
 
 /** A retry waits for this share of idle CPU, two seconds in a row; all waits in this file share one budget. */
-const FREE_CPU = 0.25;
+const FREE_CPU = 0.5;
 const WAIT_BUDGET_MS = 180_000;
 const TEST_TIMEOUT_MS = 120_000 + WAIT_BUDGET_MS;
 
