@@ -363,6 +363,106 @@ function upsertLease(db: Database.Database, e: EventForMaterialize): void {
     p.tentative ? 1 : 0,
     p.taken_over_from,
   );
+  // A renewal of this claim may already be stored (delivery order, a fork decided late, a replay).
+  foldRenewals(db, e.entryId, leaseClaim(db, e.entryId), e.hlc);
+}
+
+/** Claim fields an automatic renewal repeats unchanged; one that differs is not a renewal of that claim. */
+const RENEWAL_FIXED_FIELDS = ["holder", "paths", "ttl_minutes", "session_ref", "base_head"] as const;
+
+/** The current lease's claim event, which decides what renews it. */
+interface LeaseClaim {
+  expires_at: string;
+  hlc: string;
+  scope_id: string;
+  client_id: string;
+  origin_node: string;
+  session_ref: string | null;
+  payload: string;
+}
+
+function leaseClaim(db: Database.Database, taskId: string): LeaseClaim | undefined {
+  return db
+    .prepare(
+      `SELECT l.expires_at, e.hlc, e.scope_id, e.client_id, e.origin_node, e.session_ref, e.payload
+       FROM leases l JOIN events e ON e.event_id = l.claim_event WHERE l.task_id = ?`,
+    )
+    .get(taskId) as LeaseClaim | undefined;
+}
+
+const ttlMsOf = (claim: LeaseClaim): number => (JSON.parse(claim.payload) as { ttl_minutes: number }).ttl_minutes * 60_000;
+
+/**
+ * Moves the lease on from its current expiry through the automatic renewals stored for its claim
+ * (LLD Claims v3 7.5.3) from `fromHlc` on, in HLC order.
+ *
+ * A renewal counts only when it is later than the claim, comes from the claim's own session, client
+ * and origin node, repeats the claim's fixed fields, and was made before the expiry reached so far,
+ * so none can revive an expired claim. Renewals are not in the claim lineage: `claim_hlc` and
+ * `claim_event` stay, and a release, take-over or re-claim always stands.
+ */
+function foldRenewals(db: Database.Database, taskId: string, claim: LeaseClaim | undefined, fromHlc: string): void {
+  if (!claim || claim.session_ref === null) return;
+  const fixedFields = (payload: string): string => {
+    const p = JSON.parse(payload) as Record<string, unknown>;
+    return canonicalJson(RENEWAL_FIXED_FIELDS.map((field) => p[field] ?? null));
+  };
+  const expected = fixedFields(claim.payload);
+  const ttlMs = ttlMsOf(claim);
+  let expiresAt = Date.parse(claim.expires_at);
+  const renewals = db
+    .prepare(
+      `SELECT hlc, payload FROM events
+       WHERE entry_id = @taskId AND hlc >= @fromHlc AND hlc > @claimHlc AND part = 'claim' AND op = 'claim'
+         AND scope_id = @scope_id AND client_id = @client_id AND origin_node = @origin_node AND session_ref = @session_ref
+         AND json_extract(payload, '$.renewal_of') = @claimHlc
+       ORDER BY hlc`,
+    )
+    .iterate({
+      taskId,
+      fromHlc,
+      claimHlc: claim.hlc,
+      scope_id: claim.scope_id,
+      client_id: claim.client_id,
+      origin_node: claim.origin_node,
+      session_ref: claim.session_ref,
+    }) as IterableIterator<{ hlc: string; payload: string }>;
+  let last: string | undefined;
+  for (const renewal of renewals) {
+    const madeAt = decodeHlc(renewal.hlc).physical;
+    if (madeAt > expiresAt) break; // expired here, and every later renewal is later still
+    if (fixedFields(renewal.payload) !== expected) continue;
+    expiresAt = madeAt + ttlMs;
+    last = renewal.hlc;
+  }
+  if (last === undefined) return;
+  // A released lease keeps its release as the last activity, whichever event arrived first.
+  db.prepare(
+    "UPDATE leases SET expires_at = ?, last_activity_hlc = CASE WHEN state = 'active' THEN MAX(last_activity_hlc, ?) ELSE last_activity_hlc END WHERE task_id = ?",
+  ).run(new Date(expiresAt).toISOString(), last, taskId);
+}
+
+/**
+ * Applies one stored renewal without ever reading the renewals before it: a hook cannot interrupt
+ * this, and the history of a long claim is long. The lease expires one TTL after its last extension
+ * (the claim, or the last renewal that counted), which leaves two cases:
+ *
+ * - This renewal is older than that extension. It changes nothing: every valid renewal up to the
+ *   extension already counted, and the expiry depends only on the last one.
+ * - Otherwise the current expiry is the one reached before this renewal, so the fold goes on from
+ *   it, through any stored later renewal that this one makes count.
+ */
+function applyRenewal(db: Database.Database, e: EventForMaterialize): void {
+  const claim = leaseClaim(db, e.entryId);
+  if (!claim || claim.hlc !== e.payload.renewal_of || compareHlc(e.hlc, claim.hlc) <= 0) return;
+  const extendedAt = Date.parse(claim.expires_at) - ttlMsOf(claim);
+  if (decodeHlc(e.hlc).physical < extendedAt) return;
+  foldRenewals(db, e.entryId, claim, e.hlc);
+}
+
+/** Whether this claim event is an automatic renewal (LLD Claims v3 7.5.3) rather than a step in the claim lineage. */
+function isRenewal(e: EventForMaterialize): boolean {
+  return typeof e.payload.renewal_of === "string";
 }
 
 /**
@@ -477,6 +577,12 @@ export interface ApplyEventOptions {
    * Ignored when `skipSignals` is set.
    */
   signalScopes?: Set<string>;
+  /**
+   * Every event of the replay is already stored (`ctxd rebuild`). A claim then takes all its
+   * automatic renewals into account when it becomes the lease, so replaying each one is skipped
+   * instead of reading the history again.
+   */
+  historyStored?: boolean;
 }
 
 /** Event parts that can change a scope's signals: entries' status/significance, relations, flags and purge. Claim, embedding and acl events cannot. */
@@ -520,6 +626,7 @@ function deriveFromHistory(db: Database.Database, e: EventForMaterialize): void 
 /** Apply a possibly-concurrent event (Spec 7.3, 7.4): checks `parentRevs` against the current head for content/status/claim parts and resolves a genuine conflict before falling through to the same core every other event goes through. */
 export function applyReplicatedEvent(db: Database.Database, e: ReplicatedEvent, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
+  if (opts.historyStored && e.part === "claim" && e.op === "claim" && isRenewal(e)) return;
   applyReplicatedEventInner(db, e, opts.skipFts ?? false);
   deriveFromHistory(db, e);
   refreshSignals(db, e, opts);
@@ -543,7 +650,7 @@ function applyReplicatedEventInner(db: Database.Database, e: ReplicatedEvent, sk
       applyStatusConflict(db, e, current, skipFts);
       return;
     }
-  } else if (e.part === "claim" && e.op === "claim") {
+  } else if (e.part === "claim" && e.op === "claim" && !isRenewal(e)) {
     const current = currentClaimHeadFor(db, e.entryId);
     if (current !== undefined && !(e.parentRevs.length === 1 && e.parentRevs[0] === current.claimHlc)) {
       applyClaimConflict(db, e, current.earliestClaimHlc);
@@ -695,7 +802,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
   }
 
   if (e.part === "claim" && e.op === "claim") {
-    upsertLease(db, e);
+    if (isRenewal(e)) applyRenewal(db, e);
+    else upsertLease(db, e);
     return;
   }
 

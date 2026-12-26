@@ -8,6 +8,26 @@ Notable changes to ctxd, newest first. Each entry links the issue it closes.
 
 A pool can now set defaults for vendor policy, replication, review policy and intent policy, and `ctxd pool show` prints them. They apply live to every scope the pool grants: the strictest of the scope's own setting and its pools' defaults wins, so a default never loosens a scope. For review policy, an agent's write is auto-accepted only when the scope's rules and every such pool's rules accept it. The change is a `pool_defaults_set` acl event, so it replicates and survives `ctxd rebuild`; the latest change to each default wins, and unknown keys or values from a peer are ignored. A node running an older version refuses the event and does not enforce the defaults until it is upgraded. Events a replication default withholds are sent once it is lifted, also through a relay, and a purge in such a scope still erases the entry on every node that has it, also behind a relay that never did: it is announced without its fingerprint and reason, which follow once the default is lifted. Every node involved needs this version for that. An event a node first refused and applied later now reaches the nodes that pull from it. Overlapping pulls from one peer no longer undo each other's progress or hide a gap from nodes further on. Recorded claim overlaps keep the time and intent policy of the later claim, whatever order the claims arrive in and after a rebuild. The schema is now version 32 (new local tables `sync_withheld`, `late_events`, `sync_late`, `purge_notices` and `sealed_notice_retries`). The mobile inbox now honors pool defaults too, and also excludes scopes with `local` replication, which it previously let through.
 
+### Owner-defined capture filters ([#386](https://github.com/kennylhilljr/ctxd/issues/386))
+
+`[[capture_filters]]` entries (`pattern`, `replace`) in the config file now run, in order, on the text hooks capture mechanically: commit subjects and file lists, checkpoint text and session journal entries. They run after the built-in redaction and before truncation, and redaction runs again afterwards. Text an agent writes is not filtered. A leading `(?i)`, `(?m)` or `(?s)` sets that flag. A pattern that does not compile makes the config invalid and is named by its position; while the config is invalid or unreadable, hooks store no captured text. Filtering has a time limit, and text a slow pattern does not finish in time is left out rather than stored unfiltered.
+
+Requirement: TS-15; design: [LLD: Write path](docs/lld/LLD-write-path-v1.md) 6.1 step 4b and [LLD: Configuration v4](docs/lld/LLD-configuration-v4.md).
+
+### Session activity renews the holder's claim ([#383](https://github.com/kennylhilljr/ctxd/issues/383))
+
+A tool call in the session that holds a live claim now extends it once less than half the TTL is left (PostToolUse, installed for Bash). Paths, `base_head`, TTL and the since-claim baseline stay, and a renewal never beats a release or take-over made elsewhere. The new `claims.activity_renewal` flag, on by default, switches it off. A peer on an earlier version ignores the extension and records a `lost` sibling on the task.
+
+Requirement: CL-8; [Feature flags PRD v6](docs/prd/components/PRD-feature-flags-v6.md); design: [LLD: Claims v3](docs/lld/LLD-claims-v3.md) 7.5.3 and 7.5.7.
+
+### Feature: `ctxd grep` searches within a folder
+
+`ctxd grep <pattern> [<path>]` prints each match under a `ctxd://` folder (every scope without a path) with its path, title and a snippet, using the same search as `context_search`. It is full-text only and read only. The pattern is taken literally as words, a bad path or unknown scope exits 1, and no match exits 0.
+
+### Feature: `ctxd claims` lists claims ([#380](https://github.com/kennylhilljr/ctxd/issues/380))
+
+`ctxd claims [<scope>]` shows each current claim with its task, scope, holder, holder session state, declared paths, expiry, overlaps and drift. A claim past its expiry is marked expired, and a released claim stays listed only if it recorded drift. It changes nothing, and an unknown scope exits 1. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
+
 ### `ctxd review` shows quarantine batches, holding scopes and losing versions ([#372](https://github.com/kennylhilljr/ctxd/issues/372))
 
 The report now lists open quarantine batches with their release and revert commands, holding scopes with their waiting entries and owning client, and, for each auto-resolved conflict, the winning and the losing version so the loser can be recovered, plus the current one if it has since changed. Proposed entries in a holding scope are now listed only under that scope, not under proposed. These lists are bounded and say how many items were left out; a field longer than 2,000 characters is cut. Purged content is never shown. See [cli-reference-v11](docs/contracts/cli-reference-v11.md).
