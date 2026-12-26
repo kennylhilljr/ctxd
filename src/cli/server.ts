@@ -9,6 +9,7 @@ import { checkDatabaseIntegrity, openDatabase } from "../store/db.js";
 import { startServer } from "../server/mcp.js";
 import { startSyncServer } from "../server/sync.js";
 import { runSync } from "./sync.js";
+import { startSyncTriggers } from "../sync/notify.js";
 import { migratePeerOutgoingTokensQuietly } from "../sync/peer-token.js";
 import { unboundPeers, unboundPeerWarning } from "../sync/peer-binding.js";
 import { HlcClock } from "../core/hlc.js";
@@ -21,6 +22,11 @@ import { KeyHelperProvider } from "../sealed/key-provider.js";
 import { createSealedPurgeReplay, SealedPoolStore, SqlCipherDatabaseProvider } from "../sealed/store.js";
 import { LoopbackTextModel } from "../local-model/client.js";
 import { runLocalModelSuggestions } from "../local-model/suggestions.js";
+import { runMaintenance } from "../store/maintenance.js";
+
+/** The first cleanup waits until startup work and the first client requests are out of the way. */
+const MAINTENANCE_START_DELAY_MS = 30_000;
+const MAINTENANCE_INTERVAL_MS = 86_400_000;
 
 export async function run(argv: string[]): Promise<number> {
   const { values } = parseArgs({
@@ -115,17 +121,14 @@ export async function run(argv: string[]): Promise<number> {
   console.log(`ctxd server listening on ${config.mcp.listen}`);
   if (syncServeOn) console.log(`ctxd server: sync listener on ${config.sync.listen}`);
 
-  let pullInterval: NodeJS.Timeout | undefined;
-  if (isFlagOn(flags, "sync")) {
-    let pulling = false; // skip a tick rather than pile up concurrent pulls if one runs longer than interval_seconds
-    pullInterval = setInterval(() => {
-      if (pulling) return;
-      pulling = true;
-      void runSync(db, node.node_id, undefined, sealedKeys, sealedStore).finally(() => {
-        pulling = false;
-      });
-    }, config.sync.interval_seconds * 1000);
-  }
+  // Pulls at start, on schedule and after failures, and notifies peers of local writes. Does nothing with `sync` off.
+  const syncTriggers = startSyncTriggers({
+    db,
+    nodeId: node.node_id,
+    flags,
+    intervalMs: config.sync.interval_seconds * 1000,
+    pull: (peerName, signal) => runSync(db, node.node_id, peerName, sealedKeys, sealedStore, signal),
+  });
 
   // Runs once immediately (the offline-catch-up case) and then hourly: cheap enough to check
   // every tick, since digestAlreadyWritten makes every call but the first a no-op.
@@ -205,16 +208,39 @@ export async function run(argv: string[]): Promise<number> {
     }
   }
 
+  // Retention limits for local rows and hook session files (BS-20, HK-12). Logs counts only.
+  const maintenanceAbort = new AbortController();
+  let maintenance: Promise<void> | undefined;
+  const maintenanceTick = (): void => {
+    if (maintenance) return;
+    maintenance = runMaintenance(db, dataDir, Date.now(), maintenanceAbort.signal)
+      .then(({ rejections, toolMetrics, sessionFiles, failures }) => {
+        console.log(`ctxd server: maintenance removed ${rejections} rejection rows, ${toolMetrics} metering rows, ${sessionFiles} session files`);
+        if (failures.length > 0) console.error(`ctxd server: maintenance incomplete: ${failures.join("; ")}`);
+      })
+      .catch((err: unknown) => {
+        console.error(`ctxd server: maintenance failed: ${err instanceof Error ? err.name : "unknown error"}`);
+      })
+      .finally(() => {
+        maintenance = undefined;
+      });
+  };
+  const maintenanceStart = setTimeout(maintenanceTick, MAINTENANCE_START_DELAY_MS);
+  const maintenanceInterval = setInterval(maintenanceTick, MAINTENANCE_INTERVAL_MS);
+
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
-    if (pullInterval) clearInterval(pullInterval);
+    const syncStopped = syncTriggers.stop();
     if (digestInterval) clearInterval(digestInterval);
     if (embedInterval) clearInterval(embedInterval);
     if (mirrorInterval) clearInterval(mirrorInterval);
     if (localModelInterval) clearInterval(localModelInterval);
-    void Promise.all([server.close(), syncServer?.close()]).then(() => {
+    clearTimeout(maintenanceStart);
+    clearInterval(maintenanceInterval);
+    maintenanceAbort.abort();
+    void Promise.all([server.close(), syncServer?.close(), maintenance, syncStopped]).then(() => {
       sealedStore?.close();
       db.close();
       process.exit(0);

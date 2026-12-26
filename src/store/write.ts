@@ -106,6 +106,12 @@ function reject(db: Database.Database, clientId: string, scopeId: string | undef
   throw err;
 }
 
+/** A rejection from writeEntry inside a caller's transaction rolls back with it (#238, #371): record it again after the rollback. */
+export function rerecordRejection(db: Database.Database, err: unknown, clientId: string, scopeId: string): void {
+  const r = err instanceof CtxdError ? recordedRejections.get(err) : undefined;
+  if (r) recordRejection(db, { clientId, scopeId, entryId: r.entryId, tool: "context_write", code: r.code, detail: r.detail });
+}
+
 /** First sentence of `body`, cut to 200 characters at a word boundary (SPEC v6 section 4 field notes). */
 function deriveSummary(body: string): string {
   const firstSentence = /^[^.!?\n]{1,200}[.!?]?/.exec(body.trim())?.[0]?.trim() ?? body.trim();
@@ -616,8 +622,7 @@ function performHeldWrite(
     // The transaction rolled back the rejection row performDirectWrite recorded (#238, TS-AC-2).
     // Record it again now, against the scope the client asked for: a holding scope created
     // inside the transaction no longer exists, and the forbidden path records the target too.
-    const r = err instanceof CtxdError ? recordedRejections.get(err) : undefined;
-    if (r) recordRejection(db, { clientId: ctx.clientId, scopeId: targetScope.id, entryId: r.entryId, tool: "context_write", code: r.code, detail: r.detail });
+    rerecordRejection(db, err, ctx.clientId, targetScope.id);
     throw err;
   }
 

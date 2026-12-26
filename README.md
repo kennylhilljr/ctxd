@@ -192,7 +192,7 @@ The PRD is a parent document plus component PRDs that reference each other. Each
 | [Filesystem view](docs/prd/components/PRD-filesystem-view-v3.md) | `ctxd://` paths, folder summaries, browsing, the Markdown mirror |
 | [Skills](docs/prd/components/PRD-skills-v3.md) | Shared, approved, versioned procedures for every agent |
 | [Memory and journal](docs/prd/components/PRD-memory-journal-v2.md) | Preferences, the journal, digests, open signals, importance |
-| [Feature flags](docs/prd/components/PRD-feature-flags-v5.md) | Switching any optional behavior off per machine, live, without losing data |
+| [Feature flags](docs/prd/components/PRD-feature-flags-v6.md) | Switching any optional behavior off per machine, live, without losing data |
 | [Mobile inbox](docs/prd/components/PRD-mobile-inbox-v2.md) | Optional M7: phone capture through an outbound-only cloud inbox |
 | [Spec v12](docs/spec/SPEC-v12.md) | The system HLD: architecture and the section map to the LLDs and contracts |
 | [Doc map](docs/README.md) | Every documentation layer and the latest version of each: LLDs, contracts, test plan, runbooks |

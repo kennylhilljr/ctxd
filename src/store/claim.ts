@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { accessLevel, atLeast, type ClientInfo } from "../access/level.js";
+import { accessLevel, atLeast, type AccessSnapshot, type ClientInfo } from "../access/level.js";
 import { makeRev, newId } from "../core/ids.js";
 import { nowIso } from "../core/time.js";
 import { decodeHlc } from "../core/hlc.js";
@@ -7,7 +7,7 @@ import { readCheckpoint } from "../hooks/checkpoint.js";
 import { CtxdError } from "../core/errors.js";
 import { formatRef, parseRef } from "../model/refs.js";
 import { IntentError, computeDrift, normalizeChangedPath, normalizeIntent, type OverlapPair } from "../claims/intent.js";
-import { persistOverlaps, scanOverlappingLeases } from "../claims/overlap.js";
+import { persistOverlaps, scanOverlappingLeases, type LeaseOverlap, type OverlapScan } from "../claims/overlap.js";
 import { syncFreshness } from "../sync/freshness.js";
 import { canonicalJson, requestHash } from "./idempotency.js";
 import { applyEvent } from "./materialize.js";
@@ -68,6 +68,8 @@ interface LeaseRow {
   changed_files: string | null;
   drift: string | null;
   tentative: number;
+  claim_event: string;
+  suspended_at: string | null;
 }
 
 interface LeaseOut {
@@ -80,6 +82,20 @@ interface LeaseOut {
   expires_at: string;
   tentative: boolean;
 }
+
+/** A claim as `list` returns it: the lease plus facts computed at read time. */
+interface ListedLeaseOut extends LeaseOut {
+  holder_session_state: string;
+  overlaps: OverlapOut[];
+  drift: string[] | null;
+  drift_omitted?: number;
+}
+
+/** Changed and drifted file lists are returned up to this many, with a count of the rest (LLD claims 7.5.4). */
+const MAX_LISTED_FILES = 200;
+
+/** A session still `active` or `compacting` but unseen this long is shown as `unknown` (LLD hooks 9.2). */
+const SESSION_SILENT_MS = 6 * 60 * 60_000;
 
 interface OverlapOut {
   task_id: string;
@@ -101,7 +117,7 @@ export function handleClaim(ctx: WriteContext, input: ClaimInput): unknown {
     recordAccessDenied(db, ctx.clientId, scope.id, "context_claim"); // PA-AC-1, before any task, event or lease change
     throw new CtxdError("SCOPE_FORBIDDEN", `No access to scope: ${scope.name}`);
   }
-  if (input.action === "list") return listClaims(db, scope);
+  if (input.action === "list") return listClaims(db, ctx.nodeId, scope);
   return input.action === "claim" ? claimTask(ctx, input, scope, client) : releaseTask(ctx, input, scope, client);
 }
 
@@ -117,6 +133,10 @@ function toLeaseOut(db: Database.Database, scope: { name: string }, row: LeaseRo
     expires_at: row.expires_at,
     tentative: row.tentative === 1,
   };
+}
+
+function overlapOut(db: Database.Database, scope: { name: string }, o: LeaseOverlap): OverlapOut {
+  return { task_id: o.taskId, ref: formatRef(scope.name, o.taskId), holder: loadClientName(db, o.holder), patterns: o.pairs };
 }
 
 function normalizePathsOrThrow(paths: string[] | undefined): string[] | undefined {
@@ -220,7 +240,11 @@ function claimTaskInTransaction(
       const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(existing.entry_id) as LeaseRow | undefined;
       // A purge since the original claim deleted the lease (#354); the task is gone, not claimed.
       if (!lease) throw new CtxdError("NOT_FOUND", `Task not found: ${existing.entry_id}`, {}, "task_id");
-      return { lease: toLeaseOut(db, scope, lease), overlaps: [], intent_unknown: [] };
+      // The caller may never have seen the first response, so a replay reports overlaps as they are now.
+      // Nothing is reported for a lease that is no longer the caller's live claim.
+      const live = lease.holder === ctx.clientId && lease.state === "active" && lease.suspended_at === null;
+      const paths = lease.paths !== null ? (JSON.parse(lease.paths) as string[]) : undefined;
+      return claimResult(db, scope, lease, live ? scanOverlappingLeases(db, scope.id, lease.task_id, paths) : { overlaps: [], intentUnknown: [] });
     }
   }
 
@@ -235,7 +259,7 @@ function claimTaskInTransaction(
       throw new CtxdError("CLAIM_HELD", "Task is already claimed", { holder: loadClientName(db, existing.holder), expires_at: existing.expires_at });
     }
     if (isExpired && !input.take_over) {
-      throw buildClaimStale(db, scope, existing);
+      throw buildClaimStale(db, ctx.nodeId, scope, existing);
     }
     if (isExpired && existing.holder !== ctx.clientId) {
       takenOverFrom = existing.holder;
@@ -246,12 +270,9 @@ function claimTaskInTransaction(
 
   // Suspended leases (SPEC 7.6.2 step 4) no longer block other agents: overlap detection ignores them.
   const scan = scanOverlappingLeases(db, scope.id, task.id, myPaths);
-  const overlaps: OverlapOut[] = scan.overlaps.map((o) => ({ task_id: o.taskId, ref: formatRef(scope.name, o.taskId), holder: loadClientName(db, o.holder), patterns: o.pairs }));
-  const intentUnknown = scan.intentUnknown;
-
-  const intentPolicy = (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scope.id) as { intent_policy: string }).intent_policy;
-  if (intentPolicy === "strict" && overlaps.length > 0 && !(client.vendor === "human" && input.take_over)) {
-    throw new CtxdError("CLAIM_OVERLAP", "This claim overlaps an existing one", { overlaps });
+  const policy = intentPolicy(db, scope.id);
+  if (policy === "strict" && scan.overlaps.length > 0 && !(client.vendor === "human" && input.take_over)) {
+    throw new CtxdError("CLAIM_OVERLAP", "This claim overlaps an existing one", { overlaps: scan.overlaps.map((o) => overlapOut(db, scope, o)) });
   }
 
   const eventId = newId();
@@ -304,17 +325,170 @@ function claimTaskInTransaction(
   // src/store/materialize.ts's recordClaimOverlaps): so `ctxd rebuild`, which replays every
   // event through the replicated path regardless of where it first originated, reproduces
   // these same rows instead of creating ones this live claim never wrote.
-  persistOverlaps(db, task.id, hlc, intentPolicy, scan.overlaps, "claim");
+  persistOverlaps(db, task.id, hlc, policy, scan.overlaps, "claim");
 
   const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id) as LeaseRow;
-  return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: intentUnknown };
+  return claimResult(db, scope, lease, scan);
 }
 
-/** The holder's session state (SPEC 7.5.5), or "unknown" if the claim predates session_ref or the session row is gone. */
-function holderSessionState(db: Database.Database, lease: LeaseRow): string {
+interface RenewableLease {
+  task_id: string;
+  scope_id: string;
+  scope: string;
+  claim_hlc: string;
+  expires_at: string;
+  payload: string;
+}
+
+/** Claims one hook call renews at most; the rest wait for the next tool call. */
+export const MAX_RENEWALS_PER_CALL = 20;
+
+/** What makes a claim due (LLD Claims v3 7.5.3). An expired, released, lost, taken-over or suspended
+ * claim never is, nor another session's, nor one made on another node (sessions are local to a node). */
+const DUE_FOR_RENEWAL = `FROM leases l
+  JOIN events e ON e.event_id = l.claim_event JOIN scopes s ON s.scope_id = l.scope_id
+  WHERE l.session_ref = @sessionRef AND l.holder = @holder AND l.state = 'active' AND l.suspended_at IS NULL
+    AND e.origin_node = @node AND e.session_ref = l.session_ref AND l.expires_at >= @nowIso
+    AND ROUND(unixepoch(l.expires_at, 'subsec') * 1000) - @now < json_extract(e.payload, '$.ttl_minutes') * 30000`;
+
+function dueParams(ctx: WriteContext, sessionRef: string) {
+  const now = Date.now();
+  return { sessionRef, holder: ctx.clientId, node: ctx.nodeId, now, nowIso: new Date(now).toISOString() };
+}
+
+/** What an access check reads besides the scope. */
+interface RenewalAccess {
+  client: ClientInfo | null;
+  snapshot: AccessSnapshot;
+}
+
+function loadRenewalAccess(ctx: WriteContext): RenewalAccess {
+  return { client: loadClient(ctx.db, ctx.clientId), snapshot: loadAccessSnapshot(ctx.db) };
+}
+
+/** Whether the client may still claim in `scopeName` (Spec 10.5: default deny). */
+function mayRenewIn(ctx: WriteContext, scopeName: string, { client, snapshot }: RenewalAccess): boolean {
+  const scope = loadScopeByName(ctx.db, scopeName);
+  return !!client && !!scope && atLeast(accessLevel(client, scope, snapshot, Date.now(), ctx.assumedPools), "propose");
+}
+
+/** One page of due claims in `scopes`, soonest expiry first, after the claim `after` in that order. */
+function dueClaimsPage(ctx: WriteContext, sessionRef: string, scopes: string[], after: { expires_at: string; task_id: string }) {
+  return ctx.db
+    .prepare(
+      `SELECT l.task_id, l.expires_at ${DUE_FOR_RENEWAL}
+         AND s.name IN (SELECT value FROM json_each(@scopes)) AND (l.expires_at, l.task_id) > (@afterExpiry, @afterTask)
+       ORDER BY l.expires_at, l.task_id LIMIT @limit`,
+    )
+    .all({
+      ...dueParams(ctx, sessionRef),
+      scopes: JSON.stringify(scopes),
+      afterExpiry: after.expires_at,
+      afterTask: after.task_id,
+      limit: MAX_RENEWALS_PER_CALL,
+    }) as { task_id: string; expires_at: string }[];
+}
+
+/**
+ * Renewal by activity (LLD Claims v3 7.5.3): for each due claim of this session, append a `claim`
+ * event marked `renewal_of` the claim it extends. Paths, base_head, TTL and claim_hlc (the baseline
+ * of every "since claim" fact) stay. The half-TTL rule is the rate limit: at most one event per half
+ * TTL per claim. Returns how many claims were renewed.
+ *
+ * `hasTime` is asked before the first read, each scope's access check, each page and each claim, and
+ * false stops the work: all of it is synchronous, so a hook's deadline timer cannot. Each claim has
+ * its own transaction, so stopping keeps what was renewed and the write lock is never held for the
+ * whole batch.
+ *
+ * Only renewed claims count toward the limit. Claims in a scope the client lost access to are left
+ * out before it, and any other claim that cannot be renewed is passed over, so neither keeps the
+ * claims after it from being renewed.
+ */
+export function renewClaimsByActivity(ctx: WriteContext, sessionRef: string, hasTime: () => boolean = () => true): number {
+  if (!hasTime()) return 0;
+  // Read without the write lock: almost every tool call has nothing due.
+  const dueScopes = ctx.db.prepare(`SELECT DISTINCT s.name ${DUE_FOR_RENEWAL}`).pluck().all(dueParams(ctx, sessionRef)) as string[];
+  if (dueScopes.length === 0) return 0;
+  // One snapshot for this filter only; renewClaim checks access again under the lock.
+  const access = loadRenewalAccess(ctx);
+  const scopes: string[] = [];
+  for (const name of dueScopes) {
+    if (!hasTime()) return 0;
+    if (mayRenewIn(ctx, name, access)) scopes.push(name);
+  }
+  if (scopes.length === 0) return 0;
+  let renewed = 0;
+  let after = { expires_at: "", task_id: "" };
+  while (renewed < MAX_RENEWALS_PER_CALL && hasTime()) {
+    const page = dueClaimsPage(ctx, sessionRef, scopes, after);
+    if (page.length === 0) break;
+    for (const claim of page) {
+      if (renewed === MAX_RENEWALS_PER_CALL || !hasTime()) return renewed;
+      if (ctx.db.transaction(() => renewClaim(ctx, sessionRef, claim.task_id)).immediate()) renewed += 1;
+      after = claim;
+    }
+  }
+  return renewed;
+}
+
+/** Renews one claim, under the write lock; false when it is no longer due, live or allowed. */
+function renewClaim(ctx: WriteContext, sessionRef: string, taskId: string): boolean {
+  const { db } = ctx;
+  // Read again under the lock: another hook process may have renewed it, or it may have expired.
+  const lease = db
+    .prepare(`SELECT l.task_id, l.scope_id, s.name AS scope, l.claim_hlc, l.expires_at, e.payload ${DUE_FOR_RENEWAL} AND l.task_id = @taskId`)
+    .get({ ...dueParams(ctx, sessionRef), taskId }) as RenewableLease | undefined;
+  if (!lease || !mayRenewIn(ctx, lease.scope, loadRenewalAccess(ctx))) return false;
+  const hlc = nextEventHlc(db, ctx.clock);
+  // The event's own time decides, here and on every node that applies it (materialize.ts's foldRenewals).
+  if (decodeHlc(hlc).physical > Date.parse(lease.expires_at)) return false;
+  const eventId = newId();
+  const payload = { ...(JSON.parse(lease.payload) as Record<string, unknown>), taken_over_from: null, renewal_of: lease.claim_hlc };
+  const rev = makeRev(1, eventId);
+  // No parent revs: the renewal is not a step in the claim lineage (LLD Claims v3 7.5.7).
+  db.prepare(
+    `INSERT INTO events (event_id, origin_node, origin_seq, hlc, scope_id, entry_id, op, part, parent_revs, rev, client_id, session_ref, request_id, request_hash, payload, prev, received_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'claim', 'claim', '[]', ?, ?, ?, NULL, NULL, ?, NULL, ?)`,
+  ).run(eventId, ctx.nodeId, nextOriginSeq(db, ctx.nodeId), hlc, lease.scope_id, lease.task_id, rev, ctx.clientId, sessionRef, canonicalJson(payload), nowIso());
+  signStoredEvent(db, eventId, ctx.flags);
+  applyEvent(db, { eventId, scopeId: lease.scope_id, entryId: lease.task_id, op: "claim", part: "claim", rev, clientId: ctx.clientId, hlc, payload, prev: null });
+  return true;
+}
+
+function intentPolicy(db: Database.Database, scopeId: string): string {
+  return (db.prepare("SELECT intent_policy FROM scopes WHERE scope_id = ?").get(scopeId) as { intent_policy: string }).intent_policy;
+}
+
+/** What a claim returns. Under `warn`, an overlap tells the agent to tell the user first (SPEC 7.5.3). */
+function claimResult(db: Database.Database, scope: { id: string; name: string }, lease: LeaseRow, scan: OverlapScan): unknown {
+  const overlaps = scan.overlaps.map((o) => overlapOut(db, scope, o));
+  const warn = overlaps.length > 0 && intentPolicy(db, scope.id) === "warn";
+  return { lease: toLeaseOut(db, scope, lease), overlaps, intent_unknown: scan.intentUnknown, ...(warn ? { instruction: "Tell the user before proceeding" } : {}) };
+}
+
+/**
+ * The holder's session state (SPEC 7.5.5). Sessions are local to a node, so a claim made on another
+ * node is "unknown", as is one with no session row of the holder's, or a silent running session.
+ */
+function holderSessionState(db: Database.Database, nodeId: string, lease: LeaseRow): string {
   if (!lease.session_ref) return "unknown";
-  const row = db.prepare("SELECT state FROM sessions WHERE session_ref = ?").get(lease.session_ref) as { state: string } | undefined;
-  return row?.state ?? "unknown";
+  const row = db
+    .prepare(
+      `SELECT s.state, s.last_seen_hlc FROM sessions s JOIN events e ON e.event_id = ?
+       WHERE s.session_ref = ? AND s.client_id = ? AND e.origin_node = ?`,
+    )
+    .get(lease.claim_event, lease.session_ref, lease.holder, nodeId) as { state: string; last_seen_hlc: string } | undefined;
+  if (!row) return "unknown";
+  const running = row.state === "active" || row.state === "compacting";
+  return running && Date.now() - decodeHlc(row.last_seen_hlc).physical >= SESSION_SILENT_MS ? "unknown" : row.state;
+}
+
+/** The holder's latest event in the lease's scope (SPEC 7.5.5): when, and what kind. */
+function lastActivity(db: Database.Database, lease: LeaseRow): { at: string; kind: string } | null {
+  const row = db.prepare("SELECT hlc, op FROM events WHERE scope_id = ? AND client_id = ? ORDER BY hlc DESC LIMIT 1").get(lease.scope_id, lease.holder) as
+    | { hlc: string; op: string }
+    | undefined;
+  return row ? { at: new Date(decodeHlc(row.hlc).physical).toISOString(), kind: row.op } : null;
 }
 
 /** Up to 10 commit pointers (SPEC 7.5.5) journaled by the holder in this scope since the claim, newest first. */
@@ -330,7 +504,7 @@ function commitsSinceClaim(db: Database.Database, lease: LeaseRow): { sha: strin
   return rows.map((r) => ({ sha: r.target.slice("commit:".length), subject: r.subject }));
 }
 
-function buildClaimStale(db: Database.Database, scope: { name: string }, lease: LeaseRow): CtxdError {
+function buildClaimStale(db: Database.Database, nodeId: string, scope: { name: string }, lease: LeaseRow): CtxdError {
   const handoffs = db
     .prepare(
       "SELECT entry_id, title, updated_hlc FROM entries WHERE scope_id = ? AND kind = 'handoff' AND created_by = ? AND updated_hlc > ? ORDER BY updated_hlc DESC LIMIT 3",
@@ -343,7 +517,8 @@ function buildClaimStale(db: Database.Database, scope: { name: string }, lease: 
       holder: loadClientName(db, lease.holder),
       claimed_at: lease.claim_hlc,
       expired_at: lease.expires_at,
-      holder_session_state: holderSessionState(db, lease),
+      last_activity: lastActivity(db, lease),
+      holder_session_state: holderSessionState(db, nodeId, lease),
       commits_since_claim: commitsSinceClaim(db, lease),
       handoffs_since_claim: handoffs.map((h) => ({ id: h.entry_id, title: h.title, at: h.updated_hlc })),
       paths: lease.paths !== null ? (JSON.parse(lease.paths) as string[]) : null,
@@ -462,10 +637,34 @@ function releaseTask(ctx: WriteContext, input: ClaimInput, scope: { id: string; 
   })();
 
   const released = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(taskId) as LeaseRow;
-  return { lease: toLeaseOut(db, scope, released), changed_files: changedFiles, drift };
+  return { lease: toLeaseOut(db, scope, released), ...boundedFiles("changed_files", changedFiles), ...boundedFiles("drift", drift) };
 }
 
-function listClaims(db: Database.Database, scope: { id: string; name: string }): unknown {
+/** `{key: first 200 files}`, plus `<key>_omitted` when there are more. null (unknown) stays null. */
+function boundedFiles<K extends string>(key: K, files: string[] | null) {
+  const omitted = (files?.length ?? 0) - MAX_LISTED_FILES;
+  return {
+    [key]: files?.slice(0, MAX_LISTED_FILES) ?? null,
+    ...(omitted > 0 ? { [`${key}_omitted`]: omitted } : {}),
+  } as Record<K, string[] | null>;
+}
+
+/** What `lease` overlaps now, among the other active claims in its scope. An inactive or suspended claim overlaps nothing. */
+function currentOverlaps(db: Database.Database, scope: { id: string; name: string }, lease: LeaseRow): OverlapOut[] {
+  if (lease.state !== "active" || lease.suspended_at !== null || lease.paths === null) return [];
+  const paths = JSON.parse(lease.paths) as string[];
+  return scanOverlappingLeases(db, scope.id, lease.task_id, paths).overlaps.map((o) => overlapOut(db, scope, o));
+}
+
+function listClaims(db: Database.Database, nodeId: string, scope: { id: string; name: string }): unknown {
   const rows = db.prepare("SELECT * FROM leases WHERE scope_id = ? ORDER BY claim_hlc DESC").all(scope.id) as LeaseRow[];
-  return { leases: rows.map((r) => toLeaseOut(db, scope, r)) };
+  const leases = rows.map(
+    (r): ListedLeaseOut => ({
+      ...toLeaseOut(db, scope, r),
+      holder_session_state: holderSessionState(db, nodeId, r),
+      overlaps: currentOverlaps(db, scope, r),
+      ...boundedFiles("drift", r.drift !== null ? (JSON.parse(r.drift) as string[]) : null),
+    }),
+  );
+  return { leases };
 }

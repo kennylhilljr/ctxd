@@ -3,10 +3,45 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { z } from "zod";
+import { compileCapturePattern } from "../security/redact.js";
 
 /** Node configuration (SPEC section 3). */
 
+const nudgeKeys = {
+  enabled: z.boolean(),
+  min_minutes_between: z.number().int().min(1),
+  turns_threshold: z.number().int().min(1),
+  completion_markers: z.array(z.string()),
+};
+
+/** `[nudge.scopes.<name>]` (FR-8): any of the `[nudge]` keys; an absent one falls back to the global value. */
+const nudgeScope = z
+  .strictObject(nudgeKeys, {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? `unknown key ${issue.keys.join(", ")} in a [nudge.scopes.<name>] table; allowed keys are ${Object.keys(nudgeKeys).join(", ")}`
+        : undefined,
+  })
+  .partial();
+
 const listen = z.string().regex(/^(\[[^\]]+\]|[^:]+):\d+$/, "host:port");
+
+/** `[[capture_filters]]` (TS-15): the owner's rules for mechanical captures, applied in order. */
+const captureFilters = z
+  .array(z.strictObject({ pattern: z.string().min(1), replace: z.string() }))
+  .superRefine((filters, ctx) => {
+    filters.forEach((filter, i) => {
+      try {
+        compileCapturePattern(filter.pattern);
+      } catch {
+        // By position only: the engine's message repeats the pattern, which may name what it hides.
+        ctx.addIssue({ code: "custom", path: [i, "pattern"], message: `capture_filters entry ${i + 1}: pattern is not a valid regular expression` });
+      }
+    });
+  })
+  // Optional, not defaulted: a command that rewrites the config would otherwise write
+  // `capture_filters = []`, and a `[[capture_filters]]` table added later would not parse.
+  .optional();
 
 export const configSchema = z.object({
   node: z.object({
@@ -32,10 +67,11 @@ export const configSchema = z.object({
     .default({ micro_tokens: 300, normal_tokens: 1500, full_tokens: 4000 }),
   nudge: z
     .object({
-      enabled: z.boolean().default(true),
-      min_minutes_between: z.number().int().min(1).default(30),
-      turns_threshold: z.number().int().min(1).default(20),
-      completion_markers: z.array(z.string()).default(["done", "implemented", "merged", "complete"]),
+      enabled: nudgeKeys.enabled.default(true),
+      min_minutes_between: nudgeKeys.min_minutes_between.default(30),
+      turns_threshold: nudgeKeys.turns_threshold.default(20),
+      completion_markers: nudgeKeys.completion_markers.default(["done", "implemented", "merged", "complete"]),
+      scopes: z.record(z.string(), nudgeScope).optional(),
     })
     .default({
       enabled: true,
@@ -44,6 +80,7 @@ export const configSchema = z.object({
       completion_markers: ["done", "implemented", "merged", "complete"],
     }),
   scope_map: z.record(z.string(), z.string()).default({}),
+  capture_filters: captureFilters,
   backup: z
     .object({
       age_recipient: z.string().default(""),

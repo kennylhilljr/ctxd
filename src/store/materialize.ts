@@ -362,6 +362,106 @@ function upsertLease(db: Database.Database, e: EventForMaterialize): void {
     p.tentative ? 1 : 0,
     p.taken_over_from,
   );
+  // A renewal of this claim may already be stored (delivery order, a fork decided late, a replay).
+  foldRenewals(db, e.entryId, leaseClaim(db, e.entryId), e.hlc);
+}
+
+/** Claim fields an automatic renewal repeats unchanged; one that differs is not a renewal of that claim. */
+const RENEWAL_FIXED_FIELDS = ["holder", "paths", "ttl_minutes", "session_ref", "base_head"] as const;
+
+/** The current lease's claim event, which decides what renews it. */
+interface LeaseClaim {
+  expires_at: string;
+  hlc: string;
+  scope_id: string;
+  client_id: string;
+  origin_node: string;
+  session_ref: string | null;
+  payload: string;
+}
+
+function leaseClaim(db: Database.Database, taskId: string): LeaseClaim | undefined {
+  return db
+    .prepare(
+      `SELECT l.expires_at, e.hlc, e.scope_id, e.client_id, e.origin_node, e.session_ref, e.payload
+       FROM leases l JOIN events e ON e.event_id = l.claim_event WHERE l.task_id = ?`,
+    )
+    .get(taskId) as LeaseClaim | undefined;
+}
+
+const ttlMsOf = (claim: LeaseClaim): number => (JSON.parse(claim.payload) as { ttl_minutes: number }).ttl_minutes * 60_000;
+
+/**
+ * Moves the lease on from its current expiry through the automatic renewals stored for its claim
+ * (LLD Claims v3 7.5.3) from `fromHlc` on, in HLC order.
+ *
+ * A renewal counts only when it is later than the claim, comes from the claim's own session, client
+ * and origin node, repeats the claim's fixed fields, and was made before the expiry reached so far,
+ * so none can revive an expired claim. Renewals are not in the claim lineage: `claim_hlc` and
+ * `claim_event` stay, and a release, take-over or re-claim always stands.
+ */
+function foldRenewals(db: Database.Database, taskId: string, claim: LeaseClaim | undefined, fromHlc: string): void {
+  if (!claim || claim.session_ref === null) return;
+  const fixedFields = (payload: string): string => {
+    const p = JSON.parse(payload) as Record<string, unknown>;
+    return canonicalJson(RENEWAL_FIXED_FIELDS.map((field) => p[field] ?? null));
+  };
+  const expected = fixedFields(claim.payload);
+  const ttlMs = ttlMsOf(claim);
+  let expiresAt = Date.parse(claim.expires_at);
+  const renewals = db
+    .prepare(
+      `SELECT hlc, payload FROM events
+       WHERE entry_id = @taskId AND hlc >= @fromHlc AND hlc > @claimHlc AND part = 'claim' AND op = 'claim'
+         AND scope_id = @scope_id AND client_id = @client_id AND origin_node = @origin_node AND session_ref = @session_ref
+         AND json_extract(payload, '$.renewal_of') = @claimHlc
+       ORDER BY hlc`,
+    )
+    .iterate({
+      taskId,
+      fromHlc,
+      claimHlc: claim.hlc,
+      scope_id: claim.scope_id,
+      client_id: claim.client_id,
+      origin_node: claim.origin_node,
+      session_ref: claim.session_ref,
+    }) as IterableIterator<{ hlc: string; payload: string }>;
+  let last: string | undefined;
+  for (const renewal of renewals) {
+    const madeAt = decodeHlc(renewal.hlc).physical;
+    if (madeAt > expiresAt) break; // expired here, and every later renewal is later still
+    if (fixedFields(renewal.payload) !== expected) continue;
+    expiresAt = madeAt + ttlMs;
+    last = renewal.hlc;
+  }
+  if (last === undefined) return;
+  // A released lease keeps its release as the last activity, whichever event arrived first.
+  db.prepare(
+    "UPDATE leases SET expires_at = ?, last_activity_hlc = CASE WHEN state = 'active' THEN MAX(last_activity_hlc, ?) ELSE last_activity_hlc END WHERE task_id = ?",
+  ).run(new Date(expiresAt).toISOString(), last, taskId);
+}
+
+/**
+ * Applies one stored renewal without ever reading the renewals before it: a hook cannot interrupt
+ * this, and the history of a long claim is long. The lease expires one TTL after its last extension
+ * (the claim, or the last renewal that counted), which leaves two cases:
+ *
+ * - This renewal is older than that extension. It changes nothing: every valid renewal up to the
+ *   extension already counted, and the expiry depends only on the last one.
+ * - Otherwise the current expiry is the one reached before this renewal, so the fold goes on from
+ *   it, through any stored later renewal that this one makes count.
+ */
+function applyRenewal(db: Database.Database, e: EventForMaterialize): void {
+  const claim = leaseClaim(db, e.entryId);
+  if (!claim || claim.hlc !== e.payload.renewal_of || compareHlc(e.hlc, claim.hlc) <= 0) return;
+  const extendedAt = Date.parse(claim.expires_at) - ttlMsOf(claim);
+  if (decodeHlc(e.hlc).physical < extendedAt) return;
+  foldRenewals(db, e.entryId, claim, e.hlc);
+}
+
+/** Whether this claim event is an automatic renewal (LLD Claims v3 7.5.3) rather than a step in the claim lineage. */
+function isRenewal(e: EventForMaterialize): boolean {
+  return typeof e.payload.renewal_of === "string";
 }
 
 /**
@@ -460,6 +560,10 @@ interface CreatePayload {
   origin?: EntryOrigin | null; // W7's entries.origin: set by a trusted internal caller, never by an agent
 }
 
+/** The values of `scopes.intent_policy` (CL-4), matching the schema's CHECK. */
+export const INTENT_POLICIES = ["observe", "warn", "strict"] as const;
+export type IntentPolicy = (typeof INTENT_POLICIES)[number];
+
 export interface ApplyEventOptions {
   /** Skip the incremental per-event FTS sync. `ctxd rebuild` sets this and does one bulk FTS5 rebuild instead. */
   skipFts?: boolean;
@@ -477,6 +581,12 @@ export interface ApplyEventOptions {
    * Ignored when `skipSignals` is set.
    */
   signalScopes?: Set<string>;
+  /**
+   * Every event of the replay is already stored (`ctxd rebuild`). A claim then takes all its
+   * automatic renewals into account when it becomes the lease, so replaying each one is skipped
+   * instead of reading the history again.
+   */
+  historyStored?: boolean;
 }
 
 /** Event parts that can change a scope's signals: entries' status/significance, relations, flags and purge. Claim, embedding and acl events cannot. */
@@ -520,6 +630,7 @@ function deriveFromHistory(db: Database.Database, e: EventForMaterialize): void 
 /** Apply a possibly-concurrent event (Spec 7.3, 7.4): checks `parentRevs` against the current head for content/status/claim parts and resolves a genuine conflict before falling through to the same core every other event goes through. */
 export function applyReplicatedEvent(db: Database.Database, e: ReplicatedEvent, opts: ApplyEventOptions = {}): void {
   if (isPurgedNoOp(e)) return;
+  if (opts.historyStored && e.part === "claim" && e.op === "claim" && isRenewal(e)) return;
   applyReplicatedEventInner(db, e, opts.skipFts ?? false);
   deriveFromHistory(db, e);
   refreshSignals(db, e, opts);
@@ -543,7 +654,7 @@ function applyReplicatedEventInner(db: Database.Database, e: ReplicatedEvent, sk
       applyStatusConflict(db, e, current, skipFts);
       return;
     }
-  } else if (e.part === "claim" && e.op === "claim") {
+  } else if (e.part === "claim" && e.op === "claim" && !isRenewal(e)) {
     const current = currentClaimHeadFor(db, e.entryId);
     if (current !== undefined && !(e.parentRevs.length === 1 && e.parentRevs[0] === current.claimHlc)) {
       applyClaimConflict(db, e, current.earliestClaimHlc);
@@ -695,7 +806,8 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
   }
 
   if (e.part === "claim" && e.op === "claim") {
-    upsertLease(db, e);
+    if (isRenewal(e)) applyRenewal(db, e);
+    else upsertLease(db, e);
     return;
   }
 
@@ -812,6 +924,9 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
     const before = db.prepare("SELECT rowid, title, body, tags, purged_at, updated_hlc FROM entries WHERE entry_id = ?").get(e.entryId) as
       | { rowid: number; title: string; body: string; tags: string; purged_at: string | null; updated_hlc: string }
       | undefined;
+    // A session's recovery intent holds a copy of the task title (HK-13). It is local to this node,
+    // not part of the convergent row, so every purge erases it, a stale one included.
+    db.prepare("UPDATE sessions SET recovery = NULL WHERE CASE WHEN json_valid(recovery) THEN json_extract(recovery, '$.task_id') END = ?").run(e.entryId);
     // Two nodes can each independently purge the same entry while partitioned (their own,
     // possibly differently-fingerprinted, unsynced content). Sync's apply.ts lets every purge
     // event through rather than treating the second one as a stripped late arrival, so that
@@ -968,6 +1083,7 @@ function applyEventCore(db: Database.Database, e: EventForMaterialize, skipFts: 
 type AclPayload =
   | { action: "scope_create"; name: string; kind: string; replication: string; vendor_policy: string; owner?: string | null }
   | { action: "scope_review_policy_set"; review_policy: unknown[] }
+  | { action: "scope_intent_policy_set"; intent_policy: string }
   | { action: "pool_create"; name: string; description: string }
   | { action: "pool_grant"; scope_id: string; level: string }
   | { action: "pool_revoke"; scope_id: string }
@@ -1008,6 +1124,12 @@ function aclGuardPasses(db: Database.Database, target: string, hlc: string): boo
   return true;
 }
 
+/** Sets a scope's intent policy (CL-4), latest HLC wins, as for its review policy. */
+function setIntentPolicy(db: Database.Database, scopeId: string, policy: string, hlc: string): void {
+  if (!aclGuardPasses(db, `scope_intent_policy:${scopeId}`, hlc)) return;
+  db.prepare("UPDATE scopes SET intent_policy = ? WHERE scope_id = ?").run(policy, scopeId);
+}
+
 /** The closed states of `access_requests.state` (schema.ts): every decision but `open`. */
 const ACCESS_REQUEST_STATES: ReadonlySet<string> = new Set(["allowed_entry", "granted", "added_to_pool", "denied"]);
 
@@ -1035,10 +1157,31 @@ function applyAclEvent(db: Database.Database, e: EventForMaterialize): void {
         `INSERT INTO scopes (scope_id, name, kind, owner, replication, vendor_policy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (scope_id) DO UPDATE SET name = excluded.name, kind = excluded.kind, owner = excluded.owner, replication = excluded.replication, vendor_policy = excluded.vendor_policy`,
       ).run(e.entryId, p.name, p.kind, p.owner ?? null, p.replication, p.vendor_policy, createdAt);
+      // Sync does not order origins against each other, so a policy change can arrive before the
+      // create of its scope, when there was no row to update. Apply the latest stored one now,
+      // skipping what direct application skips (`isPurgedNoOp`) or refuses (an invalid value).
+      const policy = db
+        .prepare(
+          `SELECT json_extract(payload, '$.intent_policy') AS intent_policy, hlc FROM events
+           WHERE entry_id = ? AND op = 'acl' AND json_extract(payload, '$.action') = 'scope_intent_policy_set'
+             AND json_type(payload, '$.purged') IS NOT 'true'
+             AND json_extract(payload, '$.intent_policy') IN (${INTENT_POLICIES.map(() => "?").join(", ")})
+           ORDER BY hlc DESC, event_id DESC LIMIT 1`,
+        )
+        .get(e.entryId, ...INTENT_POLICIES) as { intent_policy: string; hlc: string } | undefined;
+      if (policy) setIntentPolicy(db, e.entryId, policy.intent_policy, policy.hlc);
       return;
     case "scope_review_policy_set":
       if (!aclGuardPasses(db, `scope_review_policy:${e.entryId}`, e.hlc)) return;
       db.prepare("UPDATE scopes SET review_policy = ? WHERE scope_id = ?").run(JSON.stringify(p.review_policy), e.entryId);
+      return;
+    case "scope_intent_policy_set":
+      if (!INTENT_POLICIES.includes(p.intent_policy as IntentPolicy)) {
+        throw new CtxdError("VALIDATION", `materialize: invalid intent policy ${JSON.stringify(p.intent_policy)} for ${e.entryId}`);
+      }
+      // No scope row yet: leave the guard unset, so the create above can apply this change.
+      if (!db.prepare("SELECT 1 FROM scopes WHERE scope_id = ?").get(e.entryId)) return;
+      setIntentPolicy(db, e.entryId, p.intent_policy, e.hlc);
       return;
     case "pool_create":
       if (!aclGuardPasses(db, `pool:${e.entryId}`, e.hlc)) return;

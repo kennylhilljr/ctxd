@@ -21,11 +21,12 @@ import { openDatabase } from "../store/db.js";
 import { isSafeSessionRef } from "../hooks/checkpoint.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent, type HookAdapter } from "../hooks/adapters.js";
 import { isBypassed, resolveScope } from "../hooks/scope.js";
-import { eventTouchesSessionState, upsertSession } from "../hooks/sessions.js";
+import { eventTouchesSessionState, lastSeenHlc, recordRecovery, upsertSession } from "../hooks/sessions.js";
 import { gitHead } from "../hooks/gitFacts.js";
-import { HOOK_EXIT_RESERVE_MS, setHookDeadline } from "../hooks/deadline.js";
+import { HOOK_EXIT_RESERVE_MS, remainingHookMs, setHookDeadline } from "../hooks/deadline.js";
 import { personaScope, resolveSessionPersona, sessionDir } from "../access/persona.js";
 import { recordSessionPersona } from "../hooks/sessionPersona.js";
+import { renewClaimActivity } from "../hooks/writeMoments.js";
 
 export interface HookContext {
   db: Database.Database;
@@ -50,6 +51,8 @@ export interface HookContext {
    * resolves it from the scope alone when a test literal leaves it out.
    */
   assumedPools?: readonly string[];
+  /** SessionStart resume and fork only (read moment R2): when the resumed or parent session was last seen. */
+  lastReadHlc?: string;
 }
 
 export type HookResult = { text?: string; block?: { reason: string } } | undefined;
@@ -150,7 +153,7 @@ export async function dispatchWithDb(
   // and PostToolUse fire once per tool call and must stay cheap.
   const head = eventTouchesSessionState(event) ? gitHead(cwd) : undefined;
 
-  upsertSession(db, {
+  const upserted = upsertSession(db, {
     sessionRef,
     clientId: client.client_id,
     scopeId: scopeRow?.scope_id ?? null,
@@ -161,8 +164,28 @@ export async function dispatchWithDb(
     cwd,
   });
 
+  // R2: a resume reads from this session's own last visit. A fork has a new session id, so it reads
+  // from the parent's, and only when the hook input names the parent.
+  const variant = event === "session-start" ? (sourceField ?? triggerField) : undefined;
+  let lastReadHlc = variant === "resume" ? upserted?.previousSeen : undefined;
+  const parentId = input.parent_session_id;
+  if (variant === "fork" && typeof parentId === "string" && isSafeSessionRef(parentId)) {
+    lastReadHlc = lastSeenHlc(db, `${clientName}:${parentId}`, client.client_id);
+  }
+
+  // HK-13, after the handler so its result never depends on this write, and only with time left for
+  // the longest lock wait: the wait is synchronous, so the deadline timer cannot cut it short.
+  const hasTimeForWrite = (): boolean => remainingHookMs() > HOOK_BUSY_TIMEOUT_MS + HOOK_EXIT_RESERVE_MS;
+  const recordRecoveryInTime = (): void => {
+    if (hasTimeForWrite()) recordRecovery(db, event, sessionRef, client.client_id, upserted?.update);
+  };
+
   const handler = HOOK_HANDLERS[event];
-  if (!handler) return undefined;
+  // PostToolUse still needs the persona below, to renew the session's claims (CL-8).
+  if (!handler && event !== "post-tool-use") {
+    recordRecoveryInTime();
+    return undefined;
+  }
 
   // The persona, as the launcher chooses it (LLD MCP server 8.4 steps 1, 3 and 4): an explicit
   // --scope, else the scope of the session's directory (CLAUDE_PROJECT_DIR when the client sets
@@ -198,8 +221,15 @@ export async function dispatchWithDb(
     flags,
     configPath,
     assumedPools,
+    lastReadHlc,
   };
-  return await handler(ctx);
+  try {
+    return await handler?.(ctx);
+  } finally {
+    recordRecoveryInTime();
+    // After the handler, so renewal only uses time the commit journal left over.
+    if (event === "post-tool-use") renewClaimActivity(ctx, hasTimeForWrite);
+  }
 }
 
 /**
