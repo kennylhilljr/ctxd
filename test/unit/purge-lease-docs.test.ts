@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /** #354: a winning purge deletes a claimed task's lease, claim siblings and overlap pairs; LLD context hygiene v5 7.6.6, LLD replication v18 7.4.2, test plan v64 and the CHANGELOG record it. */
 
 const root = join(import.meta.dirname, "..", "..");
-const read = (path: string) => readFileSync(join(root, path), "utf8");
+const read = (path: string) => readFileSync(join(root, path), "utf8"); const plan = () => `docs/${/^\| L4 Test plan \|.*\]\((test\/test-plan-v\d+\.md)\)/m.exec(read("docs/README.md"))![1]}`;
 
 describe("the docs record that a purge drops a claimed task's lease (#354)", () => {
   it("LLD context hygiene v5 states the lease rule, no longer says claim siblings are left alone, and the map points at it", () => {
@@ -29,10 +29,10 @@ describe("the docs record that a purge drops a claimed task's lease (#354)", () 
     expect(map).not.toContain("LLD-replication-v17.md");
   });
 
-  it("test plan v67 maps the regressions to RP-AC-5, the map points at it and the CHANGELOG records the fix", () => {
-    const row = read("docs/test/test-plan-v67.md").split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
+  it("the current test plan maps the regressions to RP-AC-5, the map points at it and the CHANGELOG records the fix", () => {
+    const row = read(plan()).split("\n").find((line) => line.startsWith("| RP-AC-5 |"))!;
     expect(row).toContain("purge-lease-convergence.test.ts");
-    expect(read("docs/README.md")).toContain("test/test-plan-v67.md");
+    expect(Number(/v(\d+)\.md$/.exec(plan())![1])).toBeGreaterThanOrEqual(67);
     expect(read("CHANGELOG.md")).toContain("a purged task no longer keeps its lease");
   });
 });

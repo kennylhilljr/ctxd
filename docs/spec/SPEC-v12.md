@@ -8,7 +8,7 @@
 | **Owner** | C (co-authored): persona `architect` drafts, the owner decides at Gate 2 |
 | **Implements** | [PRD v10](../prd/PRD-v10.md) and its component PRDs (traceability below) |
 | **Supersedes** | [Spec v11](SPEC-v11.md) |
-| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [ADR 0005](../adr/0005-hybrid-query-model.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v67](../test/test-plan-v67.md) |
+| **Related** | [ADR 0001](../adr/0001-local-first-replicated-store.md), [ADR 0002](../adr/0002-event-log-sync.md), [ADR 0003](../adr/0003-no-public-endpoint.md), [ADR 0004](../adr/0004-embeddings-replicate.md), [ADR 0005](../adr/0005-hybrid-query-model.md), [Prior art v4](../research/prior-art-v4.md), [Test plan v68](../test/test-plan-v68.md) |
 
 ## Changes in v12
 
@@ -67,7 +67,7 @@ The Spec's section numbers are one namespace shared by this HLD and the LLDs. A 
 | [Memory and journal](../prd/components/PRD-memory-journal-v2.md) | 4 (`significance`, `signals`), 4.1, 4.3, 6, 9.2, 9.3, 11.1 to 11.5, 13 (`remember`, `log`, `journal`, `digest`, `show --why`) | [LLD: Briefs and search](../lld/LLD-briefs-search-v3.md), [LLD: Data model](../lld/LLD-data-model-v3.md) |
 | [Mobile inbox](../prd/components/PRD-mobile-inbox-v2.md) | 17, 13 (`inbox`) | [LLD: Mobile inbox](../lld/LLD-mobile-inbox-v4.md), [Contract: CLI reference](../contracts/cli-reference-v11.md) |
 
-Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v67.md).
+Acceptance criteria for every component, and the tests that verify each one, are in the [test plan](../test/test-plan-v68.md).
 
 Items marked **(verify)** depend on third-party behavior that must be confirmed against current client documentation during implementation. Section 16 records the ones confirmed so far; a **(verify)** note left in an LLD whose fact section 16 resolves is superseded by that resolution until the LLD's next version.
 
@@ -227,7 +227,7 @@ Detail: [Contract: CLI reference](../contracts/cli-reference-v11.md).
 | Search quality | Fixed benchmark: hybrid stays within 0.03 of its recorded MRR, nDCG and recall baseline and beats keyword-only on paraphrase queries (W6) | vitest, `npm run bench:search` |
 | End to end | Two real servers on different ports; Claude Code and Codex smoke scripts (manual, per release) | scripts |
 
-Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v67.md).
+Each component's acceptance criteria, and the tests that verify them, are mapped in the [test plan](../test/test-plan-v68.md).
 
 ## 15. Repository layout
 
