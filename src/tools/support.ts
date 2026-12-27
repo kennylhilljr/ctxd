@@ -57,26 +57,14 @@ export function hlcToMs(hlc: string): number {
   return decodeHlc(hlc).physical;
 }
 
-const importanceStatements = new WeakMap<Database.Database, { inbound: Database.Statement; stats: Database.Statement }>();
-
-/** The two importance queries, prepared once per connection: search ranks every match, so preparing them per entry took most of its time (NFR-3). */
-function importanceStatementsFor(db: Database.Database): { inbound: Database.Statement; stats: Database.Statement } {
-  let statements = importanceStatements.get(db);
-  if (!statements) {
-    statements = {
-      inbound: db.prepare("SELECT type FROM relations WHERE target LIKE ? AND removed_event IS NULL"),
-      stats: db.prepare("SELECT reads, briefed FROM read_stats WHERE entry_id = ?"),
-    };
-    importanceStatements.set(db, statements);
-  }
-  return statements;
-}
-
 /** Importance (SPEC v6 section 11.3), full score plus its four parts, from this entry's real inbound relations and read_stats. Used directly by `ctxd show --why`; entryImportance below is the score-only shortcut every ranking call site actually needs. */
 export function entryImportanceDetailed(db: Database.Database, row: EntryRow, nowMs: number): Importance {
-  const statements = importanceStatementsFor(db);
-  const inbound = (statements.inbound.all(`%/${row.entry_id}`) as { type: RelationType }[]).map((r) => r.type);
-  const stats = statements.stats.get(row.entry_id) as
+  const inbound = (
+    db.prepare("SELECT type FROM relations WHERE target LIKE ? AND removed_event IS NULL").all(`%/${row.entry_id}`) as {
+      type: RelationType;
+    }[]
+  ).map((r) => r.type);
+  const stats = db.prepare("SELECT reads, briefed FROM read_stats WHERE entry_id = ?").get(row.entry_id) as
     | { reads: number; briefed: number }
     | undefined;
   return importance({

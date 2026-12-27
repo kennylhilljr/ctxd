@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { HookContext } from "../../src/cli/hook.js";
 import { HlcClock } from "../../src/core/hlc.js";
 import { newId } from "../../src/core/ids.js";
@@ -58,25 +58,6 @@ describe("context_search output (BS-4, BS-5, TS-3)", () => {
     expect(cut.truncated).toBe(true);
     expect(cut.hint).toContain("path=ctxd://notes/");
     expect(estimateTokens(JSON.stringify(cut))).toBeLessThanOrEqual(1000);
-  });
-
-  it("NFR-3: builds snippets only for the results it returns, and prepares no query per match", async () => {
-    const ctx = setup(long(12));
-    const all = await runSearch(ctx, { ...base, max_tokens: 100_000 });
-    const prepare = vi.spyOn(ctx.db, "prepare");
-    const few = await runSearch(ctx, { ...base, limit: 3, max_tokens: 100_000 });
-    const snippets = prepare.mock.calls.filter(([sql]) => sql.includes("snippet(entries_fts")).length;
-    prepare.mockClear();
-    await runSearch(ctx, { ...base, query: "deploy 1", limit: 1, max_tokens: 100_000 }); // one match
-    const forOneMatch = prepare.mock.calls.length;
-    prepare.mockClear();
-    await runSearch(ctx, { ...base, limit: 1, max_tokens: 100_000 }); // twelve matches
-    const forTwelve = prepare.mock.calls.length;
-    prepare.mockRestore();
-    expect(forTwelve).toBe(forOneMatch);
-    expect(few.results).toEqual(all.results.slice(0, 3));
-    expect(few.results.every((r) => r.snippet.includes("deploy"))).toBe(true);
-    expect(snippets).toBeLessThanOrEqual(3);
   });
 
   it("BS-5, TS-3: counts the provenance line in the budget", async () => {

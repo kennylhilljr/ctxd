@@ -250,6 +250,17 @@ function timedRun(args: string[], input: Record<string, unknown>): { ms: number;
 let sessions = 0;
 const newSession = (): string => `timing-${++sessions}`;
 
+const ticketsFor = (sessionId: string): string[] =>
+  readdirSync(join(dataDir, "sessions")).filter((f) => f.startsWith(`claude-code-${sessionId}.`) && f.endsWith(".ticket.json"));
+
+async function waitForSessionEndWorker(sessionId: string): Promise<void> {
+  const start = performance.now();
+  while (ticketsFor(sessionId).length > 0) {
+    if (performance.now() - start > 10_000) throw new Error("the SessionEnd worker did not finish within 10 s");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 function hookInput(event: CtxdHookEvent, sessionId: string): Record<string, unknown> {
   const base = { session_id: sessionId, cwd: repoDir };
   if (event === "session-start") return { ...base, source: "startup" };
@@ -267,15 +278,21 @@ describe("NFR-3, HK-6: a hook command takes under 300 ms (median of separate pro
   for (const event of CTXD_HOOK_EVENTS) {
     it(`NFR-3, HK-6: the ${event} hook command takes under 300 ms`, async () => {
       // The first run of each event is the warm-up, and shows the hook finds the bound scope.
-      const first = runHook(event, newSession());
+      const firstSessionId = newSession();
+      const first = runHook(event, firstSessionId);
       expect(first.stdout).not.toContain("not bound");
       if (event === "session-start") expect(first.stdout).toContain("Entry ");
-      await expectUnder(`${event} hook median`, HOOK_MS, () => {
-        const samples = Array.from({ length: PROCESS_RUNS }, () => {
+      if (event === "session-end") await waitForSessionEndWorker(firstSessionId);
+      await expectUnder(`${event} hook median`, HOOK_MS, async () => {
+        const samples: number[] = [];
+        for (let i = 0; i < PROCESS_RUNS; i++) {
           const sessionId = newSession();
           if (event !== "session-start") runHook("session-start", sessionId);
-          return runHook(event, sessionId).ms;
-        });
+          samples.push(runHook(event, sessionId).ms);
+          // The command time above is the sample. Drain detached SessionEnd work outside it so
+          // one sample cannot add background load to the next sample or later measurements.
+          if (event === "session-end") await waitForSessionEndWorker(sessionId);
+        }
         return percentile(samples, 0.5);
       });
     }, TEST_TIMEOUT_MS);
@@ -283,9 +300,6 @@ describe("NFR-3, HK-6: a hook command takes under 300 ms (median of separate pro
 });
 
 describe("NFR-3, HK-6: SessionEnd work takes under 1 second", () => {
-  const ticketsFor = (sessionId: string): string[] =>
-    readdirSync(join(dataDir, "sessions")).filter((f) => f.startsWith(`claude-code-${sessionId}.`) && f.endsWith(".ticket.json"));
-
   function journalCount(): number {
     const db = new Database(join(dataDir, "ctxd.db"), { readonly: true });
     try {
@@ -302,10 +316,7 @@ describe("NFR-3, HK-6: SessionEnd work takes under 1 second", () => {
     const before = journalCount();
     const start = performance.now();
     runHook("session-end", sessionId);
-    while (ticketsFor(sessionId).length > 0) {
-      if (performance.now() - start > 10_000) throw new Error("the SessionEnd worker did not finish within 10 s");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await waitForSessionEndWorker(sessionId);
     const ms = performance.now() - start;
     expect(journalCount(), "SessionEnd wrote no journal entry").toBeGreaterThan(before);
     return ms;

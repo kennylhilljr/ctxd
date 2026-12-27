@@ -267,8 +267,7 @@ export async function runSearch(
   const now = Date.now();
   const importanceOn = isFlagOn(ctx.flags, "importance");
 
-  const scored: { result: Omit<SearchResultRow, "provenance" | "by" | "snippet" | "significance">; row: EntryRow; _score: number }[] = [];
-  const flagsOfEntry = db.prepare("SELECT problem, resolved FROM flags WHERE entry_id = ?");
+  const scored: { result: Omit<SearchResultRow, "provenance">; row: EntryRow; _score: number }[] = [];
   for (const row of candidateRows) {
     if (EXCLUDED_STATUSES.has(row.status) || row.purged_at) continue;
     if (!input.include_proposed && row.status === "proposed") continue;
@@ -278,7 +277,7 @@ export async function runSearch(
     if (window.from !== undefined && t < window.from) continue;
     if (window.to !== undefined && t > window.to) continue;
 
-    const flags = flagsOfEntry.all(row.entry_id) as {
+    const flags = db.prepare("SELECT problem, resolved FROM flags WHERE entry_id = ?").all(row.entry_id) as {
       problem: string;
       resolved: string | null;
     }[];
@@ -321,21 +320,16 @@ export async function runSearch(
         summary: row.summary,
         status: row.status,
         rev: row.content_rev,
+        by: clientName(db, row.updated_by),
         updated: new Date(hlcToMs(row.updated_hlc)).toISOString(),
+        snippet: buildSnippet(db, row, isListMode),
+        ...(row.kind === "journal" && row.significance ? { significance: row.significance } : {}),
       },
     });
   }
 
   scored.sort((a, b) => b._score - a._score);
-  // The author and snippet each cost a query, so only the results returned get them, not every match (NFR-3).
-  const results = scored.slice(0, input.limit).map(({ result: { updated, ...result }, row }) => ({
-    provenance: provenanceLine(db, result.ref, row),
-    ...result,
-    by: clientName(db, row.updated_by),
-    updated,
-    snippet: buildSnippet(db, row, isListMode),
-    ...(row.kind === "journal" && row.significance ? { significance: row.significance } : {}),
-  }));
+  const results = scored.slice(0, input.limit).map(({ result, row }) => ({ provenance: provenanceLine(db, result.ref, row), ...result }));
   return fitToBudget(results, scored.length > input.limit, input.max_tokens);
 }
 
