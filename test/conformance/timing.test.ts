@@ -41,6 +41,23 @@ const FREE_CPU = 0.5;
 const WAIT_BUDGET_MS = 180_000;
 const TEST_TIMEOUT_MS = 120_000 + WAIT_BUDGET_MS;
 
+/** Variables that point Git at a repository, or change how it reads one, whatever the working directory. */
+const GIT_REPOSITORY_ENV = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+];
+
 const CLI = join(REPO_ROOT, "dist", "cli", "index.js");
 
 const servers = new ProcessTracker();
@@ -53,6 +70,15 @@ let mcp: Client;
 const entryIds: string[] = [];
 
 const paths = (): string[] => ["--config", configPath, "--data-dir", dataDir];
+
+function timingEnvironment(base: NodeJS.ProcessEnv, home: string, projectDir: string): NodeJS.ProcessEnv {
+  const result = { ...base, HOME: home, CLAUDE_PROJECT_DIR: projectDir, CTXD_BYPASS: "", CTXD_POOL: "" };
+  for (const name of GIT_REPOSITORY_ENV) delete result[name];
+  // Measure with the compile cache as a user gets it: on, under HOME. Some shells switch it off.
+  delete result.NODE_DISABLE_COMPILE_CACHE;
+  delete result.NODE_COMPILE_CACHE;
+  return result;
+}
 
 function ctl(args: string[]): void {
   const r = spawnSync(process.execPath, [CLI, ...args, ...paths()], { cwd: repoDir, env, encoding: "utf8", timeout: PROCESS_TIMEOUT_MS });
@@ -131,11 +157,9 @@ beforeAll(async () => {
   dataDir = join(scratch, "data");
   repoDir = join(scratch, "sample-app");
   mkdirSync(repoDir);
-  // HOME and the project directory point into the scratch folder; the ambient bypass and pool are cleared.
-  env = { ...process.env, HOME: scratch, CLAUDE_PROJECT_DIR: repoDir, CTXD_BYPASS: "", CTXD_POOL: "" };
-  // Measure with the compile cache as a user gets it: on, under HOME. Some shells switch it off.
-  delete env.NODE_DISABLE_COMPILE_CACHE;
-  delete env.NODE_COMPILE_CACHE;
+  // HOME and the project directory point into the scratch folder. Ambient bypass, pool and Git
+  // repository selectors are cleared before any fixture, CLI or hook process runs.
+  env = timingEnvironment(process.env, scratch, repoDir);
   makeRepo();
 
   const [mcpPort, syncPort] = (await freePorts(2)) as [number, number];
@@ -191,8 +215,8 @@ async function waitForFreeCpu(reason: string): Promise<void> {
   console.log(`timing: waited ${Math.round(waited / 1000)} s ${reason}; the machine ${free >= 2 ? "has free CPU" : "is still busy"}`);
 }
 
-/** Takes the measurement, once more if it misses, printing each value; then asserts the last one. */
-async function expectUnder(label: string, limitMs: number, measure: () => Promise<number> | number): Promise<void> {
+/** Takes the measurement, once more if it misses, printing each value; returns the last one. */
+async function measureWithRetry(label: string, limitMs: number, measure: () => Promise<number> | number): Promise<number> {
   let value = await measure();
   console.log(`timing: ${label} = ${round(value)} ms (limit ${limitMs} ms)`);
   if (value >= limitMs) {
@@ -200,6 +224,11 @@ async function expectUnder(label: string, limitMs: number, measure: () => Promis
     value = await measure();
     console.log(`timing: ${label}, retry = ${round(value)} ms (limit ${limitMs} ms)`);
   }
+  return value;
+}
+
+async function expectUnder(label: string, limitMs: number, measure: () => Promise<number> | number): Promise<void> {
+  const value = await measureWithRetry(label, limitMs, measure);
   expect(value, `${label}: ${round(value)} ms`).toBeLessThan(limitMs);
 }
 
@@ -338,15 +367,58 @@ describe("NFR-3, HK-6: SessionEnd work takes under 1 second", () => {
 describe("NFR-3: ctxd statusline takes under 50 ms (PRD-hooks v7 section 7.2)", () => {
   const run = (): { ms: number; stdout: string } => timedRun(["statusline"], { workspace: { current_dir: repoDir } });
 
-  // Apart from the timing below, so that a broken statusline cannot pass as the known gap.
-  it("NFR-3, HK-6: the statusline command reports the bound scope and a reachable server", () => {
+  let medianMs: number;
+
+  // Measured here, outside the known gap below: a run that exits non-zero, times out or prints the
+  // wrong line fails the suite, and cannot pass as the expected miss.
+  beforeAll(async () => {
+    medianMs = await measureWithRetry("statusline median", STATUSLINE_MS, () => {
+      const runs = Array.from({ length: PROCESS_RUNS }, run);
+      for (const { stdout } of runs) expect(stdout).toMatch(/^ctxd ● sample-app/);
+      return percentile(runs.map(({ ms }) => ms), 0.5);
+    });
+  }, TEST_TIMEOUT_MS);
+
+  it("NFR-3, HK-6: the statusline command reports the bound scope and a reachable server, and is measured", () => {
     expect(run().stdout).toMatch(/^ctxd ● sample-app/);
+    expect(medianMs).toBeGreaterThan(0);
   }, TEST_TIMEOUT_MS);
 
   // Known gap (follow-up to issue #392): starting Node and loading ctxd takes longer than 50 ms.
   // `it.fails` passes only while that is so; once the median is under the limit it goes red, and
-  // becomes a plain `it`. The limit is the documented target and stays as it is.
-  it.fails("NFR-3, HK-6: the statusline command takes under 50 ms (known gap)", async () => {
-    await expectUnder("statusline median", STATUSLINE_MS, () => percentile(Array.from({ length: PROCESS_RUNS }, () => run().ms), 0.5));
-  }, TEST_TIMEOUT_MS);
+  // becomes a plain `it`. The limit is the documented target and stays as it is. The body holds
+  // only the comparison, so nothing but a missed limit can satisfy it.
+  it.fails("NFR-3, HK-6: the statusline command takes under 50 ms (known gap)", () => {
+    expect(medianMs, `statusline median: ${round(medianMs)} ms`).toBeLessThan(STATUSLINE_MS);
+  });
+});
+
+describe("timing fixture process isolation", () => {
+  it("clears inherited Git repository-selection variables", () => {
+    const poisoned = Object.fromEntries(GIT_REPOSITORY_ENV.map((name) => [name, `/caller/${name}`]));
+    const clean = timingEnvironment({ ...poisoned, PATH: "/sample/bin" }, "/sample/home", "/sample/sample-app");
+    for (const name of GIT_REPOSITORY_ENV) expect(clean[name], name).toBeUndefined();
+    expect(clean).toMatchObject({ HOME: "/sample/home", CLAUDE_PROJECT_DIR: "/sample/sample-app", PATH: "/sample/bin" });
+  });
+
+  it("keeps fixture Git commands out of the caller's repository and index", () => {
+    const caller = join(scratch, "caller");
+    const fixture = join(scratch, "fixture");
+    const git = (cwd: string, gitEnv: NodeJS.ProcessEnv, ...args: string[]): string => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8", stdio: "pipe" }).trim();
+    for (const dir of [caller, fixture]) {
+      mkdirSync(dir);
+      git(dir, env, "init");
+      writeFileSync(join(dir, "README.md"), `${dir}\n`);
+    }
+    git(caller, env, "add", "README.md");
+    const index = join(caller, ".git", "index");
+    const before = readFileSync(index);
+
+    const inherited = { ...process.env, GIT_DIR: join(caller, ".git"), GIT_WORK_TREE: caller, GIT_COMMON_DIR: join(caller, ".git"), GIT_INDEX_FILE: index };
+    const clean = timingEnvironment(inherited, scratch, fixture);
+    expect(git(fixture, clean, "rev-parse", "--show-toplevel")).toBe(fixture);
+    git(fixture, clean, "add", "README.md");
+    expect(git(fixture, clean, "ls-files")).toBe("README.md");
+    expect(readFileSync(index).equals(before)).toBe(true);
+  });
 });
