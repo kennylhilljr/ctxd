@@ -36,7 +36,7 @@ const WARMUP_CALLS = 10;
 const PROCESS_RUNS = 7;
 const PROCESS_TIMEOUT_MS = 30_000;
 
-/** A retry waits for this share of idle CPU, two seconds in a row; all waits in this file share one budget. */
+/** The suite and a retry wait for this share of idle CPU, two seconds in a row; all waits share one budget. */
 const FREE_CPU = 0.5;
 const WAIT_BUDGET_MS = 180_000;
 const TEST_TIMEOUT_MS = 120_000 + WAIT_BUDGET_MS;
@@ -118,6 +118,10 @@ async function startServer(port: number): Promise<void> {
 }
 
 beforeAll(async () => {
+  // `npm test` schedules this file beside the rest of the suite. Wait until that work is quiet so
+  // the numbers describe ctxd rather than the other Vitest workers on the same machine.
+  if (process.env.GITHUB_ACTIONS) await waitForFreeCpu("before the timing suite");
+
   // Always rebuilt: CI runs `npm test` without a build, and a stale dist/ would time old code.
   const build = spawnSync(process.execPath, [join(REPO_ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.json"], { cwd: REPO_ROOT, encoding: "utf8" });
   expect(build.status, `${build.stdout}${build.stderr}`).toBe(0);
@@ -149,7 +153,7 @@ beforeAll(async () => {
   const token = readFileSync(join(scratch, "config", "tokens", "claude-code.token"), "utf8").trim();
   mcp = new Client({ name: "timing-test", version: "0.0.0" });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${mcpPort}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
-}, 180_000);
+}, TEST_TIMEOUT_MS);
 
 afterAll(async () => {
   await mcp?.close();
@@ -178,13 +182,13 @@ async function idleCpu(): Promise<number> {
 
 let waitLeftMs = WAIT_BUDGET_MS;
 
-async function waitForFreeCpu(): Promise<void> {
+async function waitForFreeCpu(reason: string): Promise<void> {
   const start = performance.now();
   let free = 0;
   while (free < 2 && performance.now() - start < waitLeftMs) free = (await idleCpu()) >= FREE_CPU ? free + 1 : 0;
   const waited = performance.now() - start;
   waitLeftMs -= waited;
-  console.log(`timing: waited ${Math.round(waited / 1000)} s before the retry; the machine ${free >= 2 ? "has free CPU" : "is still busy"}`);
+  console.log(`timing: waited ${Math.round(waited / 1000)} s ${reason}; the machine ${free >= 2 ? "has free CPU" : "is still busy"}`);
 }
 
 /** Takes the measurement, once more if it misses, printing each value; then asserts the last one. */
@@ -192,7 +196,7 @@ async function expectUnder(label: string, limitMs: number, measure: () => Promis
   let value = await measure();
   console.log(`timing: ${label} = ${round(value)} ms (limit ${limitMs} ms)`);
   if (value >= limitMs) {
-    await waitForFreeCpu();
+    await waitForFreeCpu("before the retry");
     value = await measure();
     console.log(`timing: ${label}, retry = ${round(value)} ms (limit ${limitMs} ms)`);
   }
