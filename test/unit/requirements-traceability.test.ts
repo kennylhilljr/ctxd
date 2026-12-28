@@ -27,12 +27,20 @@ function componentPrds(): string[] {
   return [...table.matchAll(/\]\((prd\/components\/PRD-[\w-]+-v\d+\.md)\)/g)].map((m) => `docs/${m[1]}`);
 }
 
-const PREFIXES = ["FR", "NFR", "KM", "PA", "HK", "CL", "TS", "CH", "RP", "BS", "FS", "SK", "MJ", "FF", "MI"];
+function idsBetween(path: string, start: RegExp, end: RegExp): string[] {
+  const source = read(path);
+  const from = source.search(start);
+  const to = source.search(end);
+  if (from < 0 || to <= from) throw new Error(`cannot find the requirements section in ${path}`);
+  return [...source.slice(from, to).matchAll(/^\| ([A-Z]+-\d+) \|/gm)].map((m) => m[1]!);
+}
 
 function definedIds(): string[] {
-  const prds = [mappedLayer("L1 Parent PRD", /\]\((prd\/PRD-v\d+\.md)\)/g), ...componentPrds()];
-  const row = new RegExp(`^\\| ((?:${PREFIXES.join("|")})-\\d+) \\|`, "gm");
-  return prds.flatMap((prd) => [...read(prd).matchAll(row)].map((m) => m[1]!));
+  const parent = mappedLayer("L1 Parent PRD", /\]\((prd\/PRD-v\d+\.md)\)/g);
+  return [
+    ...idsBetween(parent, /^## \d+\. Functional requirements$/m, /^## \d+\. Success metrics$/m),
+    ...componentPrds().flatMap((prd) => idsBetween(prd, /^## \d+\. (?:Component )?[Rr]equirements$/m, /^## \d+\. Acceptance criteria$/m)),
+  ];
 }
 
 const plan = read(mappedLayer("L4 Test plan", /\]\((test\/test-plan-v\d+\.md)\)/g));
@@ -72,7 +80,7 @@ function linkProblem(part: string, status: string): string | undefined {
 describe("requirements traceability", () => {
   it("has exactly one row for every requirement id in the current PRDs, and nothing else", () => {
     const defined = definedIds();
-    expect(new Set(defined.map((id) => id.split("-")[0]))).toEqual(new Set(PREFIXES));
+    expect(defined.length).toBeGreaterThan(0);
     expect(rows.map((r) => r.id).sort()).toEqual([...defined].sort());
     // A row the pattern above cannot parse (a stray pipe, say) must not go unchecked.
     expect(section.split("\n").filter((l) => /^\| [A-Z]+-\d+ \|/.test(l))).toHaveLength(rows.length);

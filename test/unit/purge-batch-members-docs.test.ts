@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-/** #360: a purged entry is never a batch member; LLD context hygiene v7 7.6.2 to 7.6.6, test plan v66 and the CHANGELOG record it. */
+/** #360: a purged entry is never a batch member; LLD context hygiene v7 7.6.2 to 7.6.6, the current test plan and the CHANGELOG record it. */
 
 const root = join(import.meta.dirname, "..", "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8"); const plan = () => `docs/${/^\| L4 Test plan \|.*\]\((test\/test-plan-v\d+\.md)\)/m.exec(read("docs/README.md"))![1]}`;

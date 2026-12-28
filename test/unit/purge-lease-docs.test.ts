@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-/** #354: a winning purge deletes a claimed task's lease, claim siblings and overlap pairs; LLD context hygiene v5 7.6.6, LLD replication v18 7.4.2, test plan v64 and the CHANGELOG record it. */
+/** #354: a winning purge deletes a claimed task's lease, claim siblings and overlap pairs; LLD context hygiene v5 7.6.6, LLD replication v18 7.4.2, the current test plan and the CHANGELOG record it. */
 
 const root = join(import.meta.dirname, "..", "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8"); const plan = () => `docs/${/^\| L4 Test plan \|.*\]\((test\/test-plan-v\d+\.md)\)/m.exec(read("docs/README.md"))![1]}`;
