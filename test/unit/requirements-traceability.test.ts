@@ -51,8 +51,11 @@ const OWNER_ISSUE = /\/issues\/(14[89]|15[0-6])\)/;
 
 const proofParts = (proof: string) => (proof === "" ? [] : proof.split("<br>"));
 
-/** Why a test link is wrong, or undefined when the file declares a test with exactly that title. */
-function linkProblem(part: string): string | undefined {
+/** A test that never runs, or that is expected to fail, proves nothing. `skipIf` still runs where it can. */
+const PROVES_NOTHING = /^\s*(it|test|describe)(\.\w+)*\.(skip|todo|fails)\b/;
+
+/** Why a test link is wrong for a row with this status, or undefined when the file declares a test with exactly that title. */
+function linkProblem(part: string, status: string): string | undefined {
   const m = TEST_LINK.exec(part);
   if (!m) return "not a file-only test link followed by a title";
   const [, label, path, title] = m;
@@ -60,8 +63,10 @@ function linkProblem(part: string): string | undefined {
   if (!existsSync(join(root, path!))) return "no such file";
   const declared = read(path!)
     .split("\n")
-    .some((line) => /^\s*(it|test|describe)(\.\w+)*\b.*\(/.test(line) && ['"', "'", "`"].some((q) => line.includes(`${q}${title}${q}`)));
-  return declared ? undefined : "no test declares this title";
+    .filter((line) => /^\s*(it|test|describe)(\.\w+)*\b.*\(/.test(line) && ['"', "'", "`"].some((q) => line.includes(`${q}${title}${q}`)));
+  if (declared.length === 0) return "no test declares this title";
+  if (status === "Covered" && declared.every((line) => PROVES_NOTHING.test(line))) return "a skipped, todo or expected-to-fail test proves nothing";
+  return undefined;
 }
 
 describe("requirements traceability", () => {
@@ -85,7 +90,7 @@ describe("requirements traceability", () => {
     const stale = rows.flatMap((r) =>
       proofParts(r.proof)
         .filter((part) => !COMPONENT_ROWS.test(part))
-        .map((part) => ({ id: r.id, part, problem: linkProblem(part) }))
+        .map((part) => ({ id: r.id, part, problem: linkProblem(part, r.status) }))
         .filter((x) => x.problem !== undefined),
     );
     expect(stale).toEqual([]);
