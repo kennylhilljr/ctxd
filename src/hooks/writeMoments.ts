@@ -47,7 +47,7 @@ import { readStateFile, writeStateFileLocked } from "./stateFile.js";
 import { isSafeSessionRef, sessionStatePath, type Checkpoint } from "./checkpoint.js";
 import { evaluateStop, initialSessionState, resolveNudgeConfig, stateForScope, type SessionState, type StopObservation } from "./nudge.js";
 import { recordRecovery } from "./sessions.js";
-import { gitBranch, gitChangedFiles, gitHead, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
+import { gitChangedFiles, gitHeadAndBranch, headFingerprint, latestCommit, latestCommitFiles } from "./gitFacts.js";
 
 function sessionFilePath(ctx: HookContext, suffix: string): string {
   return sessionStatePath(ctx.dataDir, ctx.sessionRef, suffix);
@@ -120,10 +120,12 @@ function captured(text: string | null, filters: CaptureFilters, budget: CaptureB
   return text === null ? null : (capturedAll([text], filters, budget)?.[0] ?? null);
 }
 
-async function writeCheckpoint(ctx: HookContext, cwd: string): Promise<void> {
+/** Writes the checkpoint and returns the HEAD it read. */
+async function writeCheckpoint(ctx: HookContext, cwd: string): Promise<string | null> {
   const filters = captureFiltersOf(ctx);
   const budget = newCaptureBudget();
-  const branch = captured(gitBranch(cwd), filters, budget);
+  const git = ctx.git ?? gitHeadAndBranch(cwd);
+  const branch = captured(git.branch, filters, budget);
   const changedFiles = gitChangedFiles(cwd);
   const storedFiles = changedFiles && capturedAll(changedFiles, filters, budget);
   // Last: the longest text, so a slow pattern costs the excerpt and not the facts above.
@@ -131,11 +133,12 @@ async function writeCheckpoint(ctx: HookContext, cwd: string): Promise<void> {
   const checkpoint: Checkpoint = {
     at: new Date().toISOString(),
     branch,
-    head: gitHead(cwd),
+    head: git.head,
     changedFiles: storedFiles,
     lastAssistantMessageExcerpt: excerpt === null ? null : truncateCapture(excerpt, 500),
   };
   await writeStateFileLocked(sessionFilePath(ctx, ".checkpoint.json"), checkpoint);
+  return git.head;
 }
 
 /** W2: a mechanical checkpoint before compaction. Never blocks (SPEC 9.2). */
@@ -167,7 +170,7 @@ function scopeIdOf(ctx: HookContext): string | null {
 /** W1: the Stop-hook nudge check (SPEC 9.3), plus a working-tree checkpoint for the drift audit. */
 export async function stopHandler(ctx: HookContext): Promise<HookResult> {
   const cwd = cwdOf(ctx);
-  await writeCheckpoint(ctx, cwd);
+  const head = await writeCheckpoint(ctx, cwd);
   if (!ctx.scope) return undefined; // nothing to nudge about without a scope
   if (!isFlagOn(ctx.flags, "hooks.nudge")) return undefined; // never blocks; the checkpoint above still ran
 
@@ -179,7 +182,7 @@ export async function stopHandler(ctx: HookContext): Promise<HookResult> {
 
   const obs: StopObservation = {
     now: Date.now(),
-    head: headFingerprint(cwd),
+    head: headFingerprint(cwd, head),
     latestHandoffAt: scopeId ? latestHandoffAtMs(ctx, scopeId) : null,
     lastAssistantMessage: lastAssistantMessageOf(ctx),
     stopHookActive: stopHookActiveField === true,
@@ -245,8 +248,9 @@ function latestHandoffSummaryFor(db: Database.Database, scopeId: string, clientI
 export function performSessionEnd(params: SessionEndParams): void {
   const filters = params.captureFilters === undefined ? [] : params.captureFilters;
   const budget = params.captureBudget ?? newCaptureBudget();
-  const branch = captured(gitBranch(params.cwd), filters, budget);
-  const head = gitHead(params.cwd);
+  const git = gitHeadAndBranch(params.cwd);
+  const branch = captured(git.branch, filters, budget);
+  const head = git.head;
   const changedFiles = gitChangedFiles(params.cwd);
   const durationMinutes = params.startedAtMs !== null ? Math.round((Date.now() - params.startedAtMs) / 60_000) : null;
   // The handoff itself is the agent's and stays as written; this mechanical copy of its summary is filtered.

@@ -22,7 +22,7 @@ import { isSafeSessionRef } from "../hooks/checkpoint.js";
 import { ADAPTERS, CTXD_HOOK_EVENTS, type CtxdHookEvent, type HookAdapter } from "../hooks/adapters.js";
 import { isBypassed, resolveScope } from "../hooks/scope.js";
 import { eventTouchesSessionState, lastSeenHlc, recordRecovery, upsertSession } from "../hooks/sessions.js";
-import { gitHead } from "../hooks/gitFacts.js";
+import { gitHeadAndBranch, type GitHeadAndBranch } from "../hooks/gitFacts.js";
 import { HOOK_EXIT_RESERVE_MS, remainingHookMs, setHookDeadline } from "../hooks/deadline.js";
 import { personaScope, resolveSessionPersona, sessionDir } from "../access/persona.js";
 import { recordSessionPersona } from "../hooks/sessionPersona.js";
@@ -53,6 +53,8 @@ export interface HookContext {
   assumedPools?: readonly string[];
   /** SessionStart resume and fork only (read moment R2): when the resumed or parent session was last seen. */
   lastReadHlc?: string;
+  /** HEAD and branch of the hook's cwd when dispatch already read them, so a handler does not start git again (HK-6). */
+  git?: GitHeadAndBranch;
 }
 
 export type HookResult = { text?: string; block?: { reason: string } } | undefined;
@@ -151,7 +153,7 @@ export async function dispatchWithDb(
 
   // Only shell out for HEAD on events that actually update the sessions row (SPEC 9.2); PreToolUse
   // and PostToolUse fire once per tool call and must stay cheap.
-  const head = eventTouchesSessionState(event) ? gitHead(cwd) : undefined;
+  const git = eventTouchesSessionState(event) ? gitHeadAndBranch(cwd) : undefined;
 
   const upserted = upsertSession(db, {
     sessionRef,
@@ -160,7 +162,7 @@ export async function dispatchWithDb(
     event,
     nodeId: node.node_id,
     clearRecovery,
-    head,
+    head: git?.head,
     cwd,
   });
 
@@ -222,6 +224,7 @@ export async function dispatchWithDb(
     configPath,
     assumedPools,
     lastReadHlc,
+    git,
   };
   try {
     return await handler?.(ctx);
