@@ -3,115 +3,80 @@
  * ctxd command-line entry point (SPEC v6 section 13).
  * Scaffold: commands route to their modules as milestones land.
  */
-import { run as runHookCommand } from "./hook.js";
-import "../hooks/handlers.js"; // registers HOOK_HANDLERS entries (path guard, and later M2 slices) before any hook dispatches
-import { run as runInitCommand } from "./init.js";
-import { run as runRebuildCommand } from "./rebuild.js";
-import { run as runClientCommand } from "./client.js";
-import { run as runClaimsCommand } from "./claims.js";
-import { run as runScopeCommand } from "./scope.js";
-import { run as runPoolCommand } from "./pool.js";
-import { run as runGrantCommand } from "./grant.js";
-import { run as runHoldCommand } from "./hold.js";
-import { run as runAccessCommand } from "./access.js";
-import { run as runPersonaCommand } from "./persona.js";
-import { run as runServerCommand } from "./server.js";
-import { run as runMcpCommand } from "./mcp.js";
-import { run as runFlagCommand } from "./flag.js";
-import { run as runPurgeCommand } from "./purge.js";
-import { run as runQuarantineCommand } from "./quarantine.js";
-import { run as runBatchCommand } from "./batch.js";
-import { run as runBriefCommand } from "./brief.js";
-import { run as runHistoryCommand } from "./history.js";
-import { run as runShowCommand } from "./show.js";
-import { run as runStatsCommand } from "./stats.js";
-import { run as runLsCommand } from "./ls.js";
-import { run as runTreeCommand } from "./tree.js";
-import { run as runReadCommand } from "./read.js";
-import { run as runGrepCommand } from "./grep.js";
-import { run as runReviewCommand } from "./review.js";
-import { run as runRememberCommand } from "./remember.js";
-import { run as runLogCommand } from "./log.js";
-import { run as runJournalCommand } from "./journal.js";
-import { run as runSignalsCommand } from "./signals.js";
-import { run as runInstallHooksCommand } from "./install-hooks.js";
-import { run as runFeaturesCommand } from "./features.js";
-import { run as runNodeCommand } from "./node.js";
-import { run as runSyncCommand } from "./sync.js";
-import { run as runServiceCommand } from "./service.js";
-import { runBackupCommand, runRestoreCommand } from "./backup.js";
-import { run as runDoctorCommand } from "./doctor.js";
-import { runStatus, runStatusline } from "./status.js";
-import { runSourcesCardCommand } from "./sources-card.js";
-import { run as runWorkerCommand } from "./worker.js";
-import { run as runTidyCommand } from "./tidy.js";
-import { run as runDigestCommand } from "./digest.js";
-import { run as runSkillsCommand } from "./skills.js";
-import { run as runModelCommand } from "./model.js";
-import { run as runExportCommand } from "./export.js";
-import { run as runMirrorCommand } from "./mirror.js";
-import { run as runImportCommand } from "./import.js";
-import { run as runOpenCommand } from "./open.js";
-import { run as runArchiveRequestCommand } from "./archive-request.js";
-import { run as runInboxCommand } from "./inbox.js";
-import { run as runUpgradeCommand } from "./upgrade.js";
+import nodeModule from "node:module";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-/** Each command's parsed-args entry point, added as its milestone lands. */
-const COMMAND_RUNNERS: Record<string, (argv: string[]) => number | Promise<number>> = {
-  hook: runHookCommand,
-  init: runInitCommand,
-  rebuild: runRebuildCommand,
-  client: runClientCommand,
-  scope: runScopeCommand,
-  pool: runPoolCommand,
-  grant: runGrantCommand,
-  hold: runHoldCommand,
-  access: runAccessCommand,
-  persona: runPersonaCommand,
-  server: runServerCommand,
-  mcp: runMcpCommand,
-  stdio: runMcpCommand, // SPEC v8 calls the same command "ctxd stdio" in 9.6/16.3 and "ctxd mcp" in 8.4; both names stay live (src/cli/mcp.ts's own header)
-  flag: runFlagCommand,
-  purge: runPurgeCommand,
-  quarantine: runQuarantineCommand,
-  batch: runBatchCommand,
-  brief: runBriefCommand,
-  claims: runClaimsCommand,
-  history: runHistoryCommand,
-  show: runShowCommand,
-  stats: runStatsCommand,
-  ls: runLsCommand,
-  tree: runTreeCommand,
-  read: runReadCommand,
-  grep: runGrepCommand,
-  review: runReviewCommand,
-  remember: runRememberCommand,
-  log: runLogCommand,
-  journal: runJournalCommand,
-  signals: runSignalsCommand,
-  "install-hooks": runInstallHooksCommand,
-  features: runFeaturesCommand,
-  node: runNodeCommand,
-  sync: runSyncCommand,
-  service: runServiceCommand,
-  backup: runBackupCommand,
-  restore: runRestoreCommand,
-  doctor: runDoctorCommand,
-  status: runStatus,
-  statusline: runStatusline,
-  "sources-card": runSourcesCardCommand,
-  worker: runWorkerCommand,
-  tidy: runTidyCommand,
-  digest: runDigestCommand,
-  skills: runSkillsCommand,
-  model: runModelCommand,
-  export: runExportCommand,
-  mirror: runMirrorCommand,
-  import: runImportCommand,
-  open: runOpenCommand,
-  "archive-request": runArchiveRequestCommand,
-  inbox: runInboxCommand,
-  upgrade: runUpgradeCommand,
+// Reuses compiled code between runs, which shortens a command's start (NFR-3). The cache is kept
+// under the user's home, not the shared temp folder, so other users cannot plant compiled code in it.
+// Optional call: older Node 22 releases lack it. NODE_DISABLE_COMPILE_CACHE=1 turns it off.
+nodeModule.enableCompileCache?.(join(homedir(), ".cache", "ctxd", "compile-cache"));
+
+type Runner = (argv: string[]) => number | Promise<number>;
+
+/**
+ * Each command's parsed-args entry point, added as its milestone lands. A command's module is loaded
+ * only when that command runs, so hooks and the status line do not pay for the server (NFR-3).
+ */
+const COMMAND_RUNNERS: Record<string, () => Promise<Runner>> = {
+  hook: async () => {
+    // handlers.js registers the HOOK_HANDLERS entries, so it loads before any hook dispatches.
+    const [{ run }] = await Promise.all([import("./hook.js"), import("../hooks/handlers.js")]);
+    return run;
+  },
+  init: async () => (await import("./init.js")).run,
+  rebuild: async () => (await import("./rebuild.js")).run,
+  client: async () => (await import("./client.js")).run,
+  scope: async () => (await import("./scope.js")).run,
+  pool: async () => (await import("./pool.js")).run,
+  grant: async () => (await import("./grant.js")).run,
+  hold: async () => (await import("./hold.js")).run,
+  access: async () => (await import("./access.js")).run,
+  persona: async () => (await import("./persona.js")).run,
+  server: async () => (await import("./server.js")).run,
+  mcp: async () => (await import("./mcp.js")).run,
+  stdio: async () => (await import("./mcp.js")).run, // SPEC v8 calls the same command "ctxd stdio" in 9.6/16.3 and "ctxd mcp" in 8.4; both names stay live (src/cli/mcp.ts's own header)
+  flag: async () => (await import("./flag.js")).run,
+  purge: async () => (await import("./purge.js")).run,
+  quarantine: async () => (await import("./quarantine.js")).run,
+  batch: async () => (await import("./batch.js")).run,
+  brief: async () => (await import("./brief.js")).run,
+  claims: async () => (await import("./claims.js")).run,
+  history: async () => (await import("./history.js")).run,
+  show: async () => (await import("./show.js")).run,
+  stats: async () => (await import("./stats.js")).run,
+  ls: async () => (await import("./ls.js")).run,
+  tree: async () => (await import("./tree.js")).run,
+  read: async () => (await import("./read.js")).run,
+  grep: async () => (await import("./grep.js")).run,
+  review: async () => (await import("./review.js")).run,
+  remember: async () => (await import("./remember.js")).run,
+  log: async () => (await import("./log.js")).run,
+  journal: async () => (await import("./journal.js")).run,
+  signals: async () => (await import("./signals.js")).run,
+  "install-hooks": async () => (await import("./install-hooks.js")).run,
+  features: async () => (await import("./features.js")).run,
+  node: async () => (await import("./node.js")).run,
+  sync: async () => (await import("./sync.js")).run,
+  service: async () => (await import("./service.js")).run,
+  backup: async () => (await import("./backup.js")).runBackupCommand,
+  restore: async () => (await import("./backup.js")).runRestoreCommand,
+  doctor: async () => (await import("./doctor.js")).run,
+  status: async () => (await import("./status.js")).runStatus,
+  statusline: async () => (await import("./status.js")).runStatusline,
+  "sources-card": async () => (await import("./sources-card.js")).runSourcesCardCommand,
+  worker: async () => (await import("./worker.js")).run,
+  tidy: async () => (await import("./tidy.js")).run,
+  digest: async () => (await import("./digest.js")).run,
+  skills: async () => (await import("./skills.js")).run,
+  model: async () => (await import("./model.js")).run,
+  export: async () => (await import("./export.js")).run,
+  mirror: async () => (await import("./mirror.js")).run,
+  import: async () => (await import("./import.js")).run,
+  open: async () => (await import("./open.js")).run,
+  "archive-request": async () => (await import("./archive-request.js")).run,
+  inbox: async () => (await import("./inbox.js")).run,
+  upgrade: async () => (await import("./upgrade.js")).run,
 };
 
 const COMMANDS: Record<string, { milestone: string; summary: string }> = {
@@ -191,8 +156,8 @@ async function main(argv: string[]): Promise<number> {
     console.error(`Unknown command: ${command}\n\n${usage()}`);
     return 2;
   }
-  const runner = COMMAND_RUNNERS[command];
-  if (runner) return await runner(rest);
+  const load = COMMAND_RUNNERS[command];
+  if (load) return await (await load())(rest);
   console.error(`ctxd ${command}: not implemented yet (planned for ${entry.milestone}).`);
   return 1;
 }
