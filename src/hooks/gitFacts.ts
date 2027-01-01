@@ -27,9 +27,15 @@ export function gitHead(cwd: string): string | null {
   return git(cwd, ["rev-parse", "HEAD"]);
 }
 
-export function gitBranch(cwd: string): string | null {
-  const branch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  return branch === null || branch === "HEAD" ? null : branch; // "HEAD" itself means detached
+export interface GitHeadAndBranch {
+  head: string | null;
+  branch: string | null;
+}
+
+/** HEAD and the branch from one git process, since each process costs a hook several ms (NFR-3, HK-6). */
+export function gitHeadAndBranch(cwd: string): GitHeadAndBranch {
+  const [head, branch] = git(cwd, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"])?.split("\n") ?? [];
+  return { head: head ?? null, branch: branch === undefined || branch === "HEAD" ? null : branch }; // "HEAD" itself means detached
 }
 
 function statusPorcelain(cwd: string): string | null {
@@ -70,9 +76,8 @@ export function gitChangedFiles(cwd: string): string[] | null {
   return files;
 }
 
-/** HEAD plus a short hash of the working tree's dirty state, or null outside git (SPEC 9.2, 9.3). */
-export function headFingerprint(cwd: string): string | null {
-  const head = gitHead(cwd);
+/** `head` (as already read) plus a short hash of the working tree's dirty state, or null outside git (SPEC 9.2, 9.3). */
+export function headFingerprint(cwd: string, head: string | null): string | null {
   if (head === null) return null;
   const dirty = createHash("sha1").update(statusPorcelain(cwd) ?? "").digest("hex").slice(0, 8);
   return `${head}:${dirty}`;

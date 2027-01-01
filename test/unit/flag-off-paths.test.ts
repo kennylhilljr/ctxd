@@ -157,7 +157,6 @@ async function makeWorld(): Promise<World> {
     scope_map: { [repo]: "notes" },
     nudge: { turns_threshold: 1 },
     mirror: { dir: join(home, "mirror") },
-    journal: { digest_node: "node-a" },
     skills: { sync_clients: ["claude-code"], include_scopes: ["notes"] },
     backup: { age_recipient: "age1sample", copy_to: join(home, "copies") },
     inbox: { publish_scopes: ["notes"] },
@@ -368,6 +367,9 @@ const isPointer = (c: Case | Pointer): c is Pointer => "provedBy" in c;
 
 const guardedRead = (w: World) => ({ tool_name: "Read", tool_input: { file_path: join(w.dataDir, "ctxd.db") } });
 const commitCall = { tool_name: "Bash", tool_input: { command: "git commit -m done" } };
+
+/** A Sunday evening, local time: a node set as `journal.digest_node` writes its weekly digest when its server starts. */
+const DIGEST_DUE = new Date(2026, 11, 20, 20, 0);
 
 const CASES: Record<string, Case | Pointer> = {
   hooks: {
@@ -661,7 +663,12 @@ const CASES: Record<string, Case | Pointer> = {
     },
   },
   digest: {
-    now: new Date(2026, 11, 20, 20, 0), // a Sunday evening, local time: the digest is due
+    now: DIGEST_DUE,
+    seed: (w) => {
+      const config = loadConfig(w.configPath);
+      config.journal.digest_node = "node-a";
+      writeFileSync(w.configPath, stringify(config));
+    },
     off: async (w) => {
       await withServer(w, () => {});
       expect(journals(w)).toBe(0);
@@ -903,6 +910,18 @@ describe("FF-8, NFR-11: every feature flag has an off and on-again case", () => 
     expect(readFileSync(join(gitDir, readFileSync(join(gitDir, "HEAD"), "utf8").replace("ref: ", "").trim()), "utf8").trim()).toBe(head);
     expect(filesIn(other).sort()).toEqual(files);
     expect(git(w.repo, "rev-parse", "--absolute-git-dir")).toBe(join(w.repo, ".git"));
+  });
+
+  // Only the digest case sets `journal.digest_node`. Otherwise every case that starts a server would
+  // gain a journal entry, and fail, on Sundays after 18:00.
+  it("FF-8, NFR-11: starting the server in the fixture world writes nothing when a weekly digest is due", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DIGEST_DUE);
+    const w = await makeWorld();
+    cleanups.push(() => void w.db.close());
+    const before = counts(w);
+    await withServer(w, () => {});
+    expect(counts(w)).toEqual(before);
   });
 
   it("FF-8, NFR-11: the cases here are exactly the registered flags", () => {
